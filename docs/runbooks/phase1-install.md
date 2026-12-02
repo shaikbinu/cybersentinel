@@ -14,13 +14,14 @@ passes. Every script can be re-run safely.
 
 ```bash
 sudo apt-get install -y git
-sudo git clone https://github.com/shaikbinu/cybersentinel.git /opt/cybersentinel/src
+sudo git clone -b phase1-infrastructure https://github.com/shaikbinu/cybersentinel.git /opt/cybersentinel/src
 cd /opt/cybersentinel/src
-sudo git checkout main
 ```
 
-If the repository is private, GitHub asks for a username and a **personal access token** (read-only,
-"Contents: Read" on this repository) as the password. Alternative without GitHub access from VM2:
+To pick up later fixes: `cd /opt/cybersentinel/src && sudo git pull`.
+
+If the repository is private, GitHub asks for a username and a **personal access token** (fine-grained,
+read-only "Contents: Read" on this repository only) as the password. Alternative without GitHub access from VM2:
 copy the release bundle `cybersentinel-phase1.tar.gz` with `scp` and run
 `sudo mkdir -p /opt/cybersentinel/src && sudo tar -xzf cybersentinel-phase1.tar.gz -C /opt/cybersentinel/src`.
 
