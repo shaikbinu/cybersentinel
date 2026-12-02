@@ -1,0 +1,2 @@
+user default off
+user cs_app on >${VALKEY_APP_PASSWORD} ~* &* +@all -@admin -@dangerous +info +ping

@@ -1,0 +1,147 @@
+# Data zone: OpenBao, PostgreSQL, OpenSearch, NATS JetStream, Valkey.
+# Nothing here publishes a port; every service sits on the internal cs_data network.
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "50m", max-file: "5" } }
+
+services:
+  openbao:
+    <<: *hardening
+    image: ${IMG_OPENBAO}
+    container_name: cs-openbao
+    command: ["server", "-config=/openbao/config/bao.hcl"]
+    environment:
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_CACERT: /openbao/tls/ca.crt
+    volumes:
+      - /opt/cybersentinel/config/openbao/bao.hcl:/openbao/config/bao.hcl:ro
+      - /opt/cybersentinel/pki/openbao:/openbao/tls:ro
+      - /data/openbao:/openbao/data
+    networks: [cs_data]
+    healthcheck:
+      # healthy = server answering, sealed or unsealed (bao status exits 1 only when unreachable)
+      test: ["CMD-SHELL", "bao status >/dev/null 2>&1; test $$? -ne 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    <<: *hardening
+    build:
+      context: ../images/postgres
+      args: { BASE: "${IMG_PGVECTOR}" }
+    image: cybersentinel/postgres:local
+    container_name: cs-postgres
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql-tls/server.crt
+      - -c
+      - ssl_key_file=/etc/postgresql-tls/server.key
+      - -c
+      - ssl_ca_file=/etc/postgresql-tls/ca.crt
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - shared_buffers=4GB
+      - -c
+      - effective_cache_size=12GB
+      - -c
+      - max_connections=200
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=cs archive-push %p
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin
+    shm_size: 1g
+    volumes:
+      - /data/postgres:/var/lib/postgresql/data
+      - /opt/cybersentinel/backup/pgbackrest:/backup/pgbackrest
+      - /opt/cybersentinel/config/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - /opt/cybersentinel/pki/postgres:/run/cs-tls:ro
+      - /opt/cybersentinel/secrets/postgres_admin:/run/secrets/postgres_admin:ro
+      - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
+    networks: [cs_data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  opensearch:
+    <<: *hardening
+    image: ${IMG_OPENSEARCH}
+    container_name: cs-opensearch
+    environment:
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms${CS_OPENSEARCH_HEAP} -Xmx${CS_OPENSEARCH_HEAP}"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - /data/opensearch:/usr/share/opensearch/data
+      - /opt/cybersentinel/config/opensearch/opensearch.yml:/usr/share/opensearch/config/opensearch.yml:ro
+      - /opt/cybersentinel/pki/opensearch:/usr/share/opensearch/config/certs:ro
+      - /opt/cybersentinel/pki/os-admin:/usr/share/opensearch/config/admin-certs:ro
+      - /opt/cybersentinel/secrets/opensearch-internal_users.yml:/usr/share/opensearch/config/opensearch-security/internal_users.yml:ro
+      - /opt/cybersentinel/secrets/opensearch_admin:/run/secrets/opensearch_admin:ro
+    networks: [cs_data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --cacert /usr/share/opensearch/config/certs/ca.crt -u \"admin:$$(cat /run/secrets/opensearch_admin)\" 'https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+
+  nats:
+    <<: *hardening
+    image: ${IMG_NATS}
+    container_name: cs-nats
+    command: ["-c", "/etc/nats/nats.conf"]
+    volumes:
+      - /data/nats:/data
+      - /opt/cybersentinel/secrets/nats.conf:/etc/nats/nats.conf:ro
+      - /opt/cybersentinel/pki/nats:/certs:ro
+    networks: [cs_data]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:8222/healthz?js-enabled-only=true' | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    <<: *hardening
+    image: ${IMG_VALKEY}
+    container_name: cs-valkey
+    command: ["valkey-server", "/etc/valkey/valkey.conf"]
+    volumes:
+      - /data/valkey:/data
+      - /opt/cybersentinel/config/valkey/valkey.conf:/etc/valkey/valkey.conf:ro
+      - /opt/cybersentinel/secrets/valkey-users.acl:/secrets/valkey-users.acl:ro
+      - /opt/cybersentinel/secrets/valkey_app:/run/secrets/valkey_app:ro
+      - /opt/cybersentinel/pki/valkey:/certs:ro
+    networks: [cs_data]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --tls --cacert /certs/ca.crt -h 127.0.0.1 --user cs_app --pass \"$$(cat /run/secrets/valkey_app)\" --no-auth-warning ping | grep -q PONG"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+networks:
+  cs_data: { external: true }

@@ -1,0 +1,359 @@
+# Phase 1 install runbook — VM2 (172.16.30.190)
+
+Continues from base steps 1 to 9 (OS update, UTC and chrony, disks at `/opt/cybersentinel` and `/data`,
+SSH hardening, UFW, unattended-upgrades/auditd/fail2ban, `vm.max_map_count`, Docker CE with
+data-root `/data/docker`, reachability checks, certificate at
+`/opt/cybersentinel/certs/wildcard.tsh.ae.{crt,key}`).
+
+Run every command on VM2 as your admin user. Each step ends with a **Check**; do not continue until it
+passes. Every script can be re-run safely.
+
+---
+
+## Step 10 — Get the code onto VM2
+
+```bash
+sudo apt-get install -y git
+sudo git clone https://github.com/shaikbinu/cybersentinel.git /opt/cybersentinel/src
+cd /opt/cybersentinel/src
+sudo git checkout main
+```
+
+If the repository is private, GitHub asks for a username and a **personal access token** (read-only,
+"Contents: Read" on this repository) as the password. Alternative without GitHub access from VM2:
+copy the release bundle `cybersentinel-phase1.tar.gz` with `scp` and run
+`sudo mkdir -p /opt/cybersentinel/src && sudo tar -xzf cybersentinel-phase1.tar.gz -C /opt/cybersentinel/src`.
+
+**Check**
+```bash
+ls /opt/cybersentinel/src/deploy/steps
+```
+You see `12-preflight.sh` through `23-restore-test.sh`.
+
+---
+
+## Step 11 — Site configuration
+
+```bash
+ip -br addr            # note the interface name that has 172.16.30.190, e.g. ens160
+sudo install -d -m 0755 /etc/cybersentinel
+sudo install -m 0600 /opt/cybersentinel/src/deploy/site.env.example /etc/cybersentinel/site.env
+sudo nano /etc/cybersentinel/site.env
+```
+
+Set at least:
+
+| Variable | Value |
+| --- | --- |
+| `CS_LAN_IF` | interface name from `ip -br addr` |
+| `CS_USER_NETS` | networks allowed to open the console, e.g. `172.16.30.0/24` |
+| `CS_ADMIN_NETS` | networks allowed to open Grafana |
+| `CS_SMTP_HOST`, `CS_SMTP_PORT`, `CS_SMTP_FROM`, `CS_ALERT_TO` | your mail relay and the alert mailbox |
+| `CS_OLLAMA_VERSION` | an Ollama release at least 2 weeks old from github.com/ollama/ollama/releases, without the `v` |
+| `CS_OLLAMA_CPUS` | e.g. `16-23` on a 24 vCPU VM (leaves 0-15 for the platform) |
+| `CS_RESTIC_REPOSITORY` | leave `NONE` until an offsite target exists |
+
+**Check**
+```bash
+sudo grep -n CHANGE_ME /etc/cybersentinel/site.env || echo "all values set"
+```
+
+---
+
+## Step 12 — Preflight
+
+```bash
+cd /opt/cybersentinel/src
+sudo deploy/steps/12-preflight.sh
+```
+
+Confirms base steps 1 to 9, checks that the certificate matches its key, covers
+`cybersentinel.tsh.ae` and is a full chain, installs helper packages (`gettext-base`, `apache2-utils`,
+`jq`, `curl`, `restic`) and creates `/opt/cybersentinel/{config,backup,secrets,pki}`.
+
+**Check:** ends with `[ok] preflight passed`. Warnings about Wazuh reachability can wait until phase 3.
+If it says the certificate is not a full chain, append the intermediate CA certificate(s) to
+`wildcard.tsh.ae.crt` (server certificate first) and re-run.
+
+---
+
+## Step 13 — Docker zone networks
+
+```bash
+sudo deploy/steps/13-networks.sh
+```
+
+Creates `cs_edge` (172.31.10.0/24), `cs_app` (172.31.20.0/24, internal), `cs_data` (172.31.30.0/24,
+internal), `cs_ai` (172.31.40.0/24, internal), `cs_ai_stage` (172.31.41.0/24, internal),
+`cs_mgmt` (172.31.50.0/24, internal).
+
+**Check**
+```bash
+docker network ls --filter name=cs_
+ip -br addr show cs-ai cs-mgmt
+```
+Six networks; `cs-ai` has `172.31.40.1`, `cs-mgmt` has `172.31.50.1`.
+
+---
+
+## Step 14 — Firewall for Docker traffic
+
+UFW cannot see traffic to Docker-published ports, so this step adds an nftables table `cs_guard`
+(console ports only from `CS_USER_NETS`; only the Squid proxy may leave the edge network) and two UFW
+rules (Ollama only from the future AI Gateway; node-exporter only from the management zone).
+
+```bash
+sudo deploy/steps/14-firewall.sh
+```
+
+**Check**
+```bash
+sudo nft list table inet cs_guard
+sudo ufw status numbered
+systemctl is-enabled cs-guard
+```
+
+---
+
+## Step 15 — Service passwords and internal certificates
+
+```bash
+sudo deploy/steps/15-secrets-certs.sh
+```
+
+Generates random passwords in `/opt/cybersentinel/secrets` and an internal CA with TLS certificates for
+OpenBao, PostgreSQL, OpenSearch, NATS and Valkey in `/opt/cybersentinel/pki`. Both directories are
+root-only (0700). Nothing secret is printed.
+
+**Check**
+```bash
+sudo ls -l /opt/cybersentinel/secrets /opt/cybersentinel/pki
+sudo openssl verify -CAfile /opt/cybersentinel/pki/ca.crt /opt/cybersentinel/pki/*/tls.crt
+```
+Every certificate shows `OK`.
+
+---
+
+## Step 16 — Render configuration
+
+```bash
+sudo deploy/steps/16-render-config.sh
+```
+
+**Check**
+```bash
+sudo ls -R /opt/cybersentinel/config | head -40
+sudo grep -c '\${' /opt/cybersentinel/config/nginx/cybersentinel.conf   # must print 0
+```
+
+---
+
+## Step 17 — Data services
+
+Pulls images, builds the PostgreSQL image (pgvector + pgBackRest), starts OpenBao, PostgreSQL,
+OpenSearch, NATS JetStream and Valkey, creates the `cybersentinel` database with pgvector, and takes
+the first PostgreSQL backup. Takes 5 to 10 minutes.
+
+```bash
+sudo deploy/steps/17-data-services.sh
+```
+
+**Check**
+```bash
+docker ps --format 'table {{.Names}}\t{{.Status}}' | grep -E 'openbao|postgres|opensearch|nats|valkey'
+```
+All five show `(healthy)`. If OpenSearch stays unhealthy, run `docker logs cs-opensearch | tail -50`
+(common causes: heap larger than available RAM, `vm.max_map_count` not applied).
+
+---
+
+## Step 18 — Initialise and unseal OpenBao (custodians present)
+
+Have the 5 key custodians ready. Shares and the root token appear **on screen only**.
+
+```bash
+sudo deploy/steps/18-openbao-init.sh init      # prints 5 unseal keys + initial root token
+sudo deploy/steps/18-openbao-init.sh unseal    # 3 custodians each paste their key
+sudo deploy/steps/18b-openbao-configure.sh     # paste root token; creates KV, audit log, admin user; revokes root token
+```
+
+**Check**
+```bash
+sudo deploy/steps/18-openbao-init.sh status
+```
+`Initialized true`, `Sealed false`.
+
+After every restart of `cs-openbao` (or VM2 reboot), OpenBao comes back **sealed** and three
+custodians run `sudo deploy/steps/18-openbao-init.sh unseal`. Phase 1 services read their credentials
+from files, so they keep working while OpenBao is sealed.
+
+---
+
+## Step 19 — NGINX and egress proxy
+
+```bash
+sudo deploy/steps/19-edge.sh
+```
+
+**Check** — from VM2 and then from your workstation:
+```bash
+curl -I https://cybersentinel.tsh.ae/healthz --resolve cybersentinel.tsh.ae:443:172.16.30.190
+```
+`HTTP/2 200`. In a browser on a user network, `https://cybersentinel.tsh.ae` shows the Cyber Sentinel
+placeholder page with a valid padlock. (Needs the DNS record `cybersentinel.tsh.ae → 172.16.30.190`.)
+
+---
+
+## Step 20 — Ollama (no models yet)
+
+```bash
+sudo deploy/steps/20-ollama.sh
+```
+
+Installs the pinned Ollama release as a native service bound to `172.31.40.1:11434`, CPU-pinned,
+memory-capped and blocked from the internet by systemd. Models are added later through the approved
+model lifecycle, never with an ad-hoc `ollama pull` on this host.
+
+**Check**
+```bash
+systemctl status ollama --no-pager | head -5
+ss -ltn | grep 11434
+curl -s http://172.31.40.1:11434/api/version
+```
+Listening only on `172.31.40.1:11434`; the version matches `CS_OLLAMA_VERSION`.
+
+---
+
+## Step 21 — Monitoring and alerting
+
+```bash
+sudo deploy/steps/21-monitoring.sh
+```
+
+**Check**
+1. Open `https://cybersentinel.tsh.ae/grafana/` from an admin network. User `csadmin`, password:
+   `sudo cat /opt/cybersentinel/secrets/grafana_admin`. Change it at first login.
+2. Test an alert email:
+   ```bash
+   docker stop cs-valkey; sleep 240; docker start cs-valkey
+   ```
+   Within about 4 minutes the alert mailbox receives "Container cs-valkey is not healthy", then a
+   resolved message.
+
+---
+
+## Step 22 — Backups
+
+```bash
+sudo deploy/steps/22-backups.sh
+```
+
+Nightly at 02:30: pgBackRest full backup, then a restic snapshot of backups, configuration, secrets,
+PKI, certificates and OpenBao data to `/data/backup/restic`, and to `CS_RESTIC_REPOSITORY` when set.
+
+**Check**
+```bash
+systemctl list-timers cs-backup.timer
+sudo RESTIC_PASSWORD_FILE=/opt/cybersentinel/secrets/restic restic -r /data/backup/restic snapshots
+```
+
+Keep a copy of `/opt/cybersentinel/secrets/restic` **off the server** (password manager): without it
+the backups cannot be decrypted.
+
+---
+
+## Step 23 — Restore test
+
+```bash
+sudo deploy/steps/23-restore-test.sh
+```
+
+**Check:** prints `PostgreSQL restore verified` and appends a line to
+`/var/lib/cybersentinel/restore-tests.log`. Repeat monthly.
+
+---
+
+## Step 24 — External watchdog (on a host other than VM2)
+
+On any Linux host that can reach `https://cybersentinel.tsh.ae` and your mail relay:
+
+```bash
+sudo install -m 0755 cs-watchdog.sh /usr/local/sbin/cs-watchdog      # copy from deploy/watchdog/
+sudo tee /etc/cs-watchdog.env >/dev/null <<'EOF'
+URL=https://cybersentinel.tsh.ae
+SMTP_URL=smtp://YOUR-MAIL-RELAY:25
+MAIL_FROM=cs-watchdog@tsh.ae
+MAIL_TO=YOUR-ALERT-MAILBOX
+THRESHOLD=10
+EOF
+sudo tee /etc/systemd/system/cs-watchdog.service >/dev/null <<'EOF'
+[Unit]
+Description=Cyber Sentinel external watchdog
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cs-watchdog
+EOF
+sudo tee /etc/systemd/system/cs-watchdog.timer >/dev/null <<'EOF'
+[Unit]
+Description=Cyber Sentinel external watchdog every minute
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+EOF
+sudo systemctl daemon-reload && sudo systemctl enable --now cs-watchdog.timer
+```
+
+**Check:** on VM2 run `docker stop cs-nginx`, wait 11 minutes, confirm the "[DOWN]" email, then
+`docker start cs-nginx` and confirm "[RECOVERED]".
+
+---
+
+## Step 25 — Pin image digests
+
+```bash
+cd /opt/cybersentinel/src
+sudo tools/pin-digests.sh
+git diff deploy/images.env
+```
+
+Send the diff back (or commit it) so the repository records the exact images running.
+
+---
+
+## Step 26 — Acceptance checks
+
+```bash
+sudo deploy/verify/phase1-checks.sh
+```
+
+**Check:** `Result: N passed, 0 failed`. Paste the full output into the thread; it is recorded in
+`docs/status-register.md` and phase 1 is marked **tested**.
+
+---
+
+## Step 27 — Reboot test
+
+```bash
+sudo reboot
+# after it comes back:
+sudo deploy/steps/18-openbao-init.sh unseal     # 3 custodians
+sudo deploy/verify/phase1-checks.sh
+```
+
+**Check:** all containers return healthy on their own, and the acceptance checks pass again.
+
+---
+
+## Troubleshooting
+
+| Symptom | Look at | Usual fix |
+| --- | --- | --- |
+| A container is unhealthy | `docker logs --tail 100 <name>` | Fix the config under `/opt/cybersentinel/config`, re-run the step |
+| `permission denied` on `/data/...` | `ls -ln /data` | Re-run step 17 or 21; they set ownership from each image's user |
+| Console not reachable from a workstation | `sudo nft list table inet cs_guard` | Add the workstation network to `CS_USER_NETS`, re-run step 14 |
+| Certificate warning in browser | `openssl s_client -connect 172.16.30.190:443 -servername cybersentinel.tsh.ae -showcerts` | Append intermediate CA to the `.crt`, `docker restart cs-nginx` |
+| No alert emails | `docker logs cs-alertmanager` | Check SMTP values in site.env, re-run steps 16 and 21 |
+| Ollama will not start | `journalctl -u ollama -n 50` | Confirm `ip addr show cs-ai` has 172.31.40.1 (step 13) |
+| Backup failed | `journalctl -u cs-backup -n 100` | Check disk space on `/data`, pgBackRest stanza (`docker exec -u postgres cs-postgres pgbackrest --stanza=cs check`) |

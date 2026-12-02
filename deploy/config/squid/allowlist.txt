@@ -1,0 +1,4 @@
+# One domain per line. A leading dot includes subdomains. Empty by default:
+# phase 1 containers need no internet access. Entries are added per approved use
+# (NVD, CISA KEV, MITRE ATT&CK, model registry during a download job, external LLM providers).
+.invalid

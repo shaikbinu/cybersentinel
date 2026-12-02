@@ -1,0 +1,20 @@
+name: ci
+on: [push, pull_request]  # yamllint disable-line rule:truthy
+permissions: { contents: read }
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck && shellcheck -S warning deploy/lib/*.sh deploy/steps/*.sh deploy/systemd/*.sh deploy/watchdog/*.sh deploy/verify/*.sh tools/*.sh
+      - name: yamllint
+        run: pipx run yamllint -c .yamllint.yml deploy .github
+      - name: compose config
+        run: |
+          cp deploy/site.env.example /tmp/site.env
+          for f in data edge monitoring; do docker compose --env-file deploy/images.env --env-file /tmp/site.env -f deploy/compose/$f.yml config -q; done
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 detect --source /repo --no-banner

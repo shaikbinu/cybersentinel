@@ -1,0 +1,88 @@
+# Management zone: Prometheus, Alertmanager, Grafana. node-exporter runs on the host network,
+# bound to the cs-mgmt bridge address so only Prometheus can reach it.
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "20m", max-file: "5" } }
+
+services:
+  prometheus:
+    <<: *hardening
+    image: ${IMG_PROMETHEUS}
+    container_name: cs-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    volumes:
+      - /opt/cybersentinel/config/prometheus:/etc/prometheus:ro
+      - /data/prometheus:/prometheus
+    networks: [cs_mgmt]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy | grep -qi healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  alertmanager:
+    <<: *hardening
+    image: ${IMG_ALERTMANAGER}
+    container_name: cs-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - /opt/cybersentinel/config/alertmanager:/etc/alertmanager:ro
+      - /data/alertmanager:/alertmanager
+    networks: [cs_mgmt]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9093/-/healthy | grep -qi ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    <<: *hardening
+    image: ${IMG_GRAFANA}
+    container_name: cs-grafana
+    environment:
+      GF_SERVER_ROOT_URL: https://${CS_FQDN}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_USER: csadmin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - /data/grafana:/var/lib/grafana
+      - /opt/cybersentinel/config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - /opt/cybersentinel/secrets/grafana_admin:/run/secrets/grafana_admin:ro
+    networks: [cs_mgmt]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health | grep -q ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  node-exporter:
+    <<: *hardening
+    image: ${IMG_NODE_EXPORTER}
+    container_name: cs-node-exporter
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=172.31.50.1:9100
+      - --collector.textfile.directory=/textfile
+    volumes:
+      - /:/host:ro,rslave
+      - /var/lib/cybersentinel/textfile:/textfile:ro
+
+networks:
+  cs_mgmt: { external: true }

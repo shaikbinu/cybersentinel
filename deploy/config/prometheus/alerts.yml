@@ -1,0 +1,53 @@
+groups:
+  - name: cybersentinel-platform
+    rules:
+      - alert: NodeExporterDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Host metrics missing on VM2" }
+      - alert: ContainerUnhealthy
+        expr: cs_container_healthy == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations: { summary: "Container {{ $labels.name }} is not healthy" }
+      - alert: ContainerMissing
+        expr: cs_container_present == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations: { summary: "Container {{ $labels.name }} is not running" }
+      - alert: HostServiceDown
+        expr: cs_service_active == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations: { summary: "Host service {{ $labels.name }} is not active" }
+      - alert: DiskSpaceLow
+        expr: (node_filesystem_avail_bytes{mountpoint=~"/|/data|/opt/cybersentinel"} / node_filesystem_size_bytes{mountpoint=~"/|/data|/opt/cybersentinel"}) < 0.20
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Less than 20% free on {{ $labels.mountpoint }}" }
+      - alert: DiskSpaceCritical
+        expr: (node_filesystem_avail_bytes{mountpoint=~"/|/data|/opt/cybersentinel"} / node_filesystem_size_bytes{mountpoint=~"/|/data|/opt/cybersentinel"}) < 0.10
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Less than 10% free on {{ $labels.mountpoint }}" }
+      - alert: MemoryPressure
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) < 0.10
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Less than 10% memory available on VM2" }
+      - alert: HighCpu
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.85
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "VM2 CPU above 85% for 15 minutes" }
+      - alert: BackupStale
+        expr: time() - cs_backup_last_success_timestamp > 36 * 3600
+        for: 10m
+        labels: { severity: critical }
+        annotations: { summary: "No successful {{ $labels.kind }} backup in 36 hours" }
+      - alert: ClockNotSynchronised
+        expr: node_timex_sync_status == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "VM2 clock is not synchronised" }

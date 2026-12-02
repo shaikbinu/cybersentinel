@@ -1,0 +1,15 @@
+global:
+  smtp_smarthost: "${CS_SMTP_HOST}:${CS_SMTP_PORT}"
+  smtp_from: "${CS_SMTP_FROM}"
+  smtp_require_tls: ${CS_SMTP_REQUIRE_TLS}
+route:
+  receiver: email
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: email
+    email_configs:
+      - to: "${CS_ALERT_TO}"
+        send_resolved: true

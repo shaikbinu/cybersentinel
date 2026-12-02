@@ -1,0 +1,57 @@
+# Edge zone: NGINX (only published service) and the Squid egress proxy.
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "50m", max-file: "5" } }
+
+services:
+  nginx:
+    <<: *hardening
+    image: ${IMG_NGINX}
+    container_name: cs-nginx
+    ports:
+      - "${CS_HOST_IP}:80:80"
+      - "${CS_HOST_IP}:443:443"
+    volumes:
+      - /opt/cybersentinel/config/nginx/cybersentinel.conf:/etc/nginx/conf.d/default.conf:ro
+      - /opt/cybersentinel/config/nginx/html:/usr/share/nginx/html:ro
+      - ${CS_TLS_CERT}:/etc/nginx/tls/server.crt:ro
+      - ${CS_TLS_KEY}:/etc/nginx/tls/server.key:ro
+    networks:
+      cs_edge: { ipv4_address: 172.31.10.5 }
+      cs_app: {}
+      cs_mgmt: {}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  squid:
+    <<: *hardening
+    build:
+      context: ../images/squid
+      args: { BASE: "${IMG_UBUNTU}" }
+    image: cybersentinel/squid:local
+    container_name: cs-squid
+    volumes:
+      - /opt/cybersentinel/config/squid/squid.conf:/etc/squid/squid.conf:ro
+      - /opt/cybersentinel/config/squid/allowlist.txt:/etc/squid/allowlist.txt:ro
+    tmpfs: ["/run/squid:uid=13,gid=13", "/var/spool/squid:uid=13,gid=13"]
+    networks:
+      cs_edge: { ipv4_address: 172.31.10.10 }
+      cs_app: { ipv4_address: 172.31.20.10 }
+      cs_ai: { ipv4_address: 172.31.40.20 }
+      cs_ai_stage: { ipv4_address: 172.31.41.10 }
+    healthcheck:
+      test: ["CMD-SHELL", "squid -k check -f /etc/squid/squid.conf"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  cs_edge: { external: true }
+  cs_app: { external: true }
+  cs_ai: { external: true }
+  cs_ai_stage: { external: true }
+  cs_mgmt: { external: true }

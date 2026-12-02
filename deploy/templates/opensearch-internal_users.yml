@@ -1,0 +1,8 @@
+_meta:
+  type: "internalusers"
+  config_version: 2
+admin:
+  hash: "${OPENSEARCH_ADMIN_HASH}"
+  reserved: true
+  backend_roles: ["admin"]
+  description: "Cyber Sentinel OpenSearch administrator"

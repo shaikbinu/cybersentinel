@@ -1,0 +1,10 @@
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2   # verify and update at setup; pin to a released tag
+    hooks:
+      - id: gitleaks
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.35.1   # verify and update at setup
+    hooks:
+      - id: yamllint
+        args: [-c, .yamllint.yml]

@@ -1,0 +1,14 @@
+# Site values and anything secret
+deploy/ansible/inventory/*/group_vars/all.yml
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+.env
+*.env
+secrets/
+# Python / tooling
+__pycache__/
+.venv/
+*.retry

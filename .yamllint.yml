@@ -1,0 +1,9 @@
+extends: default
+rules:
+  line-length: { max: 240 }
+  truthy: { allowed-values: ["true", "false", "yes", "no"] }
+  document-start: disable
+  comments: { min-spaces-from-content: 1 }
+  comments-indentation: disable
+  braces: { max-spaces-inside: 1 }
+  octal-values: { forbid-implicit-octal: true }
