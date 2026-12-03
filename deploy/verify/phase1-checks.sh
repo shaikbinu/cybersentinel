@@ -8,7 +8,7 @@ chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "
 
 echo "== Host"
 chk "Ubuntu 24.04"                          grep -q 'VERSION_ID="24.04"' /etc/os-release
-chk "app and data disks mounted"            sh -c "mountpoint -q $CS_ROOT && mountpoint -q $CS_DATA"
+chk "data disk mounted"                     mountpoint -q "$CS_DATA"
 chk "ufw active"                            sh -c "ufw status | grep -q 'Status: active'"
 chk "SSH password login disabled"           sh -c "sshd -T | grep -qi '^passwordauthentication no'"
 chk "SSH root login disabled"               sh -c "sshd -T | grep -qi '^permitrootlogin no'"

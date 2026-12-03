@@ -5,7 +5,7 @@ set -Eeuo pipefail
 
 CS_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CS_SITE_ENV=/etc/cybersentinel/site.env
-CS_ROOT=/opt/cybersentinel   # app disk (LABEL=csapp), mounted in base steps 1-9
+CS_ROOT=/opt/cybersentinel   # on the OS disk (root LV); a separate app disk is optional
 CS_DATA=/data                # data disk (LABEL=csdata, xfs)
 CS_SECRETS=$CS_ROOT/secrets
 CS_PKI=$CS_ROOT/pki

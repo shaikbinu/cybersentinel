@@ -9,8 +9,11 @@ require_set CS_FQDN CS_HOST_IP CS_LAN_IF CS_SMTP_HOST CS_ALERT_TO CS_OLLAMA_VERS
 
 ip -br addr show "$CS_LAN_IF" | grep -q "$CS_HOST_IP" || die "$CS_LAN_IF does not carry $CS_HOST_IP"; ok "interface $CS_LAN_IF has $CS_HOST_IP"
 
-for m in "$CS_ROOT" "$CS_DATA"; do mountpoint -q "$m" || die "$m is not a mounted disk (base step 3)"; done
-ok "disks mounted: $CS_ROOT, $CS_DATA"
+mountpoint -q "$CS_DATA" || die "$CS_DATA is not a mounted disk (base step 3)"
+install -d -m 0755 "$CS_ROOT"
+root_free_gb=$(( $(df --output=avail -k "$CS_ROOT" | tail -1) / 1048576 ))
+(( root_free_gb >= 50 )) || die "only ${root_free_gb} GB free for $CS_ROOT (need 50 GB)"
+ok "data disk mounted at $CS_DATA; $CS_ROOT has ${root_free_gb} GB free"
 
 systemctl is-active --quiet docker || die "docker is not running (base step 8)"
 [[ $(docker info -f '{{.DockerRootDir}}') == "$CS_DATA/docker" ]] || warn "Docker data-root is not $CS_DATA/docker"
