@@ -1,9 +1,15 @@
-# Phase 1 install runbook — VM2 (172.16.30.190)
+# Phase 1 install runbook — VM2 (172.16.30.195)
 
 Continues from base steps 1 to 9 (OS update, UTC and chrony, disks at `/opt/cybersentinel` and `/data`,
 SSH hardening, UFW, unattended-upgrades/auditd/fail2ban, `vm.max_map_count`, Docker CE with
 data-root `/data/docker`, reachability checks, certificate at
 `/opt/cybersentinel/certs/wildcard.tsh.ae.{crt,key}`).
+
+**Address change (3 Dec 2026):** VM2 is now **172.16.30.195** (was 172.16.30.190). Before step 10, make
+sure the DNS record `cybersentinel.tsh.ae` is an A record pointing to `172.16.30.195`
+(`dig +short cybersentinel.tsh.ae` must print `172.16.30.195`). The `*.tsh.ae` wildcard certificate covers
+the name, not the IP, so it does not change. If you already ran steps 11 to 19 with the old address, see
+"Changing VM2's IP address after install" at the end.
 
 Run every command on VM2 as your admin user. Each step ends with a **Check**; do not continue until it
 passes. Every script can be re-run safely.
@@ -36,7 +42,7 @@ You see `12-preflight.sh` through `23-restore-test.sh`.
 ## Step 11 — Site configuration
 
 ```bash
-ip -br addr            # note the interface name that has 172.16.30.190, e.g. ens160
+ip -br addr            # note the interface name that has 172.16.30.195, e.g. ens160
 sudo install -d -m 0755 /etc/cybersentinel
 sudo install -m 0600 /opt/cybersentinel/src/deploy/site.env.example /etc/cybersentinel/site.env
 sudo nano /etc/cybersentinel/site.env
@@ -46,6 +52,7 @@ Set at least:
 
 | Variable | Value |
 | --- | --- |
+| `CS_HOST_IP` | `172.16.30.195` (already the default; must match the address on `CS_LAN_IF`) |
 | `CS_LAN_IF` | interface name from `ip -br addr` |
 | `CS_USER_NETS` | networks allowed to open the console, e.g. `172.16.30.0/24` |
 | `CS_ADMIN_NETS` | networks allowed to open Grafana |
@@ -198,10 +205,10 @@ sudo deploy/steps/19-edge.sh
 
 **Check** — from VM2 and then from your workstation:
 ```bash
-curl -I https://cybersentinel.tsh.ae/healthz --resolve cybersentinel.tsh.ae:443:172.16.30.190
+curl -I https://cybersentinel.tsh.ae/healthz --resolve cybersentinel.tsh.ae:443:172.16.30.195
 ```
 `HTTP/2 200`. In a browser on a user network, `https://cybersentinel.tsh.ae` shows the Cyber Sentinel
-placeholder page with a valid padlock. (Needs the DNS record `cybersentinel.tsh.ae → 172.16.30.190`.)
+placeholder page with a valid padlock. (Needs the DNS record `cybersentinel.tsh.ae → 172.16.30.195`.)
 
 ---
 
@@ -354,7 +361,50 @@ sudo deploy/verify/phase1-checks.sh
 | A container is unhealthy | `docker logs --tail 100 <name>` | Fix the config under `/opt/cybersentinel/config`, re-run the step |
 | `permission denied` on `/data/...` | `ls -ln /data` | Re-run step 17 or 21; they set ownership from each image's user |
 | Console not reachable from a workstation | `sudo nft list table inet cs_guard` | Add the workstation network to `CS_USER_NETS`, re-run step 14 |
-| Certificate warning in browser | `openssl s_client -connect 172.16.30.190:443 -servername cybersentinel.tsh.ae -showcerts` | Append intermediate CA to the `.crt`, `docker restart cs-nginx` |
+| Certificate warning in browser | `openssl s_client -connect 172.16.30.195:443 -servername cybersentinel.tsh.ae -showcerts` | Append intermediate CA to the `.crt`, `docker restart cs-nginx` |
 | No alert emails | `docker logs cs-alertmanager` | Check SMTP values in site.env, re-run steps 16 and 21 |
 | Ollama will not start | `journalctl -u ollama -n 50` | Confirm `ip addr show cs-ai` has 172.31.40.1 (step 13) |
 | Backup failed | `journalctl -u cs-backup -n 100` | Check disk space on `/data`, pgBackRest stanza (`docker exec -u postgres cs-postgres pgbackrest --stanza=cs check`) |
+
+---
+
+## Changing VM2's IP address after install
+
+Only `CS_HOST_IP` in `/etc/cybersentinel/site.env` and the DNS record hold VM2's address. The firewall
+(step 14) uses the interface name and networks, and the certificate uses the host name, so neither changes.
+
+```bash
+ip -br addr                                        # confirm the new address is on CS_LAN_IF
+sudo sed -i 's/^CS_HOST_IP=.*/CS_HOST_IP=172.16.30.195/' /etc/cybersentinel/site.env
+cd /opt/cybersentinel/src && sudo git pull
+sudo deploy/steps/12-preflight.sh                  # fails if CS_LAN_IF does not carry CS_HOST_IP
+sudo deploy/steps/16-render-config.sh
+sudo deploy/steps/19-edge.sh                       # re-binds NGINX 80/443 to the new address
+sudo deploy/verify/phase1-checks.sh
+```
+
+Also update: the DNS A record, the external watchdog host's firewall if it filters by destination, and
+any allowlists on Wazuh (172.16.30.170) and Clear NDR (172.16.30.169) that name the old address
+(see below).
+
+## Wazuh and Clear NDR allowlists
+
+Phase 1 only probes Wazuh from VM2 (ports 55000 and 9200, warnings only). Before phase 3 integration,
+allow **172.16.30.195** (and remove 172.16.30.190 if it was added) on:
+
+| System | Port | Purpose |
+| --- | --- | --- |
+| Wazuh 172.16.30.170 | 55000/tcp | Wazuh manager API |
+| Wazuh 172.16.30.170 | 9200/tcp | Wazuh indexer (alerts read) |
+| Clear NDR 172.16.30.169 | per NDR API/export config | NDR alerts and flows |
+
+On Wazuh with UFW, for example:
+
+```bash
+sudo ufw allow from 172.16.30.195 to any port 55000 proto tcp comment 'Cyber Sentinel VM2'
+sudo ufw allow from 172.16.30.195 to any port 9200 proto tcp comment 'Cyber Sentinel VM2'
+sudo ufw status numbered        # delete any 172.16.30.190 rule: sudo ufw delete <n>
+```
+
+Check from VM2: `sudo deploy/steps/12-preflight.sh` shows `[ok] Wazuh 172.16.30.170:55000 reachable`
+and `:9200 reachable`.
