@@ -56,6 +56,8 @@ make_secret() {
 
 secret() { cat "$CS_SECRETS/$1"; }
 
+# One compose project spans data/edge/monitoring files, so the other files' containers are not orphans.
+export COMPOSE_IGNORE_ORPHANS=True
 compose() { docker compose --project-name cybersentinel --env-file "$CS_REPO_DIR/deploy/images.env" --env-file "$CS_SITE_ENV" "$@"; }
 
 # uid of a named user inside an image, used to set ownership of bind-mounted data directories
