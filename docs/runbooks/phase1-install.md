@@ -1,9 +1,8 @@
 # Phase 1 install runbook — VM2 (172.16.30.195)
 
-Continues from base steps 1 to 9 (OS update, UTC and chrony, disks at `/opt/cybersentinel` and `/data`,
-SSH hardening, UFW, unattended-upgrades/auditd/fail2ban, `vm.max_map_count`, Docker CE with
-data-root `/data/docker`, reachability checks, certificate at
-`/opt/cybersentinel/certs/wildcard.tsh.ae.{crt,key}`).
+Starts on a fresh Ubuntu Server 24.04 VM2 with the OS disk, the 250 GB app disk and the 1-2 TB data
+disk attached, an admin user with sudo, and internet access for apt, Docker Hub and GitHub.
+Steps 1 to 9 prepare the host; steps 10 to 27 install Cyber Sentinel.
 
 **Address change (3 Dec 2026):** VM2 is now **172.16.30.195** (was 172.16.30.190). Before step 10, make
 sure the DNS record `cybersentinel.tsh.ae` is an A record pointing to `172.16.30.195`
@@ -13,6 +12,116 @@ the name, not the IP, so it does not change. If you already ran steps 11 to 19 w
 
 Run every command on VM2 as your admin user. Each step ends with a **Check**; do not continue until it
 passes. Every script can be re-run safely.
+
+---
+
+## Step 1 — OS update
+
+```bash
+sudo apt-get update && sudo apt-get -y full-upgrade
+sudo reboot
+```
+
+## Step 2 — UTC and time sync
+
+```bash
+sudo timedatectl set-timezone UTC
+sudo apt-get install -y chrony
+sudo systemctl enable --now chrony
+```
+**Check:** `chronyc tracking` shows `Leap status     : Normal` (may take a minute).
+
+## Step 3 — App and data disks
+
+Find the two empty disks (no partitions, no mount point): the 250 GB one is the app disk, the 1-2 TB one
+is data. `mkfs` erases the disk, so double-check the names.
+
+```bash
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
+APP_DISK=/dev/sdb     # CHANGE to the 250 GB disk
+DATA_DISK=/dev/sdc    # CHANGE to the 1-2 TB disk (NVMe may be /dev/nvme1n1)
+sudo apt-get install -y xfsprogs
+sudo mkfs.xfs -f -L csapp  "$APP_DISK"
+sudo mkfs.xfs -f -L csdata "$DATA_DISK"
+sudo mkdir -p /opt/cybersentinel /data
+echo 'LABEL=csapp  /opt/cybersentinel xfs defaults,noatime 0 2' | sudo tee -a /etc/fstab
+echo 'LABEL=csdata /data              xfs defaults,noatime 0 2' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount -a
+```
+**Check:** `df -h /opt/cybersentinel /data` shows both disks.
+
+## Step 4 — SSH hardening
+
+First make sure you can log in with an SSH key (`ssh-copy-id <admin>@172.16.30.195` from your
+workstation), otherwise turning off password login locks you out.
+
+```bash
+printf '%s\n' 'PermitRootLogin no' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' \
+  'X11Forwarding no' 'MaxAuthTries 3' | sudo tee /etc/ssh/sshd_config.d/10-cybersentinel.conf
+sudo sshd -t && sudo systemctl reload ssh
+```
+**Check:** open a **new** SSH session with your key before closing the current one.
+
+## Step 5 — Automatic security updates, audit, fail2ban
+
+```bash
+sudo apt-get install -y unattended-upgrades auditd fail2ban
+sudo dpkg-reconfigure -f noninteractive unattended-upgrades
+sudo systemctl enable --now auditd fail2ban
+```
+
+## Step 6 — Host firewall (UFW)
+
+```bash
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow from 172.16.30.0/24 to any port 22 proto tcp comment 'SSH from admin LAN'
+sudo ufw --force enable
+```
+Ports 80/443 are published by Docker, which bypasses UFW; step 14 restricts them with nftables.
+
+## Step 7 — Kernel setting for OpenSearch
+
+```bash
+echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/90-cybersentinel.conf
+sudo sysctl --system
+```
+
+## Step 8 — Docker CE with its data on /data
+
+```bash
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" | sudo tee /etc/apt/sources.list.d/docker.list
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo mkdir -p /etc/docker /data/docker
+echo '{ "data-root": "/data/docker", "log-driver": "local", "log-opts": { "max-size": "20m", "max-file": "5" } }' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+sudo usermod -aG docker "$USER"    # then log out and back in
+```
+**Check:** `sudo docker info -f '{{.DockerRootDir}}'` prints `/data/docker`.
+
+## Step 9 — Certificate, DNS and internet reachability
+
+From your workstation, copy the tsh.ae wildcard certificate (full chain: server certificate first, then
+the intermediate CA) and its key:
+
+```bash
+scp wildcard.tsh.ae.crt wildcard.tsh.ae.key <admin>@172.16.30.195:/tmp/
+```
+
+On VM2:
+
+```bash
+sudo install -d -m 0700 /opt/cybersentinel/certs
+sudo install -m 0644 /tmp/wildcard.tsh.ae.crt /opt/cybersentinel/certs/
+sudo install -m 0600 /tmp/wildcard.tsh.ae.key /opt/cybersentinel/certs/
+rm -f /tmp/wildcard.tsh.ae.crt /tmp/wildcard.tsh.ae.key
+dig +short cybersentinel.tsh.ae                        # must print 172.16.30.195
+curl -sI https://github.com | head -1                  # internet for GitHub, Docker Hub, apt
+curl -sI https://registry-1.docker.io/v2/ | head -1
+```
 
 ---
 
