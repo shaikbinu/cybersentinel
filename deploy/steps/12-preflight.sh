@@ -26,6 +26,7 @@ ok "docker $(docker version -f '{{.Server.Version}}'), compose $(docker compose 
 ufw status | grep -q "Status: active" || die "ufw is not active (base step 6)"; ok "ufw active"
 
 (( $(sysctl -n vm.max_map_count) >= 262144 )) || die "vm.max_map_count < 262144 (base step 7)"; ok "vm.max_map_count ok"
+[[ $(sysctl -n vm.overcommit_memory) == 1 ]] || warn "vm.overcommit_memory is not 1 (base step 7; Valkey background saves)"
 
 chronyc tracking 2>/dev/null | grep -q "Leap status     : Normal" && ok "time synchronised" || warn "chrony not synchronised yet"
 

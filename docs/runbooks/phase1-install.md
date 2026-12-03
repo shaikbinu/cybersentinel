@@ -86,10 +86,10 @@ ufw --force enable
 ```
 Ports 80/443 are published by Docker, which bypasses UFW; step 14 restricts them with nftables.
 
-## Step 7 — Kernel setting for OpenSearch
+## Step 7 — Kernel settings for OpenSearch and Valkey
 
 ```bash
-echo 'vm.max_map_count=262144' | tee /etc/sysctl.d/90-cybersentinel.conf
+printf '%s\n' 'vm.max_map_count=262144' 'vm.overcommit_memory=1' > /etc/sysctl.d/90-cybersentinel.conf
 sysctl --system
 ```
 
