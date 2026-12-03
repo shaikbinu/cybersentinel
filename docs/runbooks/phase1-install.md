@@ -171,8 +171,8 @@ Set at least:
 | `CS_LAN_IF` | interface name from `ip -br addr` |
 | `CS_USER_NETS` | networks allowed to open the console, e.g. `172.16.30.0/24` |
 | `CS_ADMIN_NETS` | networks allowed to open Grafana |
-| `CS_SMTP_HOST`, `CS_SMTP_PORT`, `CS_SMTP_FROM`, `CS_ALERT_TO` | your mail relay and the alert mailbox |
-| `CS_OLLAMA_VERSION` | an Ollama release at least 2 weeks old from github.com/ollama/ollama/releases, without the `v` |
+| `CS_SMTP_HOST`, `CS_SMTP_PORT`, `CS_SMTP_FROM`, `CS_ALERT_TO` | mail relay and alert mailbox; leave `NONE` to set later (see "Alert email later") |
+| `CS_OLLAMA_VERSION` | pinned in the example (`0.40.16`); leave as is |
 | `CS_OLLAMA_CPUS` | e.g. `16-23` on a 24 vCPU VM (leaves 0-15 for the platform) |
 | `CS_RESTIC_REPOSITORY` | leave `NONE` until an offsite target exists |
 
@@ -356,7 +356,7 @@ sudo deploy/steps/21-monitoring.sh
 **Check**
 1. Open `https://cybersentinel.tsh.ae/grafana/` from an admin network. User `csadmin`, password:
    `sudo cat /opt/cybersentinel/secrets/grafana_admin`. Change it at first login.
-2. Test an alert email:
+2. Test an alert email (skip until alert email is set; see "Alert email later"):
    ```bash
    docker stop cs-valkey; sleep 240; docker start cs-valkey
    ```
@@ -523,3 +523,16 @@ sudo ufw status numbered        # delete any 172.16.30.190 rule: sudo ufw delete
 
 Check from VM2: `sudo deploy/steps/12-preflight.sh` shows `[ok] Wazuh 172.16.30.170:55000 reachable`
 and `:9200 reachable`.
+
+## Alert email later
+
+When the mail relay and mailbox are known:
+
+```bash
+sed -i 's/^CS_SMTP_HOST=.*/CS_SMTP_HOST=mail.example.ae/; s/^CS_ALERT_TO=.*/CS_ALERT_TO=soc@example.ae/' /etc/cybersentinel/site.env
+# if the relay needs STARTTLS or another port: edit CS_SMTP_PORT / CS_SMTP_REQUIRE_TLS / CS_SMTP_FROM too
+cd /opt/cybersentinel/src
+deploy/steps/16-render-config.sh
+deploy/steps/21-monitoring.sh
+```
+Then run the alert email test from step 21.

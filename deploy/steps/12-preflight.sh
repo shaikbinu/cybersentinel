@@ -2,7 +2,10 @@
 # Step 12: confirm base steps 1-9 are in place before installing anything.
 source "$(dirname "$0")/../lib/common.sh"
 require_root; load_site
-require_set CS_FQDN CS_HOST_IP CS_LAN_IF CS_SMTP_HOST CS_ALERT_TO CS_OLLAMA_VERSION CS_TLS_CERT CS_TLS_KEY
+require_set CS_FQDN CS_HOST_IP CS_LAN_IF CS_OLLAMA_VERSION CS_TLS_CERT CS_TLS_KEY
+if [[ ${CS_SMTP_HOST:-NONE} == NONE || ${CS_ALERT_TO:-NONE} == NONE ]]; then
+  warn "alert email not configured (CS_SMTP_HOST/CS_ALERT_TO = NONE); set them later and re-run steps 16 and 21"
+fi
 
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || die "Ubuntu 24.04 required, found $PRETTY_NAME"; ok "OS $PRETTY_NAME"
