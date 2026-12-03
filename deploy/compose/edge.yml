@@ -31,6 +31,7 @@ services:
     <<: *hardening
     build:
       context: ../images/squid
+      network: host   # apt during the build uses the host network path, not the Docker bridge
       args: { BASE: "${IMG_UBUNTU}" }
     image: cybersentinel/squid:local
     container_name: cs-squid
