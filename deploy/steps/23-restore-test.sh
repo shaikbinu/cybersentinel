@@ -10,12 +10,18 @@ export RESTIC_PASSWORD_FILE=$CS_SECRETS/restic
 restic -r /data/backup/restic restore latest --target "$scratch/files" >/dev/null
 cmp -s "$scratch/files$CS_SECRETS/postgres_app" "$CS_SECRETS/postgres_app" && ok "restic restore matches live secrets"
 
-install -d -o "$(stat -c %u /data/postgres)" -g "$(stat -c %g /data/postgres)" "$scratch/pg"
+# PostgreSQL refuses to start on a data directory that is group/world readable
+install -d -m 0700 -o "$(stat -c %u /data/postgres)" -g "$(stat -c %g /data/postgres)" "$scratch/pg"
 docker run -d --name cs-restore-test --network none \
   -v "$scratch/pg:/var/lib/postgresql/data" -v "$CS_BACKUP/pgbackrest:/backup/pgbackrest:ro" \
   --entrypoint sleep cybersentinel/postgres:local infinity >/dev/null
 docker exec -u postgres cs-restore-test pgbackrest --stanza=cs --pg1-path=/var/lib/postgresql/data --archive-mode=off restore
-docker exec -u postgres cs-restore-test sh -c 'pg_ctl -D /var/lib/postgresql/data -o "-c archive_mode=off -c hba_file=/var/lib/postgresql/data/pg_hba.conf -c ssl=off" -w start' >/dev/null
+docker exec -u postgres cs-restore-test chmod 0700 /var/lib/postgresql/data
+# Replays WAL from the repository before accepting connections; allow up to 5 minutes.
+if ! docker exec -u postgres cs-restore-test sh -c 'pg_ctl -D /var/lib/postgresql/data -l /tmp/restore-test.log -t 300 -w start -o "-c archive_mode=off -c listen_addresses= -c hba_file=/var/lib/postgresql/data/pg_hba.conf -c ssl=off"' >/dev/null; then
+  docker exec cs-restore-test tail -n 40 /tmp/restore-test.log >&2 || true
+  die "restored PostgreSQL did not start (log above)"
+fi
 live=$(docker exec -u postgres cs-postgres psql -d cybersentinel -tAc "select count(*) from pg_extension")
 rest=$(docker exec -u postgres cs-restore-test psql -d cybersentinel -tAc "select count(*) from pg_extension")
 [[ $live == "$rest" ]] && ok "PostgreSQL restore verified (cybersentinel database present, $rest extensions)" || die "restore mismatch"
