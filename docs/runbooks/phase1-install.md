@@ -74,6 +74,9 @@ sshd -t && systemctl reload ssh
 apt-get install -y unattended-upgrades auditd fail2ban
 dpkg-reconfigure -f noninteractive unattended-upgrades
 systemctl enable --now auditd fail2ban
+# Never ban the admin networks (LAN and VPN), so a few failed logins cannot lock admins out
+printf '[DEFAULT]\nignoreip = 127.0.0.1/8 172.16.30.0/24 10.212.133.0/24\n' > /etc/fail2ban/jail.d/10-cybersentinel.local
+systemctl restart fail2ban
 ```
 
 ## Step 6 — Host firewall (UFW)
@@ -82,6 +85,7 @@ systemctl enable --now auditd fail2ban
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow from 172.16.30.0/24 to any port 22 proto tcp comment 'SSH from admin LAN'
+ufw allow from 10.212.133.0/24 to any port 22 proto tcp comment 'SSH from admin VPN'
 ufw --force enable
 ```
 Ports 80/443 are published by Docker, which bypasses UFW; step 14 restricts them with nftables.
