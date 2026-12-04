@@ -3,6 +3,7 @@
 gateway app runs in-process behind the API's client."""
 
 import json
+import secrets
 import urllib.error
 
 import pytest
@@ -16,7 +17,7 @@ from cybersentinel.models import AiRequest, AuditLog
 from .test_incidents import hit
 
 H = {"X-CS-Request": "1"}
-TOKEN = "t0ken-for-tests-0123456789"
+TOKEN = secrets.token_urlsafe(24)  # random per run
 
 
 class FakeOllama:
