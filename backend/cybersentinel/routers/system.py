@@ -3,23 +3,23 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .. import __version__, noise
+from .. import __version__, incidents, noise
 from ..config import get_settings
 from ..connectors.wazuh import severity_for
 from ..db import get_db
 from ..deps import Principal, require
-from ..models import Alert, AuditLog, ConnectorStatus, Endpoint, FeedItem, FeedStatus, SessionRow
+from ..models import Alert, AuditLog, ConnectorStatus, Endpoint, FeedItem, FeedStatus, Incident, SessionRow
 from ..schemas import ComponentHealth, DataSource, HealthOut, Kpi, OverviewOut, Series, TrendPoint
 
 router = APIRouter(tags=["system"])
 
 # Components that are planned but not deployed yet are reported as such, so the dashboard is honest.
-_LATER = ["Event pipeline", "Threat intelligence", "AI Gateway"]
+_LATER = ["Threat intelligence", "AI Gateway"]
 _CONNECTOR_FRESH = timedelta(minutes=15)
 
 # Data sources in onboarding order. Connectors (module 2 onwards) replace these static rows with live status.
@@ -191,8 +191,20 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
                                ).scalar_one()
         total_ep = db.execute(select(func.count()).select_from(Endpoint)).scalar_one()
 
+    open_incidents, incident_rows = None, []
+    if "incidents.read" in p.permissions:
+        open_incidents = incidents.open_count(db)
+        incident_rows = [{"id": str(i.id), "title": i.title, "severity": i.severity, "status": i.status,
+                          "created_at": i.created_at, "last_seen": i.last_seen, "asset": i.agent_name or i.src_ip,
+                          "alert_count": i.alert_count}
+                         for i in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN))
+                                             .order_by(case(incidents.SEVERITY_RANK, value=Incident.severity,
+                                                            else_=0).desc(), Incident.last_seen.desc())
+                                             .limit(8)).scalars()]
+
     kpis = [
-        Kpi(key="open_incidents", label="Open incidents", value=None),
+        Kpi(key="open_incidents", label="Open incidents", value=open_incidents,
+            hint="Level 12+ alerts and correlation rules" if open_incidents is not None else None),
         Kpi(key="alerts_24h", label="Alerts (24 h)", value=alerts_24h,
             hint="Wazuh alerts at or above the configured rule level" if alerts_24h is not None else None),
         Kpi(key="critical", label="Critical alerts (24 h)", value=critical_24h,
@@ -216,7 +228,7 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         sources=[DataSource(key=k, name=n, kind=kind, status=state.get(k, ("not_connected", None))[0],
                             detail=state.get(k, ("not_connected", None))[1]) for k, n, kind in _SOURCES],
         incidents_visible="incidents.read" in p.permissions,
-        incidents=[], severity=severity, alert_trend=trend, top_assets=top_assets, recent_alerts=recent,
+        incidents=incident_rows, severity=severity, alert_trend=trend, top_assets=top_assets, recent_alerts=recent,
         suppressed_24h=suppressed_24h,
         threat_origins=[], sites=site_marker(),
         threat_feed=[{"title": f.title, "source": "CISA KEV" if f.source == "cisa_kev" else "NVD",

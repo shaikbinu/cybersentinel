@@ -287,13 +287,22 @@ def run_once(creds: dict, agents: bool = True) -> dict:
             api = PinnedClient(s.wazuh_api_url, creds["api_fingerprint"])
             detail["agents"] = pull_agents(db, api, creds["api_user"], creds["api_password"])
         set_status(db, detail=detail)
-        return detail
     except Exception as exc:
         db.rollback()
         set_status(db, error=f"{type(exc).__name__}: {exc}")
+        db.close()
         raise
+    try:
+        # Incident creation runs when new alerts arrived; a failure here must not mark the connector as down.
+        from .. import incidents
+        if new:
+            detail["incidents"] = incidents.run(db)
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        log.warning("incident run failed: %s", exc)
     finally:
         db.close()
+    return detail
 
 
 def healthy() -> bool:

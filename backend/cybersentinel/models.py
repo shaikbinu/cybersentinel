@@ -238,3 +238,50 @@ class AlertSuppression(Base):
     category: Mapped[str] = mapped_column(String(32), default="noise")
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    __table_args__ = {"schema": "events"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(300))
+    severity: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(24), default="new")
+    rule: Mapped[str] = mapped_column(String(64))
+    dedup_key: Mapped[str] = mapped_column(String(300))
+    summary: Mapped[str] = mapped_column(String(1000), default="")
+    agent_name: Mapped[str | None] = mapped_column(String(128))
+    src_ip: Mapped[str | None] = mapped_column(String(64))
+    mitre_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    alert_count: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    assignee: Mapped[str | None] = mapped_column(String(64))
+    resolution: Mapped[str | None] = mapped_column(String(1000))
+    created_by: Mapped[str] = mapped_column(String(64), default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IncidentAlert(Base):
+    __tablename__ = "incident_alerts"
+    __table_args__ = {"schema": "events"}
+
+    incident_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("events.incidents.id", ondelete="CASCADE"),
+                                             primary_key=True)
+    alert_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("events.alerts.id", ondelete="CASCADE"),
+                                          primary_key=True)
+
+
+class IncidentNote(Base):
+    __tablename__ = "incident_notes"
+    __table_args__ = {"schema": "events"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    incident_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("events.incidents.id", ondelete="CASCADE"))
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    author: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))
+    text: Mapped[str] = mapped_column(String(4000))

@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     wazuh_alert_index: str = "wazuh-alerts-4.x-{date}"
     # Wazuh rule level 7+ are the alerts worth an analyst's attention; the full stream stays in Wazuh.
     wazuh_min_level: int = 7
+    # Incidents (module 3): alerts at or above this level open an incident on their own; anything below only
+    # through a correlation rule. Suppressed alerts never open or join an incident.
+    incident_min_level: int = 12
+    incident_lookback_hours: int = 2
     # Alerts in these Wazuh rule groups, or tagged with a MITRE ATT&CK technique, are never suppressed: they always
     # reach the SOC stream, whatever the suppression list says.
     noise_protected_groups: str = (

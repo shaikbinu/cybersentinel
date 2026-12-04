@@ -48,5 +48,7 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M2 Alert noise control: audited suppression list (rule, agent, group), agent queue rules 202/203/204 suppressed by default into Agent health, noisiest rules/agents page and CLI, "N suppressed" on the Overview | tested | Deployed on VM2 4 Dec 2026, `phase2-m2-checks.sh` 18 passed; SB reviewed the Overview with real data |
 | M2 Noise policy: operational category (60602, 61110), host health (5108), MITRE-tagged and protected rule groups never suppressed (`CS_NOISE_PROTECTED_GROUPS`) | implemented | `test_noise.py` (7), console tests |
 | M2 Current findings group repeated alerts by rule and endpoint (count, first and last seen), highest level first | tested | Reviewed by SB on VM2, 4 Dec 2026 |
+| M3 Incidents: auto-open on level 12+ and correlation rules (password spraying, attack chain, spread), suppressed alerts excluded, dedup 24 h | implemented | `test_incidents.py` (8), ADR 0008 |
+| M3 Incident triage: status, owner, notes, resolution required to close, all audited; Incidents page, Overview open incidents KPI | implemented | `test_incidents.py`, console tests |
 | OpenBao administrator recovery (step 18c, 3 custodians, one-time root token) | tested | Used on VM2 4 Dec 2026 |
 | API service credentials from OpenBao (AppRole) | partial | Wazuh connector uses its own AppRole (module 2); the API still reads the PostgreSQL password from the secrets directory |

@@ -31,7 +31,7 @@ export const NAV: NavGroup[] = [
       { label: "Overview", path: "/", icon: "overview", anyOf: ["dashboard.read"], live: true, about: "Security posture at a glance" },
       { label: "SOC Operations", path: "/soc", icon: "pulse", anyOf: SOC, live: false, about: "Live alert queue, triage and analyst workload" },
       { label: "Alert noise", path: "/soc/noise", icon: "log", anyOf: SOC, live: true, about: "Noisiest rules and agents, agent health and the audited suppression list" },
-      { label: "Incidents", path: "/incidents", icon: "incident", anyOf: SOC, live: false, about: "Correlated incidents with timelines, evidence and ownership" },
+      { label: "Incidents", path: "/incidents", icon: "incident", anyOf: SOC, live: true, about: "Correlated incidents with timelines, evidence and ownership" },
       { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: false, about: "AI-assisted investigations using local models first, with every step audited" },
       { label: "Threat Hunting", path: "/hunting", icon: "hunt", anyOf: ["hunts.run"], live: false, about: "Hypothesis-driven searches across normalised events" },
       { label: "Response", path: "/response", icon: "response", anyOf: ["response.request", "response.approve"], live: false, about: "Containment actions with human approval" },

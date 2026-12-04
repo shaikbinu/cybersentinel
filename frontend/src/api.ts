@@ -97,7 +97,7 @@ export interface Overview {
   kpis: Kpi[];
   sources: DataSource[];
   incidents_visible: boolean;
-  incidents: { id: string; title: string; severity: string; status: string; created_at: string; asset?: string }[];
+  incidents: { id: string; title: string; severity: string; status: string; created_at: string; asset?: string | null; last_seen?: string; alert_count?: number }[];
   severity: Record<string, number> | null;
   alert_trend: Series[] | null;
   top_assets: { name: string; count: number }[];
@@ -131,4 +131,18 @@ export interface Noise {
 export interface Suppression {
   id: number; source: string; rule_id: string | null; agent_name: string | null; rule_group: string | null;
   reason: string; category: "noise" | "agent_health" | "operational"; created_by: string; created_at: string; matched_24h: number;
+}
+
+export type IncidentStatus = "new" | "acknowledged" | "investigating" | "resolved" | "false_positive";
+export interface Incident {
+  id: number; title: string; severity: string; status: IncidentStatus; rule: string; summary: string;
+  agent_name: string | null; src_ip: string | null; mitre_ids: string[]; alert_count: number;
+  first_seen: string; last_seen: string; assignee: string | null; resolution: string | null;
+  created_by: string; created_at: string; updated_at: string; closed_at: string | null;
+}
+export interface IncidentDetail {
+  incident: Incident;
+  alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
+    src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null }[];
+  notes: { id: number; ts: string; author: string; kind: string; text: string }[];
 }

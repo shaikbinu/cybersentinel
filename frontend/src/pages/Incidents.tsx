@@ -1,0 +1,195 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import { api, type Incident, type IncidentDetail, type IncidentStatus } from "../api";
+import { can, useAuth } from "../auth";
+import { ago, fmtDateTime } from "../time";
+
+// Incidents are opened automatically only by level 12+ alerts and by the correlation rules; suppressed alerts never
+// open one. Analysts triage them here: status, owner, notes. Every change is written to the audit log.
+
+const STATUS: Record<IncidentStatus, string> = {
+  new: "New", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive",
+};
+const RULE: Record<string, string> = {
+  high_level: "Level 12+ alert", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
+};
+const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
+
+interface Rules { min_level: number; correlation: Record<string, string> }
+
+function Detail({ id, onChange }: { id: number; onChange: () => void }) {
+  const { me } = useAuth();
+  const write = can(me, "incidents.write");
+  const [d, setD] = useState<IncidentDetail | null>(null);
+  const [status, setStatus] = useState<IncidentStatus>("new");
+  const [resolution, setResolution] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<IncidentDetail>(`/incidents/${id}`);
+      setD(r);
+      setStatus(r.incident.status);
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [id]);
+  useEffect(() => void load(), [load]);
+
+  const patch = async (body: Record<string, unknown>) => {
+    try {
+      await api(`/incidents/${id}`, { method: "PATCH", body });
+      setResolution("");
+      await load();
+      onChange();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const addNote = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await api(`/incidents/${id}/notes`, { method: "POST", body: { text: note } });
+      setNote("");
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  if (!d) return error ? <p role="alert" className="error">{error}</p> : <p className="muted">Loading…</p>;
+  const i = d.incident;
+  const closing = CLOSED.includes(status) && status !== i.status;
+  return (
+    <section className="panel incident-detail" aria-label="Incident detail">
+      <div className="panel-head">
+        <h2>#{i.id} {i.title}</h2>
+        <span className={`sev sev-${i.severity}`}>{i.severity}</span>
+      </div>
+      <div className="panel-body">
+        {error && <p role="alert" className="error">{error}</p>}
+        <p>{i.summary}</p>
+        <dl className="facts">
+          <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
+          <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
+          <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
+          <dt>Asset</dt><dd>{i.agent_name ?? i.src_ip ?? ""}</dd>
+          <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
+          {i.mitre_ids.length > 0 && (<><dt>ATT&amp;CK</dt><dd className="mono">{i.mitre_ids.join(", ")}</dd></>)}
+        </dl>
+
+        {write && (
+          <div className="row filters">
+            <label>Status
+              <select value={status} onChange={(e) => setStatus(e.target.value as IncidentStatus)}>
+                {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
+            {closing && (
+              <label>How was it resolved?<input value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="Root cause and action taken" /></label>
+            )}
+            <button disabled={status === i.status || (closing && resolution.trim().length < 5)}
+              onClick={() => void patch({ status, ...(closing ? { resolution } : {}) })}>Update status</button>
+            {i.assignee !== me?.username && <button className="ghost" onClick={() => void patch({ assignee: me?.username })}>Assign to me</button>}
+          </div>
+        )}
+
+        <h3>Timeline</h3>
+        <ol className="timeline">
+          {d.notes.map((n) => (
+            <li key={n.id}><span className="muted small">{fmtDateTime(n.ts)} · {n.author}</span><br />{n.text}</li>
+          ))}
+        </ol>
+        {write && (
+          <form onSubmit={(e) => void addNote(e)} className="row" aria-label="Add note">
+            <label className="grow">Note<input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you checked or did" /></label>
+            <button type="submit" disabled={!note.trim()}>Add note</button>
+          </form>
+        )}
+
+        <h3>Alerts</h3>
+        <div className="table-wrap">
+          <table className="compact" aria-label="Incident alerts">
+            <thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Endpoint</th><th>Source</th><th>ATT&amp;CK</th></tr></thead>
+            <tbody>
+              {d.alerts.map((a) => (
+                <tr key={a.id}>
+                  <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                  <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
+                  <td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
+                  <td>{a.agent ?? ""}</td>
+                  <td className="mono small">{a.src_ip ?? ""}</td>
+                  <td className="mono small">{a.mitre.join(", ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function Incidents() {
+  const [params, setParams] = useSearchParams();
+  const selected = Number(params.get("id")) || null;
+  const [state, setState] = useState("open");
+  const [rows, setRows] = useState<Incident[] | null>(null);
+  const [rules, setRules] = useState<Rules | null>(null);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setRows(await api<Incident[]>(`/incidents?state=${state}`));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [state]);
+  useEffect(() => void load(), [load]);
+  useEffect(() => { api<Rules>("/incidents/rules").then(setRules).catch(() => undefined); }, []);
+
+  return (
+    <>
+      <div className="row-between">
+        <h1>Incidents</h1>
+        <label className="small">Show
+          <select value={state} onChange={(e) => setState(e.target.value)}>
+            <option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option>
+          </select>
+        </label>
+      </div>
+      {rules && (
+        <p className="muted small">
+          Opened automatically by a single alert at Wazuh level {rules.min_level} or above, or by a correlation rule:{" "}
+          {Object.values(rules.correlation).join("; ")}. Suppressed alerts never open an incident.
+        </p>
+      )}
+      {error && <p role="alert" className="error">{error}</p>}
+      {rows && rows.length === 0 ? (
+        <p className="muted">{state === "open" ? "No open incidents." : "No incidents."}</p>
+      ) : (
+        <div className="table-wrap">
+          <table aria-label="Incidents">
+            <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
+            <tbody>
+              {rows?.map((i) => (
+                <tr key={i.id} className={i.id === selected ? "selected" : undefined}>
+                  <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
+                  <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button></td>
+                  <td>{i.agent_name ?? i.src_ip ?? ""}</td>
+                  <td>{i.alert_count}</td>
+                  <td>{STATUS[i.status]}</td>
+                  <td>{i.assignee ?? ""}</td>
+                  <td title={fmtDateTime(i.last_seen)}>{ago(i.last_seen)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {selected && <Detail key={selected} id={selected} onChange={() => void load()} />}
+    </>
+  );
+}
