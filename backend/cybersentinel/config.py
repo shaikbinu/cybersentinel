@@ -14,7 +14,8 @@ def _read_secret(path: str | None) -> str | None:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="CS_", extra="ignore")
+    # Compose passes unset optional values as empty strings; treat those as "not set".
+    model_config = SettingsConfigDict(env_prefix="CS_", extra="ignore", env_ignore_empty=True)
 
     # Full SQLAlchemy URL (tests, development). When unset, the URL is built from the parts below.
     database_url: str | None = None

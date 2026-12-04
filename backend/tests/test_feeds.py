@@ -99,3 +99,12 @@ def test_health_follows_last_attempt(db):
     feeds.store(db, "nvd", [])
     db.commit()
     assert feeds.healthy() is True
+
+
+def test_empty_optional_env_values_are_ignored(monkeypatch):
+    # docker compose renders ${CS_SITE_LAT:-} as an empty string; the API must still start.
+    from cybersentinel.config import Settings
+    for k in ("CS_SITE_LAT", "CS_SITE_LON", "CS_SITE_LABEL", "CS_EGRESS_PROXY"):
+        monkeypatch.setenv(k, "")
+    s = Settings()
+    assert s.site_lat is None and s.site_lon is None and s.site_label is None and s.egress_proxy is None
