@@ -22,11 +22,11 @@ class VaultSealed(VaultError):
 
 def _call(method: str, path: str, token: str | None = None, body: dict | None = None) -> dict:
     s = get_settings()
-    ctx = ssl.create_default_context(cafile=s.bao_cacert)
     if not s.bao_addr.startswith("https://"):
         raise VaultError("CS_BAO_ADDR must be an https:// URL")
-    req = urllib.request.Request(  # noqa: S310 (https only, checked above)f"{s.bao_addr}/v1/{path}", method=method,
-                                 data=json.dumps(body).encode() if body is not None else None)
+    ctx = ssl.create_default_context(cafile=s.bao_cacert)
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{s.bao_addr}/v1/{path}", method=method, data=data)  # noqa: S310 (https only)
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("X-Vault-Token", token)
