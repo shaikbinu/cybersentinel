@@ -56,6 +56,12 @@ chk "connector cannot reach other Wazuh ports" sh -c "! docker exec cs-wazuh pyt
 chk "connector has no internet"               sh -c "! docker exec cs-wazuh python -c \"import socket; socket.create_connection(('1.1.1.1', 443), 5)\""
 chk "other edge containers cannot reach Wazuh" sh -c "! docker run --rm --network cs_edge --ip 172.31.10.99 curlimages/curl:8.10.1 -sk -m 6 -o /dev/null https://$CS_WAZUH_IP:9200/"
 
+echo "== Alert noise"
+chk "agent queue rules 202/203/204 suppressed" docker exec cs-api python -c "
+from sqlalchemy import text
+from cybersentinel.db import _sessionmaker
+assert _sessionmaker()().execute(text(\"select count(*) from core.alert_suppressions where rule_id in ('202','203','204') and category='agent_health'\")).scalar_one() == 3"
+
 echo "== Monitoring"
 chk "cs-wazuh in health metrics"              sh -c "/usr/local/sbin/cs-health-textfile && grep -q 'cs_container_present{name=\"cs-wazuh\"} 1' /var/lib/cybersentinel/textfile/cs_health.prom"
 
@@ -66,6 +72,9 @@ from cybersentinel.db import _sessionmaker
 db = _sessionmaker()()
 print('Agents:', dict(db.execute(text(\"select status, count(*) from assets.endpoints group by status\")).all()))
 print('Alerts stored (24 h):', dict(db.execute(text(\"select severity, count(*) from events.alerts where ts > now() - interval '24 hours' group by severity\")).all()))
+from datetime import UTC, datetime, timedelta
+from cybersentinel import noise
+print('Suppressed (24 h):', noise.suppressed_count(db, datetime.now(UTC) - timedelta(hours=24)))
 " 2>/dev/null || true
 echo "Result: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

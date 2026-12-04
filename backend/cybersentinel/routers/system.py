@@ -3,11 +3,11 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .. import __version__
+from .. import __version__, noise
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, require
@@ -146,11 +146,12 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     # Wazuh (module 2). Alert data is shown only to roles that may read incident data.
     w_state, w_detail = connector_state(db, "wazuh", now)
     soc = w_state != "not_connected" and "incidents.read" in p.permissions
-    alerts_24h = critical_24h = endpoints = None
+    alerts_24h = critical_24h = endpoints = suppressed_24h = None
     total_ep = 0
     severity, trend, top_assets, recent = None, None, [], []
     if soc:
-        recent_q = Alert.ts >= since
+        recent_q = and_(Alert.ts >= since, noise.visible())
+        suppressed_24h = noise.suppressed_count(db, since)
         by_sev = dict(db.execute(select(Alert.severity, func.count()).where(recent_q).group_by(Alert.severity)).all())
         severity = {k: int(by_sev.get(k, 0)) for k in ("critical", "high", "medium", "low")}
         alerts_24h = sum(severity.values())
@@ -164,7 +165,8 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
             .group_by(Alert.agent_name).order_by(func.count().desc()).limit(6)).all()]
         recent = [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule": a.rule_description,
                    "rule_id": a.rule_id, "agent": a.agent_name, "mitre": a.mitre_ids[:3]}
-                  for a in db.execute(select(Alert).where(Alert.severity != "low").order_by(Alert.ts.desc())
+                  for a in db.execute(select(Alert).where(Alert.severity != "low", noise.visible())
+                                      .order_by(Alert.ts.desc())
                                       .limit(10)).scalars()]
     if w_state != "not_connected":
         endpoints = db.execute(select(func.count()).select_from(Endpoint).where(Endpoint.status == "active")
@@ -197,6 +199,7 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
                             detail=state.get(k, ("not_connected", None))[1]) for k, n, kind in _SOURCES],
         incidents_visible="incidents.read" in p.permissions,
         incidents=[], severity=severity, alert_trend=trend, top_assets=top_assets, recent_alerts=recent,
+        suppressed_24h=suppressed_24h,
         threat_origins=[], sites=site_marker(),
         threat_feed=[{"title": f.title, "source": "CISA KEV" if f.source == "cisa_kev" else "NVD",
                       "severity": f.severity, "exploited": f.exploited, "published_at": f.published_at,

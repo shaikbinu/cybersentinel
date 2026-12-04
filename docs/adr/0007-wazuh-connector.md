@@ -21,3 +21,15 @@ Decision:
 Consequences: The SOC overview shows real alerts, endpoints and trends with module 2. PostgreSQL holds the
 analyst-relevant alert subset; module 3 adds the NATS pipeline, correlation into incidents and OpenSearch for
 search. If Wazuh certificates are renewed, step 31 must be re-run (the connector reports a pin error).
+
+## Addendum: alert noise control (4 Dec 2026)
+
+After the first day of real data, agent queue alerts (rules 202/203/204) from the Clear NDR host and a few
+repetitive rules dominated the stream. Decisions:
+
+- Keep the copy threshold at level 7. Raising it to 8 would silently drop every legitimate level 7 alert
+  (for example some authentication and integrity events); an explicit, visible suppression is safer.
+- Suppression is applied at query time (`core.alert_suppressions`, `cybersentinel/noise.py`). Alerts are still
+  stored and counted, a change applies to past alerts immediately, and removing a suppression brings them back.
+- Rules 202/203/204 are seeded as category `agent_health` and shown on the Agent health list, not in the SOC
+  stream. Adds and removals need `detections.manage` and are audited.

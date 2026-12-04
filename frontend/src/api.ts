@@ -101,6 +101,7 @@ export interface Overview {
   alert_trend: Series[] | null;
   top_assets: { name: string; count: number }[];
   recent_alerts?: RecentAlert[];
+  suppressed_24h?: number | null;
   threat_origins: GeoPoint[];
   sites: GeoPoint[];
   threat_feed: FeedEntry[];
@@ -116,4 +117,16 @@ export interface FeedEntry {
   exploited: boolean;
   published_at: string;
   url?: string | null;
+}
+
+export interface NoiseRule { rule_id: string; description: string | null; level: number; suppressed: boolean; count: number; agents: number }
+export interface NoiseAgent { agent: string; count: number; suppressed: number; rules: number }
+export interface AgentHealthIssue { agent: string | null; rule_id: string; description: string | null; count: number; last: string }
+export interface Noise {
+  hours: number; total: number; suppressed: number;
+  top_rules: NoiseRule[]; top_agents: NoiseAgent[]; agent_health: AgentHealthIssue[];
+}
+export interface Suppression {
+  id: number; source: string; rule_id: string | null; agent_name: string | null; rule_group: string | null;
+  reason: string; category: "noise" | "agent_health"; created_by: string; created_at: string; matched_24h: number;
 }

@@ -202,7 +202,11 @@ export function Overview() {
           )}
         </Panel>
 
-        <Panel title="Current findings" className="span-2" action={data.incidents_visible ? <Link to="/incidents" className="small">All incidents</Link> : undefined}>
+        <Panel title="Current findings" className="span-2" action={data.incidents_visible ? (
+          <span className="row">
+            {(data.suppressed_24h ?? 0) > 0 && <Link to="/soc/noise" className="small">{data.suppressed_24h} suppressed (24 h)</Link>}
+            <Link to="/incidents" className="small">All incidents</Link>
+          </span>) : undefined}>
           {incidentNote ? (
             <Empty>{incidentNote}</Empty>
           ) : data.incidents.length > 0 ? (

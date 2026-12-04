@@ -171,8 +171,30 @@ class OverviewOut(BaseModel):
     alert_trend: list[Series] | None   # alerts per hour (module 3)
     top_assets: list[dict]             # most affected assets by alert count (24 h)
     recent_alerts: list[dict] = []     # latest Wazuh alerts, medium and above (module 2)
+    suppressed_24h: int | None = None  # alerts hidden by suppressions in the last 24 h (still stored)
     threat_origins: list[dict]         # {lat, lon, label, count} (module 3)
     sites: list[dict]                  # monitored sites {lat, lon, label} (configured with connectors)
     threat_feed: list[dict]            # latest intelligence items (module 4)
     console_activity: Series           # real: sign-ins per hour over 24 h from the audit log
     health: list[ComponentHealth]
+
+
+class SuppressionIn(In):
+    rule_id: str | None = Field(default=None, max_length=32, pattern=r"^[0-9A-Za-z_.-]+$")
+    agent_name: str | None = Field(default=None, max_length=128)
+    rule_group: str | None = Field(default=None, max_length=64)
+    reason: str = Field(min_length=5, max_length=300)
+    category: Literal["noise", "agent_health"] = "noise"
+
+
+class SuppressionOut(BaseModel):
+    id: int
+    source: str
+    rule_id: str | None
+    agent_name: str | None
+    rule_group: str | None
+    reason: str
+    category: str
+    created_by: str
+    created_at: datetime
+    matched_24h: int = 0
