@@ -13,7 +13,7 @@ CS_ADMIN_NETS_NGINX=$(for n in $CS_ADMIN_NETS; do printf '    allow %s;\n' "$n";
 
 render() { # template -> destination mode
   local src="$CS_REPO_DIR/deploy/templates/$1" dst="$CS_CONFIG/$2" mode=$3
-  install -d -m 0755 "$(dirname "$dst")"
+  [[ -d $(dirname "$dst") ]] || install -d -m 0755 "$(dirname "$dst")"   # never loosen secrets/ (0700)
   envsubst "$(grep -o '\${[A-Z_]*}' "$src" | sort -u | tr -d '\n')" < "$src" > "$dst.tmp"
   install -m "$mode" "$dst.tmp" "$dst"; rm -f "$dst.tmp"
   ok "rendered $2"
@@ -37,4 +37,5 @@ render nginx-cybersentinel.conf      nginx/cybersentinel.conf 0644
 # Static configuration copied as-is
 cp -r "$CS_REPO_DIR/deploy/config/." "$CS_CONFIG/"
 find "$CS_CONFIG" -type d -exec chmod 0755 {} + ; find "$CS_CONFIG" -type f -exec chmod 0644 {} +
+chmod 0700 "$CS_SECRETS" "$CS_PKI"
 ok "configuration in $CS_CONFIG"
