@@ -475,7 +475,7 @@ sudo deploy/verify/phase1-checks.sh
 | --- | --- | --- |
 | A container is unhealthy | `docker logs --tail 100 <name>` | Fix the config under `/opt/cybersentinel/config`, re-run the step |
 | `permission denied` on `/data/...` | `ls -ln /data` | Re-run step 17 or 21; they set ownership from each image's user |
-| Console not reachable from a workstation | `sudo nft list table inet cs_guard` | Add the workstation network to `CS_USER_NETS`, re-run step 14 |
+| Console times out from a workstation (works on VM2 itself) | `nft list table inet cs_guard`: the `80, 443` drop rule's counter rises | The PC is on another subnet. Add its network to `CS_USER_NETS` (and `CS_ADMIN_NETS` for Grafana), re-run steps 14, 16 and 19 |
 | Certificate warning in browser | `openssl s_client -connect 172.16.30.195:443 -servername cybersentinel.tsh.ae -showcerts` | Append intermediate CA to the `.crt`, `docker restart cs-nginx` |
 | No alert emails | `docker logs cs-alertmanager` | Check SMTP values in site.env, re-run steps 16 and 21 |
 | Ollama will not start | `journalctl -u ollama -n 50` | Confirm `ip addr show cs-ai` has 172.31.40.1 (step 13) |
