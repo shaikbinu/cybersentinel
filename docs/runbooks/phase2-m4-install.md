@@ -34,4 +34,5 @@ every hour (`docker exec cs-intel python -m cybersentinel.feeds --once` to pull 
 | --- | --- |
 | `cs-misp-core did not become healthy` | First start still running: `docker logs -f cs-misp-core`, then re-run step 32 |
 | Feed status "MISP" error | `docker logs cs-intel`; the API key is `secrets/misp_api_key` (same in MISP and the worker) |
+| `cs-misp-web did not become healthy`, log shows `cannot create directory '/etc/nginx/conf.d/include'` | Fixed in this module (writable tmpfs for the nginx user); pull the branch and re-run step 32. The "SSL certificate is NOT present" notice is expected: the edge NGINX terminates TLS |
 | CIRCL feed not fetched | `docker logs cs-squid | grep circl` (must show 200, not 403) |

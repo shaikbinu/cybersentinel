@@ -110,7 +110,13 @@ services:
     user: nginx
     read_only: true
     cap_drop: [ALL]
-    tmpfs: [/etc/nginx/conf.d, /var/cache/nginx, /tmp]
+    # The image writes its generated configuration here as the nginx user: tmpfs must be writable by it.
+    # No certificate is mounted on purpose: the edge NGINX terminates TLS (port 8443) and talks plain HTTP to
+    # this container on the internal network, so the "SSL certificate is NOT present" notice is expected.
+    tmpfs:
+      - /etc/nginx/conf.d:mode=1777
+      - /var/cache/nginx:mode=1777
+      - /tmp:mode=1777
     environment:
       BASE_URL: https://${CS_FQDN}:8443
       FASTCGI_LISTEN: misp-core:9002
