@@ -39,6 +39,8 @@ export interface Me {
   roles: string[];
   permissions: string[];
   stage: Stage;
+  server_time: string;
+  display_timezone: string;
 }
 
 export interface UserRow {
@@ -97,7 +99,17 @@ export interface Overview {
   top_assets: { name: string; count: number }[];
   threat_origins: GeoPoint[];
   sites: GeoPoint[];
-  threat_feed: { title: string; source: string; published_at: string; url?: string; tag?: string }[];
+  threat_feed: FeedEntry[];
   console_activity: Series;
   health: Health["components"];
+}
+
+export interface FeedEntry {
+  id: string;
+  title: string;
+  source: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  exploited: boolean;
+  published_at: string;
+  url?: string | null;
 }

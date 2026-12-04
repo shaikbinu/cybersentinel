@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Series } from "../api";
+import { fmtTime } from "../time";
 
 // Hand-drawn SVG charts sized for dashboard panels. Thin marks, recessive axes, hover tooltips.
 
 function hourLabel(ts: string) {
-  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return fmtTime(ts);
 }
 
 // Track the rendered width so the SVG is drawn at 1:1 scale (text never stretches).

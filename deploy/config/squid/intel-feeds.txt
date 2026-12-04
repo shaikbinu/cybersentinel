@@ -1,0 +1,6 @@
+# Public threat-intelligence feeds fetched by the cs-intel worker (172.31.20.30) only.
+# Approved egress: read-only HTTPS GET of public data; nothing from this deployment is sent.
+# CISA Known Exploited Vulnerabilities catalogue
+www.cisa.gov
+# NIST National Vulnerability Database API 2.0 (recent critical/high CVEs)
+services.nvd.nist.gov

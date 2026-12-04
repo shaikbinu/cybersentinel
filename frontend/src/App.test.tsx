@@ -34,6 +34,7 @@ afterEach(() => {
 const ME = {
   id: "1", username: "jdoe", display_name: "J Doe", org: "provider",
   roles: ["soc_analyst"], permissions: ["dashboard.read", "incidents.read", "ai.investigate"], stage: "active",
+  server_time: new Date().toISOString(), display_timezone: "Asia/Dubai",
 };
 const HEALTH = { status: "ok", version: "0.2.0", components: [{ name: "Database", status: "ok" }] };
 const now = Date.now();
@@ -43,9 +44,12 @@ const OVERVIEW = {
     { key: "open_incidents", label: "Open incidents", value: null },
     { key: "console_failures", label: "Failed console sign-ins (24 h)", value: 3, hint: "x" },
   ],
-  sources: [{ key: "wazuh", name: "Wazuh", kind: "Endpoint and log events", status: "not_connected" }],
+  sources: [
+    { key: "wazuh", name: "Wazuh", kind: "Endpoint and log events", status: "not_connected" },
+    { key: "public_feeds", name: "CISA KEV and NVD", kind: "Public threat feeds", status: "not_connected" },
+  ],
   incidents_visible: true, incidents: [], severity: null, alert_trend: null, top_assets: [], threat_origins: [],
-  sites: [], threat_feed: [],
+  sites: [{ lat: 25.2, lon: 55.27, label: "Dubai" }], threat_feed: [],
   console_activity: { key: "c", label: "Console sign-ins", points: Array.from({ length: 24 }, (_, i) => ({ ts: new Date(now - (23 - i) * 3600e3).toISOString(), value: i === 23 ? 1 : 0 })) },
   health: [{ name: "API", status: "ok" }, { name: "Wazuh connector", status: "not_installed" }],
 };
@@ -78,7 +82,7 @@ describe("console", () => {
     // A KPI without a data source shows a dash, never an invented number.
     expect(screen.getByText("Open incidents").parentElement).toHaveTextContent("—");
     expect(screen.getByText("Failed console sign-ins (24 h)").parentElement).toHaveTextContent("3");
-    expect(screen.getByText(/No security data is flowing yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No security events are flowing yet/)).toBeInTheDocument();
     const login = calls.find((c) => c.url === "/api/v1/auth/login");
     expect((login?.init?.headers as Record<string, string>)["X-CS-Request"]).toBe("1");
   });
@@ -109,5 +113,40 @@ describe("console", () => {
     const nav = screen.getByRole("navigation");
     expect(nav).toHaveTextContent("AI Analyst");
     expect(nav).not.toHaveTextContent("Users and roles");
+  });
+
+  it("shows the live threat ticker from the public feeds, or a clear not-connected state", async () => {
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: OVERVIEW }),
+    };
+    render(<App />);
+    expect(await screen.findByText(/Not connected yet\. CISA Known Exploited/)).toBeInTheDocument();
+    cleanup();
+    const feed = [
+      { id: "CVE-2026-0001", title: "CVE-2026-0001 · Example gateway auth bypass", source: "CISA KEV", severity: "critical", exploited: true, published_at: new Date(now - 7200e3).toISOString(), url: "https://nvd.nist.gov/vuln/detail/CVE-2026-0001" },
+      { id: "CVE-2026-0002", title: "CVE-2026-0002 · Example library overflow", source: "NVD", severity: "high", exploited: false, published_at: new Date(now - 86400e3 * 3).toISOString(), url: null },
+    ];
+    routes["GET /api/v1/dashboard/overview"] = () => ({ status: 200, body: { ...OVERVIEW, threat_feed: feed, sources: [{ ...OVERVIEW.sources[1], status: "connected" }] } });
+    render(<App />);
+    const ticker = await screen.findByLabelText("Latest security threats");
+    expect(ticker).toHaveTextContent("LIVE THREATS");
+    expect(ticker).toHaveTextContent("EXPLOITED");
+    expect(ticker).toHaveTextContent("CVE-2026-0002");
+    expect(screen.getByRole("link", { name: /Example gateway auth bypass/ })).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("toggles wall mode for a TV display", async () => {
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: OVERVIEW }),
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    const btn = await screen.findByRole("button", { name: /wall/i });
+    await user.click(btn);
+    expect(document.documentElement.classList.contains("wall")).toBe(true);
+    await user.click(screen.getByRole("button", { name: /wall/i }));
+    expect(document.documentElement.classList.contains("wall")).toBe(false);
   });
 });

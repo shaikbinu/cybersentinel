@@ -25,6 +25,10 @@ services:
       CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
       CS_MIGRATE_ON_START: "true"
       CS_API_WORKERS: "4"
+      CS_DISPLAY_TIMEZONE: ${CS_DISPLAY_TIMEZONE:-UTC}
+      CS_SITE_LABEL: ${CS_SITE_LABEL:-}
+      CS_SITE_LAT: ${CS_SITE_LAT:-}
+      CS_SITE_LON: ${CS_SITE_LON:-}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
@@ -35,6 +39,42 @@ services:
       cs_data: {}
     mem_limit: 2g
     pids_limit: 512
+
+  # Threat-intelligence feed worker: CISA KEV and NVD through the Squid egress proxy (allowlisted for this
+  # container's fixed address only, see deploy/config/squid/intel-feeds.txt). Same image as the API.
+  intel:
+    <<: *hardening
+    image: cybersentinel/api:local
+    container_name: cs-intel
+    depends_on: { api: { condition: service_healthy } }
+    entrypoint: ["python", "-m", "cybersentinel.feeds"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    environment:
+      CS_DB_HOST: postgres
+      CS_DB_PASSWORD_FILE: /run/secrets/postgres_app
+      CS_DB_SSLROOTCERT: /run/cs-tls/ca.crt
+      CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
+      CS_EGRESS_PROXY: http://172.31.20.10:3128
+      CS_FEED_INTERVAL_MINUTES: "60"
+      TZ: UTC
+    volumes:
+      - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
+      - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
+    networks:
+      cs_app: { ipv4_address: 172.31.20.30 }
+      cs_data: {}
+    healthcheck:
+      # healthy = a fetch was attempted recently (success or failure is shown on the dashboard)
+      test: ["CMD", "python", "-m", "cybersentinel.feeds", "--health"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 10m
+    mem_limit: 512m
+    pids_limit: 128
 
 networks:
   cs_app: { external: true }

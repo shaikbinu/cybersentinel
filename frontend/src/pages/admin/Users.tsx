@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type RoleRow, type UserRow } from "../../api";
 import { useAuth } from "../../auth";
 import { ROLE_NAMES } from "../../nav";
+import { fmtDateTime } from "../../time";
 
 function fmt(ts: string | null) {
-  return ts ? new Date(ts).toLocaleString() : "never";
+  return ts ? fmtDateTime(ts) : "never";
 }
 
 export function Users() {

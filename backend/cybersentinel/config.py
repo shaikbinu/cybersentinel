@@ -40,6 +40,17 @@ class Settings(BaseSettings):
     mfa_issuer: str = "Cyber Sentinel"
     migrate_on_start: bool = False
 
+    # Display: the deployment's time zone and map location (the "monitored site" marker).
+    display_timezone: str = "UTC"
+    site_label: str | None = None
+    site_lat: float | None = None
+    site_lon: float | None = None
+
+    # Threat-intelligence feed worker (cs-intel). All traffic goes through the Squid egress proxy.
+    egress_proxy: str | None = None
+    feed_interval_minutes: int = 60
+    feed_nvd_days: int = 7
+
     def sqlalchemy_url(self) -> str:
         if self.database_url:
             return self.database_url

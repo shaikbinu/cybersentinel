@@ -62,7 +62,8 @@ def clean(database):
     with eng.begin() as c:
         # Superuser-only switch that skips the append-only triggers, so each test starts empty.
         c.execute(text("SET session_replication_role = replica"))
-        c.execute(text("TRUNCATE core.sessions, core.user_roles, core.users, audit.audit_log RESTART IDENTITY"))
+        c.execute(text("TRUNCATE core.sessions, core.user_roles, core.users, audit.audit_log, intel.feed_items, "
+                       "intel.feed_status RESTART IDENTITY"))
     eng.dispose()
 
 

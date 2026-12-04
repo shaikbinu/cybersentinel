@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type AuditRow } from "../../api";
+import { fmtDateTime } from "../../time";
 
 interface Page { items: AuditRow[]; next_cursor: string | null }
 
@@ -54,7 +55,7 @@ export function Audit() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td>{new Date(r.ts).toLocaleString()}</td>
+                <td>{fmtDateTime(r.ts)}</td>
                 <td>{r.actor ?? "system"}</td>
                 <td><code>{r.action}</code></td>
                 <td><span className={`chip ${r.outcome === "success" ? "good" : r.outcome === "denied" ? "bad" : "warn"}`}>{r.outcome}</span></td>

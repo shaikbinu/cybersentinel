@@ -61,8 +61,22 @@ from sqlalchemy import text
 from cybersentinel.db import _sessionmaker
 assert _sessionmaker()().execute(text(\"select count(*) from core.user_roles where role_code='platform_admin'\")).scalar_one() > 0"
 
+echo "== Threat feeds (egress through the proxy)"
+chk "cs-intel running"                        sh -c "[ \"\$(docker inspect -f '{{.State.Running}}' cs-intel)\" = true ]"
+chk "CISA KEV fetched"                        py "
+from sqlalchemy import text
+from cybersentinel.db import _sessionmaker
+assert _sessionmaker()().execute(text(\"select items_total from intel.feed_status where source='cisa_kev' and last_success > now() - interval '3 hours'\")).scalar_one() > 0"
+chk "NVD fetched"                             py "
+from sqlalchemy import text
+from cybersentinel.db import _sessionmaker
+assert _sessionmaker()().execute(text(\"select count(*) from intel.feed_status where source='nvd' and last_success > now() - interval '3 hours'\")).scalar_one() == 1"
+chk "feed hosts refused to other app containers" sh -c "docker run --rm --network cs_app curlimages/curl:8.10.1 -s -o /dev/null -w '%{http_code}' -x http://172.31.20.10:3128 https://www.cisa.gov/ 2>/dev/null | grep -q 403"
+chk "intel container has no direct internet"  sh -c "! docker exec cs-intel python -c \"import urllib.request; urllib.request.urlopen('https://www.cisa.gov/', timeout=5)\""
+
 echo "== Monitoring"
 chk "cs-api in health metrics"                sh -c "/usr/local/sbin/cs-health-textfile && grep -q 'cs_container_healthy{name=\"cs-api\"} 1' /var/lib/cybersentinel/textfile/cs_health.prom"
+chk "cs-intel in health metrics"              sh -c "grep -q 'cs_container_present{name=\"cs-intel\"} 1' /var/lib/cybersentinel/textfile/cs_health.prom"
 
 echo
 echo "Result: $pass passed, $fail failed"

@@ -41,4 +41,5 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M1 Deployment on VM2 (step 30, `phase2-m1-checks.sh`) | tested | 24 passed, 0 failed on 2026-12-04; SB signed in with MFA |
 | OIDC single sign-on (Entra ID) | planned | Optional; with module 8 (M365/Entra) |
 | Break-glass incident access for Platform Administrators | planned | Module 3 (incidents) |
+| Public threat feed worker (CISA KEV + NVD) through Squid, live threats ticker, radar map, wall display | implemented | `cs-intel` container; only it may reach the two feed hosts (`deploy/config/squid/intel-feeds.txt`); checks now 30 |
 | API service credentials from OpenBao (AppRole) | planned | Module 2; module 1 reads the PostgreSQL password from the secrets directory like phase 1 |

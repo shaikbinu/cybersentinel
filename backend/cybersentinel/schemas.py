@@ -49,6 +49,8 @@ class MeOut(BaseModel):
     roles: list[str]
     permissions: list[str]
     stage: str
+    server_time: datetime
+    display_timezone: str
 
 
 class UserOut(BaseModel):

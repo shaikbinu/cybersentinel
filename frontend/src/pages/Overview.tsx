@@ -1,10 +1,38 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, type Health, type Overview as OverviewData } from "../api";
 import { can, useAuth } from "../auth";
 import { HourlyBars, SeverityDonut } from "../components/Charts";
 import { Icon } from "../components/Icon";
+import { ThreatTicker } from "../components/ThreatTicker";
 import { WorldMap } from "../components/WorldMap";
+import { ago, fmtDateTime, fmtTime } from "../time";
+
+function useWallMode() {
+  const [params] = useSearchParams();
+  const [wall, setWall] = useState(params.get("wall") === "1");
+  useEffect(() => {
+    document.documentElement.classList.toggle("wall", wall);
+    return () => document.documentElement.classList.remove("wall");
+  }, [wall]);
+  useEffect(() => {
+    const onChange = () => {
+      if (!document.fullscreenElement) setWall(false);
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  const toggle = () => {
+    if (!wall) {
+      setWall(true);
+      document.documentElement.requestFullscreen?.().catch(() => undefined);
+    } else {
+      setWall(false);
+      if (document.fullscreenElement) void document.exitFullscreen();
+    }
+  };
+  return [wall, toggle] as const;
+}
 
 const REFRESH_MS = 60_000;
 
@@ -42,6 +70,7 @@ export function HealthStrip({ components }: { components: Health["components"] }
 
 export function Overview() {
   const { me } = useAuth();
+  const [wall, toggleWall] = useWallMode();
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState("");
 
@@ -63,7 +92,8 @@ export function Overview() {
   if (!data) return <p className="muted">Loading…</p>;
 
   const connected = data.sources.filter((s) => s.status === "connected").length;
-  const noSoc = connected === 0;
+  const feedSource = data.sources.find((s) => s.key === "public_feeds");
+  const noSoc = !data.sources.some((s) => s.status === "connected" && s.key !== "public_feeds");
   const canConnect = can(me, "connectors.manage");
   const connectHint = canConnect ? <Link to="/integrations">Connect a data source</Link> : "Waiting for the first data source";
   const incidentNote = data.incidents_visible ? null : "Your role does not include incident data.";
@@ -74,17 +104,24 @@ export function Overview() {
         <div>
           <h1>Security Operations</h1>
           <p className="muted small">
-            Updated {new Date(data.generated_at).toLocaleTimeString()} · {connected} of {data.sources.length} data sources connected
+            Updated {fmtTime(data.generated_at, true)} · {connected} of {data.sources.length} data sources connected
           </p>
         </div>
-        <HealthStrip components={data.health} />
+        <div className="soc-head-right">
+          <HealthStrip components={data.health} />
+          <button className="ghost wall-btn" onClick={toggleWall} aria-pressed={wall}>
+            <Icon name="overview" /> {wall ? "Exit wall display" : "Wall display"}
+          </button>
+        </div>
       </div>
+
+      <ThreatTicker items={data.threat_feed} status={feedSource?.status ?? "not_connected"} />
 
       {noSoc && (
         <div className="banner">
           <Icon name="plug" />
           <span>
-            No security data is flowing yet. Incidents, alerts, the threat map and feeds fill in automatically once Wazuh is connected.
+            No security events are flowing yet. Incidents, alerts and attack origins on the map fill in automatically once Wazuh is connected.
           </span>
           {canConnect && <Link to="/integrations" className="btn-link">Integrations</Link>}
         </div>
@@ -95,7 +132,7 @@ export function Overview() {
           <div key={k.key} className={`kpi ${k.value === null ? "kpi-off" : ""}`} title={k.hint ?? undefined}>
             <span className="kpi-label">{k.label}</span>
             <span className="kpi-value">{k.value === null ? "—" : k.value.toLocaleString()}</span>
-            <span className="kpi-sub">{k.value === null ? "No source connected" : k.hint ? "Console security" : "Live"}</span>
+            <span className="kpi-sub">{k.value === null ? "No source connected" : k.key === "kev_30d" ? "CISA KEV" : k.hint ? "Console security" : "Live"}</span>
           </div>
         ))}
       </div>
@@ -105,7 +142,7 @@ export function Overview() {
           action={<span className="legend-inline"><span className="swatch origin" /> Threat origins <span className="swatch site" /> Monitored sites</span>}>
           <WorldMap origins={data.threat_origins} sites={data.sites} />
           {data.threat_origins.length === 0 && (
-            <div className="map-empty">No threat activity to plot yet. Source locations of attacks appear here once events flow.</div>
+            <div className="map-empty">Monitoring {data.sites[0]?.label ?? "this deployment"} · attack origins and paths appear once events flow</div>
           )}
         </Panel>
 
@@ -140,14 +177,21 @@ export function Overview() {
 
         <Panel title="Latest threat intelligence">
           {data.threat_feed.length === 0 ? (
-            <Empty>No feeds connected. CISA KEV, NVD, MISP and ATT&amp;CK updates will be listed here with their source and time.</Empty>
+            <Empty>No feeds connected yet. CISA KEV and NVD critical CVEs will be listed here with their source and time.</Empty>
           ) : (
             <ul className="feed">
-              {data.threat_feed.map((f, i) => (
-                <li key={i}>
-                  <span className="feed-src">{f.source}</span>
-                  <span className="feed-title">{f.title}</span>
-                  <small className="muted">{new Date(f.published_at).toLocaleString()}</small>
+              {data.threat_feed.slice(0, 8).map((f) => (
+                <li key={`${f.source}${f.id}`}>
+                  <div className="feed-top">
+                    <span className={`tk-sev tk-${f.exploited ? "exploited" : f.severity}`}>{f.exploited ? "Exploited" : f.severity}</span>
+                    <span className="feed-src">{f.source}</span>
+                    <small className="muted" title={fmtDateTime(f.published_at)}>{ago(f.published_at)}</small>
+                  </div>
+                  {f.url ? (
+                    <a className="feed-title" href={f.url} target="_blank" rel="noopener noreferrer">{f.title}</a>
+                  ) : (
+                    <span className="feed-title">{f.title}</span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -169,7 +213,7 @@ export function Overview() {
                     <td>{i.title}</td>
                     <td>{i.asset ?? ""}</td>
                     <td>{i.status}</td>
-                    <td>{new Date(i.created_at).toLocaleString()}</td>
+                    <td>{fmtDateTime(i.created_at)}</td>
                   </tr>
                 ))}
               </tbody>

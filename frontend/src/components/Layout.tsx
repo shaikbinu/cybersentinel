@@ -4,17 +4,19 @@ import { useAuth } from "../auth";
 import { ROLE_NAMES, visibleNav } from "../nav";
 import { Icon } from "./Icon";
 import { Brand } from "./Logo";
+import { displayZone, fmtDate, fmtTime, now as serverNow } from "../time";
 
 function Clock() {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => serverNow());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 1000);
+    const t = window.setInterval(() => setNow(serverNow()), 1000);
     return () => window.clearInterval(t);
   }, []);
+  const city = displayZone().split("/").pop()?.replace(/_/g, " ");
   return (
     <div className="clock" aria-label="Current time">
-      <span>{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-      <small>{now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</small>
+      <span>{fmtTime(now, true)}</span>
+      <small>{fmtDate(now)} · {city}</small>
     </div>
   );
 }

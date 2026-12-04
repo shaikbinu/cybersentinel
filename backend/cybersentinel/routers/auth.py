@@ -187,5 +187,6 @@ def logout(request: Request, response: Response, p: Principal = Depends(current_
 @router.get("/me", response_model=MeOut)
 def me(p: Principal = Depends(current_session)):
     return MeOut(id=p.user.id, username=p.user.username, display_name=p.user.display_name, org=p.user.org,
-                 roles=p.user.role_codes, permissions=sorted(p.permissions), stage=p.stage)
+                 roles=p.user.role_codes, permissions=sorted(p.permissions), stage=p.stage,
+                 server_time=datetime.now(UTC), display_timezone=get_settings().display_timezone)
 

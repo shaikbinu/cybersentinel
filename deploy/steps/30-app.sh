@@ -9,6 +9,8 @@ source "$(dirname "$0")/../lib/common.sh"
 require_root; load_site
 set -a; source "$CS_REPO_DIR/deploy/images.env"; set +a
 cd "$CS_REPO_DIR/deploy/compose" || exit 1
+# The console shows times in the host's time zone (Asia/Dubai on VM2) unless site.env sets CS_DISPLAY_TIMEZONE.
+export CS_DISPLAY_TIMEZONE="${CS_DISPLAY_TIMEZONE:-$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}"
 
 make_secret api_secret_key 64
 
@@ -29,17 +31,20 @@ rm -rf "$CS_ROOT/console.old"
 mv "$CS_ROOT/console" "$CS_ROOT/console.old" && mv "$CS_ROOT/console.new" "$CS_ROOT/console"
 ok "console installed in $CS_ROOT/console"
 
-log "building and starting the API"
+log "updating configuration (NGINX routes, egress proxy allowlist for the threat feeds)"
+"$CS_REPO_DIR/deploy/steps/16-render-config.sh"
+
+log "building and starting the API and the threat-feed worker"
 compose -f app.yml build --pull
 compose -f app.yml up -d
 wait_healthy cs-api 36
-printf '%s\n' cs-api > /etc/cybersentinel/app-containers
+printf '%s\n' cs-api cs-intel > /etc/cybersentinel/app-containers
 install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-health-textfile.sh" /usr/local/sbin/cs-health-textfile
 
-log "updating NGINX"
-"$CS_REPO_DIR/deploy/steps/16-render-config.sh"
-compose -f edge.yml up -d --force-recreate nginx
+log "restarting NGINX and the egress proxy with the new configuration"
+compose -f edge.yml up -d --force-recreate nginx squid
 wait_healthy cs-nginx 24
+wait_healthy cs-squid 24
 docker exec cs-nginx nginx -t 2>&1 | grep -q successful && ok "nginx configuration valid"
 
 curl -fsS --resolve "$CS_FQDN:443:$CS_HOST_IP" "https://$CS_FQDN/api/v1/health" | grep -q '"status":"ok"' \
@@ -55,4 +60,16 @@ print(_sessionmaker()().execute(select(func.count()).select_from(User)).scalar_o
   warn "no users yet: create the first Platform Administrator with"
   warn "  docker exec -it cs-api python -m cybersentinel.cli create-admin --username <name> --name \"<Full Name>\""
 fi
+log "waiting for the first threat-feed fetch (CISA KEV, NVD; up to 3 minutes)"
+for _ in $(seq 1 36); do
+  docker exec cs-intel python -m cybersentinel.feeds --health >/dev/null 2>&1 && break
+  sleep 5
+done
+docker exec cs-intel python -c "
+from sqlalchemy import select
+from cybersentinel.db import _sessionmaker
+from cybersentinel.models import FeedStatus
+for r in _sessionmaker()().execute(select(FeedStatus)).scalars():
+    print(f'  {r.source}: items={r.items_total} last_success={r.last_success} error={r.last_error}')" \
+  || warn "feed status not available yet; check: docker logs cs-intel"
 ok "module 1 deployed; run deploy/verify/phase2-m1-checks.sh"

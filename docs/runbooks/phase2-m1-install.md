@@ -52,6 +52,7 @@ role from the host (administrators cannot change their own roles in the console;
 docker exec -it cs-api python -m cybersentinel.cli grant-role --username sb --role soc_lead
 ```
 
+Replace `sb` with the exact username you sign in with (type it as plain text, no angle brackets or quotes).
 Sign out and in again for the new role to apply.
 
 Create every other user from **Administration > Users and roles**. Each new user gets a one-time password shown once;
@@ -63,7 +64,22 @@ give it to them over a separate channel.
 deploy/verify/phase2-m1-checks.sh
 ```
 
-Expected: `Result: 24 passed, 0 failed`. Paste the output back so the status register can be updated.
+Expected: `Result: 30 passed, 0 failed`. Paste the output back so the status register can be updated.
+
+## Public threat feeds (CISA KEV and NVD)
+
+The `cs-intel` container fetches the CISA Known Exploited Vulnerabilities catalogue and NVD critical/high CVEs every
+60 minutes and stores them in PostgreSQL (`intel.feed_items`). The SOC Overview shows them in the scrolling
+**Live threats** ticker and the threat feed panel. If the feed cannot be reached, the ticker says so; nothing is invented.
+
+Egress change (flagged for approval): Squid allows **only** the `cs-intel` container (172.31.20.30) to reach
+`www.cisa.gov` and `services.nvd.nist.gov`. Every other container is still refused. The host list is
+`deploy/config/squid/intel-feeds.txt`; the feed checks in `phase2-m1-checks.sh` confirm the rule.
+
+## Wall display
+
+Click **Wall display** on the Overview (or open `https://cybersentinel.tsh.ae/?wall=1`) to hide the menu and go full
+screen with larger text, for a SOC TV. Press Esc or **Exit wall display** to return.
 
 ## Updating after a change on the branch
 
