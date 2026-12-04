@@ -177,6 +177,9 @@ def _status(db: Session, source: str, *, success: bool, count: int = 0, error: s
                                           set_={k: v for k, v in values.items() if k != "source"}))
 
 
+RETRY_SECONDS = 300
+
+
 def run_once() -> dict[str, str]:
     from .db import _sessionmaker
     s = get_settings()
@@ -223,8 +226,10 @@ def main(argv: list[str]) -> int:
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
     interval = max(15, get_settings().feed_interval_minutes) * 60
     while True:
-        run_once()
-        time.sleep(interval)
+        result = run_once()
+        # After a failure (for example the proxy restarting during a deploy) try again in 5 minutes.
+        ok = all(v.startswith("ok") for v in result.values())
+        time.sleep(interval if ok else min(interval, RETRY_SECONDS))
 
 
 if __name__ == "__main__":

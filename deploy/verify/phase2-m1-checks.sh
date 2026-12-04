@@ -71,7 +71,7 @@ chk "NVD fetched"                             py "
 from sqlalchemy import text
 from cybersentinel.db import _sessionmaker
 assert _sessionmaker()().execute(text(\"select count(*) from intel.feed_status where source='nvd' and last_success > now() - interval '3 hours'\")).scalar_one() == 1"
-chk "feed hosts refused to other app containers" sh -c "docker run --rm --network cs_app curlimages/curl:8.10.1 -s -o /dev/null -w '%{http_code}' -x http://172.31.20.10:3128 https://www.cisa.gov/ 2>/dev/null | grep -q 403"
+chk "feed hosts refused to other app containers" sh -c "docker run --rm --network cs_app curlimages/curl:8.10.1 -s -o /dev/null -w '%{http_code} %{http_connect}' -x http://172.31.20.10:3128 https://www.cisa.gov/ 2>/dev/null | grep -q 403"
 chk "intel container has no direct internet"  sh -c "! docker exec cs-intel python -c \"import urllib.request; urllib.request.urlopen('https://www.cisa.gov/', timeout=5)\""
 
 echo "== Monitoring"

@@ -60,11 +60,9 @@ print(_sessionmaker()().execute(select(func.count()).select_from(User)).scalar_o
   warn "no users yet: create the first Platform Administrator with"
   warn "  docker exec -it cs-api python -m cybersentinel.cli create-admin --username <name> --name \"<Full Name>\""
 fi
-log "waiting for the first threat-feed fetch (CISA KEV, NVD; up to 3 minutes)"
-for _ in $(seq 1 36); do
-  docker exec cs-intel python -m cybersentinel.feeds --health >/dev/null 2>&1 && break
-  sleep 5
-done
+log "fetching the threat feeds now (CISA KEV, NVD) through the restarted egress proxy"
+# The worker's own first fetch can run while Squid is being recreated above, so fetch once more here.
+docker exec cs-intel python -m cybersentinel.feeds --once || warn "a feed fetch failed; the worker retries every 5 minutes"
 docker exec cs-intel python -c "
 from sqlalchemy import select
 from cybersentinel.db import _sessionmaker
