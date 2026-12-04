@@ -4,7 +4,7 @@
 source "$(dirname "$0")/../lib/common.sh"
 require_root; load_site
 pass=0; fail=0
-chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "$d"; ((pass++)); else printf '  FAIL  %s\n' "$d"; ((fail++)); fi; }
+chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "$d"; pass=$((pass + 1)); else printf '  FAIL  %s\n' "$d"; fail=$((fail + 1)); fi; }
 
 echo "== Host"
 chk "Ubuntu 24.04"                          grep -q 'VERSION_ID="24.04"' /etc/os-release
