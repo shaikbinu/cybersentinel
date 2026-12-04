@@ -22,6 +22,12 @@ password. Do not paste it anywhere.
 CIRCL OSINT is enabled and fetched by MISP in the background; the platform pulls IDS-flagged indicators from MISP
 every hour (`docker exec cs-intel python -m cybersentinel.feeds --once` to pull now).
 
+## Backups
+
+Re-run step 22 once after step 32: the nightly job then also dumps MISP's database (`mariadb-dump`, consistent)
+and keeps MISP's configuration, files and GnuPG keys in the restic snapshot. Restore: load
+`/data/cybersentinel/misp-backup/misp.sql.gz` into `cs-misp-db` and copy the three folders back.
+
 ## Firewall and egress changes (flagged, approved by SB 4 Dec 2026)
 
 - Squid: cs-intel may also reach `feodotracker.abuse.ch` and `www.spamhaus.org`; misp-core may reach `www.circl.lu`

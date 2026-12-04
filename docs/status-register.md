@@ -52,8 +52,8 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M3 Incident triage: status, owner, notes, resolution required to close, all audited; Incidents page, Overview open incidents KPI | implemented | `test_incidents.py`, console tests |
 | M4 Indicator feeds (abuse.ch Feodo Tracker, Spamhaus DROP) through Squid; internal ranges never listed | implemented | `test_intel.py`, ADR 0009 |
 | M4 Correlation rule known_bad_ip (alert from a listed address opens an incident) | implemented | `test_intel.py` |
-| M4 MISP on VM2 (core, web, modules, MariaDB, Valkey), CIRCL OSINT via Squid, web on 8443 (user networks), indicators pulled by cs-intel | implemented | step 32, `phase2-m4-checks.sh`; not yet run on VM2 |
+| M4 MISP on VM2 (core, web, modules, MariaDB, Valkey), CIRCL OSINT via Squid, web on 8443 (user networks), indicators pulled by cs-intel | tested | `phase2-m4-checks.sh` 16 passed on VM2, 4 Dec 2026 |
 | M4 Threat Intelligence page: matches, lookup, sources, KEV and NVD | implemented | console tests |
-| MISP database backup | planned | add `/data/cybersentinel/misp` to the backup job (step 22) |
+| MISP backup: nightly mariadb-dump plus MISP configs, files and GnuPG keys in the restic snapshot | implemented | `cs-backup.sh`; deploy by re-running step 22 |
 | OpenBao administrator recovery (step 18c, 3 custodians, one-time root token) | tested | Used on VM2 4 Dec 2026 |
 | API service credentials from OpenBao (AppRole) | partial | Wazuh connector uses its own AppRole (module 2); the API still reads the PostgreSQL password from the secrets directory |
