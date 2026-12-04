@@ -3,13 +3,23 @@
 A suppression matches an alert when every field it sets matches (rule id, agent name, rule group). Matching is done
 at query time, so adding or removing a suppression takes effect immediately for past alerts too, and suppressed
 alerts are never deleted: the console shows how many were suppressed and by which rule.
+
+Policy (conservative): an alert tagged with a MITRE ATT&CK technique, or in one of the protected rule groups
+(authentication abuse, malware, integrity monitoring, rootkit checks, IDS and similar; see
+`CS_NOISE_PROTECTED_GROUPS`), is never suppressed, even when a suppression entry matches it.
+
+Categories: "noise" (hidden), "agent_health" (shown under Host and agent health), "operational" (routine system
+and application errors, shown under Operational events).
 """
 
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
+from sqlalchemy.types import Text
 
+from .config import get_settings
 from .models import Alert
 from .models import AlertSuppression as S
 
@@ -26,16 +36,30 @@ def _matches(category: str | None = None) -> ColumnElement[bool]:
     return exists(select(S.id).where(cond))
 
 
+def protected_groups() -> list[str]:
+    return [g.strip() for g in get_settings().noise_protected_groups.split(",") if g.strip()]
+
+
+def protected() -> ColumnElement[bool]:
+    """Security-relevant alerts that no suppression may hide."""
+    return or_(func.coalesce(func.cardinality(Alert.mitre_ids), 0) > 0,
+               Alert.rule_groups.overlap(literal(protected_groups(), ARRAY(Text))))
+
+
 def suppressed() -> ColumnElement[bool]:
-    return _matches()
+    return and_(_matches(), ~protected())
 
 
 def visible() -> ColumnElement[bool]:
-    return ~_matches()
+    return ~suppressed()
+
+
+def in_category(category: str) -> ColumnElement[bool]:
+    return and_(_matches(category), ~protected())
 
 
 def agent_health() -> ColumnElement[bool]:
-    return _matches("agent_health")
+    return in_category("agent_health")
 
 
 def suppressed_count(db: Session, since: datetime) -> int:
@@ -63,8 +87,12 @@ def top_agents(db: Session, since: datetime, limit: int = 15) -> list[dict]:
 
 
 def agent_health_issues(db: Session, since: datetime) -> list[dict]:
+    return category_issues(db, since, "agent_health")
+
+
+def category_issues(db: Session, since: datetime, category: str) -> list[dict]:
     rows = db.execute(
         select(Alert.agent_name, Alert.rule_id, func.max(Alert.rule_description), func.count(), func.max(Alert.ts))
-        .where(Alert.ts >= since, agent_health()).group_by(Alert.agent_name, Alert.rule_id)
+        .where(Alert.ts >= since, in_category(category)).group_by(Alert.agent_name, Alert.rule_id)
         .order_by(func.count().desc()).limit(50)).all()
     return [{"agent": r[0], "rule_id": r[1], "description": r[2], "count": r[3], "last": r[4]} for r in rows]

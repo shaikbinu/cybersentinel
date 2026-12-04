@@ -63,6 +63,14 @@ class Settings(BaseSettings):
     wazuh_alert_index: str = "wazuh-alerts-4.x-{date}"
     # Wazuh rule level 7+ are the alerts worth an analyst's attention; the full stream stays in Wazuh.
     wazuh_min_level: int = 7
+    # Alerts in these Wazuh rule groups, or tagged with a MITRE ATT&CK technique, are never suppressed: they always
+    # reach the SOC stream, whatever the suppression list says.
+    noise_protected_groups: str = (
+        "authentication_failed,authentication_failures,invalid_login,brute_force,attack,attacks,exploit_attempt,"
+        "malware,virus,virustotal,yara,rootcheck,syscheck,syscheck_file,syscheck_registry,ids,suricata,"
+        "web_attack,sql_injection,recon,scan,privilege_escalation,account_changed,adduser,policy_changed,"
+        "audit_command,win_group_changed,vulnerability-detector"
+    )
     wazuh_poll_seconds: int = 30
     wazuh_agents_minutes: int = 5
     wazuh_backfill_hours: int = 1

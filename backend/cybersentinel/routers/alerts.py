@@ -24,7 +24,7 @@ def _matched(db: Session, s: AlertSuppression, since: datetime) -> int:
         cond.append(Alert.agent_name == s.agent_name)
     if s.rule_group:
         cond.append(Alert.rule_groups.any(s.rule_group))
-    return db.execute(select(func.count()).select_from(Alert).where(and_(*cond))).scalar_one()
+    return db.execute(select(func.count()).select_from(Alert).where(and_(*cond), ~noise.protected())).scalar_one()
 
 
 def _out(db: Session, s: AlertSuppression, since: datetime) -> SuppressionOut:
@@ -41,7 +41,9 @@ def alert_noise(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(req
     total = db.execute(select(func.count()).select_from(Alert).where(Alert.ts >= since)).scalar_one()
     return {"hours": hours, "total": total, "suppressed": noise.suppressed_count(db, since),
             "top_rules": noise.top_rules(db, since), "top_agents": noise.top_agents(db, since),
-            "agent_health": noise.agent_health_issues(db, since)}
+            "agent_health": noise.agent_health_issues(db, since),
+            "operational": noise.category_issues(db, since, "operational"),
+            "protected_groups": noise.protected_groups()}
 
 
 @router.get("/suppressions", response_model=list[SuppressionOut])

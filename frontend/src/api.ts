@@ -90,6 +90,7 @@ export interface Series { key: string; label: string; points: { ts: string; valu
 export interface GeoPoint { lat: number; lon: number; label: string; count?: number }
 export interface RecentAlert {
   id: number; ts: string; severity: string; level: number; rule: string; rule_id: string; agent: string | null; mitre: string[];
+  count?: number; first_ts?: string;
 }
 export interface Overview {
   generated_at: string;
@@ -125,8 +126,9 @@ export interface AgentHealthIssue { agent: string | null; rule_id: string; descr
 export interface Noise {
   hours: number; total: number; suppressed: number;
   top_rules: NoiseRule[]; top_agents: NoiseAgent[]; agent_health: AgentHealthIssue[];
+  operational?: AgentHealthIssue[]; protected_groups?: string[];
 }
 export interface Suppression {
   id: number; source: string; rule_id: string | null; agent_name: string | null; rule_group: string | null;
-  reason: string; category: "noise" | "agent_health"; created_by: string; created_at: string; matched_24h: number;
+  reason: string; category: "noise" | "agent_health" | "operational"; created_by: string; created_at: string; matched_24h: number;
 }

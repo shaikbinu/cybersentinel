@@ -33,3 +33,7 @@ repetitive rules dominated the stream. Decisions:
   stored and counted, a change applies to past alerts immediately, and removing a suppression brings them back.
 - Rules 202/203/204 are seeded as category `agent_health` and shown on the Agent health list, not in the SOC
   stream. Adds and removals need `detections.manage` and are audited.
+- Policy agreed with SB on 4 Dec 2026: the SOC stream shows only alerts that are likely malicious, security-relevant
+  or need an administrator. Routine operational errors (60602, 61110) go to an "operational" category and host
+  health (5108) joins agent health. A protection rule overrides every suppression: MITRE-tagged alerts and the
+  protected rule groups (`CS_NOISE_PROTECTED_GROUPS`) are always shown.

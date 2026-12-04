@@ -184,7 +184,7 @@ class SuppressionIn(In):
     agent_name: str | None = Field(default=None, max_length=128)
     rule_group: str | None = Field(default=None, max_length=64)
     reason: str = Field(min_length=5, max_length=300)
-    category: Literal["noise", "agent_health"] = "noise"
+    category: Literal["noise", "agent_health", "operational"] = "noise"
 
 
 class SuppressionOut(BaseModel):
