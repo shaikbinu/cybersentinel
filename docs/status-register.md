@@ -7,7 +7,7 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | --- | --- | --- |
 | Base OS hardening (steps 1-9) | tested | VM2 172.16.30.195, Asia/Dubai, sdb 1 TB at /data; UFW + SSH key-only (csadmin) verified by checks |
 | Docker zone networks | tested | Step 13 |
-| nftables guard for Docker traffic | tested | Step 14; CS_USER_NETS = LAN + admin VPN 10.212.133.0/24 |
+| nftables guard for Docker traffic | tested | Step 14; CS_USER_NETS = LAN + admin VPN 10.212.133.0/24. Fixed 4 Dec 2026: console rule now matches only new DNATed connections (it had dropped replies to container egress) |
 | Internal CA and service certificates | tested | Step 15; moves to OpenBao PKI in phase 2 |
 | OpenBao | tested | Steps 17-18; re-sealed and unsealed after reboot; AppRole integration in phase 2 |
 | PostgreSQL 17 + pgvector + TLS | tested | Step 17; non-TLS rejected, TLS + password accepted |
@@ -36,10 +36,11 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M1 Sessions (8 h absolute, 30 min idle, rotation after MFA, CSRF header) | implemented | `backend/tests/test_auth.py` |
 | M1 RBAC: 7 roles, permission matrix from design section 17, deny by default | implemented | `test_rbac.py` route x role matrix; `test_route_permissions.py` |
 | M1 Hash-chained, append-only audit log | implemented | `test_audit.py` (chain, triggers, tamper detection) |
+| M1 Animations on by default (RDP reports reduced motion); Account > Display: On / Auto / Off; wall display always animates | tested | Confirmed by SB on VM2, 4 Dec 2026 |
 | M1 SOC console shell: sign-in, MFA enrolment, grouped navigation (all design areas), users and roles, audit log, health | implemented | `frontend` tests; served by NGINX from /opt/cybersentinel/console |
 | M1 SOC Overview: KPI tiles, threat map, severity, alert trend, data sources, findings, threat feed, top assets, health strip | implemented | `/api/v1/dashboard/overview`; SOC panels show empty states until connectors (module 2+) supply data; no sample data |
-| M1 Deployment on VM2 (step 30, `phase2-m1-checks.sh`) | tested | 24 passed, 0 failed on 2026-12-04; SB signed in with MFA |
+| M1 Deployment on VM2 (step 30, `phase2-m1-checks.sh`) | tested | 30 passed, 0 failed on 2026-12-04 (phase 1 still 41/41); SB signed in with MFA and accepted the console |
 | OIDC single sign-on (Entra ID) | planned | Optional; with module 8 (M365/Entra) |
 | Break-glass incident access for Platform Administrators | planned | Module 3 (incidents) |
-| Public threat feed worker (CISA KEV + NVD) through Squid, live threats ticker, radar map, wall display | implemented | `cs-intel` container; only it may reach the two feed hosts (`deploy/config/squid/intel-feeds.txt`); checks now 30 |
+| Public threat feed worker (CISA KEV + NVD) through Squid, live threats ticker, radar map, wall display | tested | 4 Dec 2026: 200 KEV + 101 NVD items fetched; `cs-intel` container; only it may reach the two feed hosts (`deploy/config/squid/intel-feeds.txt`); checks now 30 |
 | API service credentials from OpenBao (AppRole) | planned | Module 2; module 1 reads the PostgreSQL password from the secrets directory like phase 1 |
