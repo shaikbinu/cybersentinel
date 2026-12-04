@@ -81,3 +81,23 @@ export interface Health {
   version: string;
   components: { name: string; status: "ok" | "degraded" | "down" | "not_installed"; detail?: string | null }[];
 }
+
+export interface Kpi { key: string; label: string; value: number | null; hint?: string | null }
+export interface DataSource { key: string; name: string; kind: string; status: "connected" | "degraded" | "not_connected"; detail?: string | null }
+export interface Series { key: string; label: string; points: { ts: string; value: number }[] }
+export interface GeoPoint { lat: number; lon: number; label: string; count?: number }
+export interface Overview {
+  generated_at: string;
+  kpis: Kpi[];
+  sources: DataSource[];
+  incidents_visible: boolean;
+  incidents: { id: string; title: string; severity: string; status: string; created_at: string; asset?: string }[];
+  severity: Record<string, number> | null;
+  alert_trend: Series[] | null;
+  top_assets: { name: string; count: number }[];
+  threat_origins: GeoPoint[];
+  sites: GeoPoint[];
+  threat_feed: { title: string; source: string; published_at: string; url?: string; tag?: string }[];
+  console_activity: Series;
+  health: Health["components"];
+}

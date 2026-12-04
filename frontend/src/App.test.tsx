@@ -36,6 +36,19 @@ const ME = {
   roles: ["soc_analyst"], permissions: ["dashboard.read", "incidents.read", "ai.investigate"], stage: "active",
 };
 const HEALTH = { status: "ok", version: "0.2.0", components: [{ name: "Database", status: "ok" }] };
+const now = Date.now();
+const OVERVIEW = {
+  generated_at: new Date(now).toISOString(),
+  kpis: [
+    { key: "open_incidents", label: "Open incidents", value: null },
+    { key: "console_failures", label: "Failed console sign-ins (24 h)", value: 3, hint: "x" },
+  ],
+  sources: [{ key: "wazuh", name: "Wazuh", kind: "Endpoint and log events", status: "not_connected" }],
+  incidents_visible: true, incidents: [], severity: null, alert_trend: null, top_assets: [], threat_origins: [],
+  sites: [], threat_feed: [],
+  console_activity: { key: "c", label: "Console sign-ins", points: Array.from({ length: 24 }, (_, i) => ({ ts: new Date(now - (23 - i) * 3600e3).toISOString(), value: i === 23 ? 1 : 0 })) },
+  health: [{ name: "API", status: "ok" }, { name: "Wazuh connector", status: "not_installed" }],
+};
 
 describe("console", () => {
   it("shows the sign-in form when there is no session", async () => {
@@ -52,7 +65,7 @@ describe("console", () => {
         stage === "none" ? { status: 401, body: {} } : { status: 200, body: { ...ME, stage, permissions: stage === "active" ? ME.permissions : [] } },
       "POST /api/v1/auth/login": () => { stage = "mfa"; return { status: 200, body: { stage } }; },
       "POST /api/v1/auth/mfa/verify": () => { stage = "active"; return { status: 200, body: { stage } }; },
-      "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: OVERVIEW }),
     };
     const user = userEvent.setup();
     render(<App />);
@@ -61,8 +74,11 @@ describe("console", () => {
     await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.type(await screen.findByLabelText("Authentication code"), "123456");
     await user.click(screen.getByRole("button", { name: "Verify" }));
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
-    expect(await screen.findByText("Healthy")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Security Operations" })).toBeInTheDocument();
+    // A KPI without a data source shows a dash, never an invented number.
+    expect(screen.getByText("Open incidents").parentElement).toHaveTextContent("—");
+    expect(screen.getByText("Failed console sign-ins (24 h)").parentElement).toHaveTextContent("3");
+    expect(screen.getByText(/No security data is flowing yet/)).toBeInTheDocument();
     const login = calls.find((c) => c.url === "/api/v1/auth/login");
     expect((login?.init?.headers as Record<string, string>)["X-CS-Request"]).toBe("1");
   });
@@ -80,7 +96,7 @@ describe("console", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid username or password");
   });
 
-  it("renders the menu for the user's role and a placeholder for later modules", async () => {
+  it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
@@ -88,9 +104,10 @@ describe("console", () => {
     window.history.pushState({}, "", "/incidents");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Incidents" })).toBeInTheDocument();
-    expect(screen.getByText(/arrives with/i)).toHaveTextContent("module 3");
+    expect(screen.getByText("Coming soon")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
     expect(nav).toHaveTextContent("AI Analyst");
-    expect(nav).not.toHaveTextContent("Administration");
+    expect(nav).not.toHaveTextContent("Users and roles");
   });
 });

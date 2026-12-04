@@ -83,3 +83,13 @@ def test_reset_password_and_mfa(client, login_as, db):
     db.expire_all()
     t = db.get(User, target.id)
     assert t.must_change_password and not t.totp_confirmed and t.totp_secret_enc is None
+
+
+def test_cli_grant_role(db):
+    from cybersentinel.cli import grant_role
+    u = make_user(db, "boss", ["platform_admin"])
+    assert grant_role("boss", "soc_lead") == 0
+    assert grant_role("boss", "customer_viewer") == 1
+    db.expire_all()
+    assert db.get(User, u.id).role_codes == ["platform_admin", "soc_lead"]
+    assert db.query(AuditLog).filter(AuditLog.action == "user.update").count() == 1

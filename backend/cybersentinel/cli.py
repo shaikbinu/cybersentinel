@@ -2,6 +2,7 @@
 
     docker exec -it cs-api python -m cybersentinel.cli migrate
     docker exec -it cs-api python -m cybersentinel.cli create-admin --username jdoe --name "J Doe"
+    docker exec -it cs-api python -m cybersentinel.cli grant-role --username jdoe --role soc_lead
 
 create-admin prints a one-time password; MFA enrolment and a new password are forced at first sign-in.
 """
@@ -44,6 +45,34 @@ def create_admin(username: str, name: str, email: str | None) -> int:
     return 0
 
 
+def grant_role(username: str, role: str) -> int:
+    """Operator break-glass for role changes (an admin cannot change their own roles in the console)."""
+    from . import rbac
+    db = _sessionmaker()()
+    try:
+        user = db.execute(select(User).where(User.username == username.strip().lower())).scalar_one_or_none()
+        if user is None:
+            print(f"no user {username}", file=sys.stderr)
+            return 1
+        if role not in rbac.roles_allowed_for_org(user.org):
+            print(f"role {role} is not valid for {user.org} users", file=sys.stderr)
+            return 1
+        if role in user.role_codes:
+            print(f"{username} already has {role}")
+            return 0
+        before = user.role_codes
+        user.roles.append(UserRole(role_code=role, granted_at=datetime.now(UTC)))
+        db.flush()
+        audit.record(db, "user.update", actor="cli", object_type="user", object_id=str(user.id),
+                     details={"username": user.username, "roles": {"from": before, "to": user.role_codes},
+                              "via": "cli"})
+        db.commit()
+    finally:
+        db.close()
+    print(f"{username} now has {role}; it applies from their next sign-in.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cybersentinel.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -52,6 +81,9 @@ def main(argv: list[str] | None = None) -> int:
     ca.add_argument("--username", required=True)
     ca.add_argument("--name", required=True)
     ca.add_argument("--email")
+    gr = sub.add_parser("grant-role", help="add a role to a user (audited)")
+    gr.add_argument("--username", required=True)
+    gr.add_argument("--role", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "migrate":
         migrate()
@@ -62,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
             db.close()
         print("migrations applied, roles synced")
         return 0
+    if args.cmd == "grant-role":
+        return grant_role(args.username, args.role)
     return create_admin(args.username, args.name, args.email)
 
 

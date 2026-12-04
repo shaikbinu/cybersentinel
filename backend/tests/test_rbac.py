@@ -36,6 +36,7 @@ def test_platform_admin_has_no_incident_data_by_default():
 # Route x role matrix for module 1 endpoints: who gets 200 and who gets 403.
 ROUTES = [
     ("GET", "/api/v1/dashboard/health", None),
+    ("GET", "/api/v1/dashboard/overview", None),
     ("GET", "/api/v1/admin/users", {"users.manage", "users.manage.customer"}),
     ("GET", "/api/v1/admin/roles", {"users.manage", "users.manage.customer"}),
     ("GET", "/api/v1/admin/audit", {"audit.read"}),
@@ -63,3 +64,28 @@ def test_denials_are_audited(client, login_as, db):
 def test_unauthenticated_gets_401(client):
     assert client.get("/api/v1/admin/users").status_code == 401
     assert client.get("/api/v1/dashboard/health").status_code == 401
+
+
+def test_overview_has_no_invented_data(client, login_as):
+    login_as(["platform_admin"])
+    r = client.get("/api/v1/dashboard/overview")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["incidents_visible"] is False
+    kpis = {k["key"]: k["value"] for k in body["kpis"]}
+    # No SOC data source yet: these must be null, not zero or sample numbers.
+    assert kpis["open_incidents"] is None and kpis["alerts_24h"] is None and kpis["endpoints"] is None
+    assert kpis["sessions"] == 1
+    assert all(s["status"] == "not_connected" for s in body["sources"])
+    assert body["incidents"] == [] and body["threat_feed"] == [] and body["severity"] is None
+    assert len(body["console_activity"]["points"]) == 24
+    assert sum(pt["value"] for pt in body["console_activity"]["points"]) == 1
+
+
+def test_overview_counts_failed_sign_ins(client, login_as):
+    from .conftest import H
+    client.post("/api/v1/auth/login", json={"username": "ghost", "password": "x"}, headers=H)
+    login_as(["soc_analyst"])
+    body = client.get("/api/v1/dashboard/overview").json()
+    assert body["incidents_visible"] is True
+    assert {k["key"]: k["value"] for k in body["kpis"]}["console_failures"] == 1

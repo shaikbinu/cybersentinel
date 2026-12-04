@@ -131,3 +131,45 @@ class HealthOut(BaseModel):
     status: Literal["ok", "degraded", "down"]
     version: str
     components: list[ComponentHealth]
+
+
+class Kpi(BaseModel):
+    key: str
+    label: str
+    value: int | None          # None = no data source yet; never a placeholder number
+    hint: str | None = None
+
+
+class DataSource(BaseModel):
+    key: str
+    name: str
+    kind: str
+    status: Literal["connected", "degraded", "not_connected"]
+    detail: str | None = None
+
+
+class TrendPoint(BaseModel):
+    ts: datetime
+    value: int
+
+
+class Series(BaseModel):
+    key: str
+    label: str
+    points: list[TrendPoint]
+
+
+class OverviewOut(BaseModel):
+    generated_at: datetime
+    kpis: list[Kpi]
+    sources: list[DataSource]
+    incidents_visible: bool            # false when the role holds no incident data (Platform Administrator)
+    incidents: list[dict]              # open incidents, newest first (module 3)
+    severity: dict[str, int] | None    # severity breakdown of open alerts (module 3)
+    alert_trend: list[Series] | None   # alerts per hour (module 3)
+    top_assets: list[dict]             # most affected assets (module 3)
+    threat_origins: list[dict]         # {lat, lon, label, count} (module 3)
+    sites: list[dict]                  # monitored sites {lat, lon, label} (configured with connectors)
+    threat_feed: list[dict]            # latest intelligence items (module 4)
+    console_activity: Series           # real: sign-ins per hour over 24 h from the audit log
+    health: list[ComponentHealth]

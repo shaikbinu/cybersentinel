@@ -45,6 +45,15 @@ It prints a one-time password. Then, from a browser on the LAN or the admin VPN:
 2. Scan the QR code with an authenticator app (Microsoft Authenticator, Google Authenticator or similar) and enter the code.
 3. Choose a new password (12+ characters, three of: lower case, upper case, digits, symbols).
 
+A Platform Administrator sees no incident data by design. If the same person also runs the SOC, add the SOC Lead
+role from the host (administrators cannot change their own roles in the console; the change is audited):
+
+```bash
+docker exec -it cs-api python -m cybersentinel.cli grant-role --username sb --role soc_lead
+```
+
+Sign out and in again for the new role to apply.
+
 Create every other user from **Administration > Users and roles**. Each new user gets a one-time password shown once;
 give it to them over a separate channel.
 
@@ -55,6 +64,12 @@ deploy/verify/phase2-m1-checks.sh
 ```
 
 Expected: `Result: 24 passed, 0 failed`. Paste the output back so the status register can be updated.
+
+## Updating after a change on the branch
+
+```bash
+cd /opt/cybersentinel/src && git pull && deploy/steps/30-app.sh && deploy/verify/phase2-m1-checks.sh
+```
 
 ## Roles
 

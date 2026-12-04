@@ -36,8 +36,9 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M1 Sessions (8 h absolute, 30 min idle, rotation after MFA, CSRF header) | implemented | `backend/tests/test_auth.py` |
 | M1 RBAC: 7 roles, permission matrix from design section 17, deny by default | implemented | `test_rbac.py` route x role matrix; `test_route_permissions.py` |
 | M1 Hash-chained, append-only audit log | implemented | `test_audit.py` (chain, triggers, tamper detection) |
-| M1 SOC console shell: sign-in, MFA enrolment, 21-item navigation, users and roles, audit log, health | implemented | `frontend` tests; served by NGINX from /opt/cybersentinel/console |
-| M1 Deployment on VM2 (step 30, `phase2-m1-checks.sh`) | planned | Waiting for the run on VM2 |
+| M1 SOC console shell: sign-in, MFA enrolment, grouped navigation (all design areas), users and roles, audit log, health | implemented | `frontend` tests; served by NGINX from /opt/cybersentinel/console |
+| M1 SOC Overview: KPI tiles, threat map, severity, alert trend, data sources, findings, threat feed, top assets, health strip | implemented | `/api/v1/dashboard/overview`; SOC panels show empty states until connectors (module 2+) supply data; no sample data |
+| M1 Deployment on VM2 (step 30, `phase2-m1-checks.sh`) | tested | 24 passed, 0 failed on 2026-12-04; SB signed in with MFA |
 | OIDC single sign-on (Entra ID) | planned | Optional; with module 8 (M365/Entra) |
 | Break-glass incident access for Platform Administrators | planned | Module 3 (incidents) |
 | API service credentials from OpenBao (AppRole) | planned | Module 2; module 1 reads the PostgreSQL password from the secrets directory like phase 1 |
