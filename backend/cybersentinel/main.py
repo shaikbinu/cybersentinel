@@ -8,7 +8,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import __version__, errors
-from .routers import admin, auth, system
+from .routers import admin, alerts, auth, system
 
 API_PREFIX = "/api/v1"
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -47,5 +47,6 @@ def create_app() -> FastAPI:
     api.include_router(system.router)
     api.include_router(auth.router)
     api.include_router(admin.router)
+    api.include_router(alerts.router)
     app.include_router(api)
     return app

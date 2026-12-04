@@ -73,6 +73,28 @@ def grant_role(username: str, role: str) -> int:
     return 0
 
 
+def show_noise(hours: int) -> int:
+    from datetime import timedelta
+
+    from . import noise
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    db = _sessionmaker()()
+    try:
+        rules, agents = noise.top_rules(db, since), noise.top_agents(db, since)
+        print(f"Alerts in the last {hours} h: {noise.suppressed_count(db, since)} suppressed\n")
+        print("Top rules                                                        count  agents  state")
+        for r in rules:
+            desc = (r['description'] or '')[:48]
+            print(f"  {r['rule_id']:>6}  L{r['level']:<2} {desc:<48} {r['count']:>7} {r['agents']:>7}"
+                  f"  {'suppressed' if r['suppressed'] else 'shown'}")
+        print("\nTop agents                         count  suppressed  rules")
+        for a in agents:
+            print(f"  {a['agent'][:30]:<30} {a['count']:>7} {a['suppressed']:>11} {a['rules']:>6}")
+    finally:
+        db.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cybersentinel.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -84,7 +106,11 @@ def main(argv: list[str] | None = None) -> int:
     gr = sub.add_parser("grant-role", help="add a role to a user (audited)")
     gr.add_argument("--username", required=True)
     gr.add_argument("--role", required=True)
+    nz = sub.add_parser("noise", help="top alert rules and agents, with what is suppressed")
+    nz.add_argument("--hours", type=int, default=24)
     args = ap.parse_args(argv)
+    if args.cmd == "noise":
+        return show_noise(args.hours)
     if args.cmd == "migrate":
         migrate()
         db = _sessionmaker()()

@@ -1,0 +1,70 @@
+"""Alert noise control: which stored alerts are suppressed, and what is noisiest.
+
+A suppression matches an alert when every field it sets matches (rule id, agent name, rule group). Matching is done
+at query time, so adding or removing a suppression takes effect immediately for past alerts too, and suppressed
+alerts are never deleted: the console shows how many were suppressed and by which rule.
+"""
+
+from datetime import datetime
+
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy.orm import Session
+
+from .models import Alert
+from .models import AlertSuppression as S
+
+
+def _matches(category: str | None = None) -> ColumnElement[bool]:
+    cond = and_(
+        S.source == Alert.source,
+        or_(S.rule_id.is_(None), S.rule_id == Alert.rule_id),
+        or_(S.agent_name.is_(None), S.agent_name == Alert.agent_name),
+        or_(S.rule_group.is_(None), S.rule_group == func.any(Alert.rule_groups)),
+    )
+    if category:
+        cond = and_(cond, S.category == category)
+    return exists(select(S.id).where(cond))
+
+
+def suppressed() -> ColumnElement[bool]:
+    return _matches()
+
+
+def visible() -> ColumnElement[bool]:
+    return ~_matches()
+
+
+def agent_health() -> ColumnElement[bool]:
+    return _matches("agent_health")
+
+
+def suppressed_count(db: Session, since: datetime) -> int:
+    return db.execute(select(func.count()).select_from(Alert).where(Alert.ts >= since, suppressed())).scalar_one()
+
+
+def top_rules(db: Session, since: datetime, limit: int = 15) -> list[dict]:
+    is_sup = suppressed().label("suppressed")
+    rows = db.execute(
+        select(Alert.rule_id, func.max(Alert.rule_description), func.max(Alert.level), is_sup,
+               func.count().label("n"), func.count(func.distinct(Alert.agent_name)))
+        .where(Alert.ts >= since).group_by(Alert.rule_id, is_sup).order_by(func.count().desc()).limit(limit)).all()
+    return [{"rule_id": r[0], "description": r[1], "level": r[2], "suppressed": bool(r[3]), "count": r[4],
+             "agents": r[5]} for r in rows]
+
+
+def top_agents(db: Session, since: datetime, limit: int = 15) -> list[dict]:
+    is_sup = suppressed()
+    rows = db.execute(
+        select(Alert.agent_name, func.count().label("n"),
+               func.count().filter(is_sup), func.count(func.distinct(Alert.rule_id)))
+        .where(Alert.ts >= since, Alert.agent_name.is_not(None)).group_by(Alert.agent_name)
+        .order_by(func.count().desc()).limit(limit)).all()
+    return [{"agent": r[0], "count": r[1], "suppressed": r[2], "rules": r[3]} for r in rows]
+
+
+def agent_health_issues(db: Session, since: datetime) -> list[dict]:
+    rows = db.execute(
+        select(Alert.agent_name, Alert.rule_id, func.max(Alert.rule_description), func.count(), func.max(Alert.ts))
+        .where(Alert.ts >= since, agent_health()).group_by(Alert.agent_name, Alert.rule_id)
+        .order_by(func.count().desc()).limit(50)).all()
+    return [{"agent": r[0], "rule_id": r[1], "description": r[2], "count": r[3], "last": r[4]} for r in rows]

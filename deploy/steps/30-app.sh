@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Step 30 (phase 2, module 1): core API and SOC console.
+# Step 30 (phase 2): core API, SOC console, threat-feed worker and, once step 31 has stored its
+# credentials, the Wazuh connector.
 #  - generates the API secret key (once)
 #  - builds the console's static files with a pinned Node image and installs them for NGINX
 #  - builds and starts the API container (migrations run at start-up)
@@ -34,11 +35,21 @@ ok "console installed in $CS_ROOT/console"
 log "updating configuration (NGINX routes, egress proxy allowlist for the threat feeds)"
 "$CS_REPO_DIR/deploy/steps/16-render-config.sh"
 
-log "building and starting the API and the threat-feed worker"
+log "updating the firewall guard (container egress rules)"
+"$CS_REPO_DIR/deploy/steps/14-firewall.sh"
+
+containers=(cs-api cs-intel)
+if [[ -s $CS_SECRETS/wazuh_role_id && -s $CS_SECRETS/wazuh_secret_id ]]; then
+  export COMPOSE_PROFILES=wazuh
+  containers+=(cs-wazuh)
+  log "building and starting the API, the threat-feed worker and the Wazuh connector"
+else
+  log "building and starting the API and the threat-feed worker (Wazuh connector: run step 31 first)"
+fi
 compose -f app.yml build --pull
 compose -f app.yml up -d
 wait_healthy cs-api 36
-printf '%s\n' cs-api cs-intel > /etc/cybersentinel/app-containers
+printf '%s\n' "${containers[@]}" > /etc/cybersentinel/app-containers
 install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-health-textfile.sh" /usr/local/sbin/cs-health-textfile
 
 log "restarting NGINX and the egress proxy with the new configuration"
@@ -70,4 +81,10 @@ from cybersentinel.models import FeedStatus
 for r in _sessionmaker()().execute(select(FeedStatus)).scalars():
     print(f'  {r.source}: items={r.items_total} last_success={r.last_success} error={r.last_error}')" \
   || warn "feed status not available yet; check: docker logs cs-intel"
-ok "module 1 deployed; run deploy/verify/phase2-m1-checks.sh"
+if [[ ${COMPOSE_PROFILES:-} == wazuh ]]; then
+  log "first Wazuh pass (alerts from the last hour at rule level ${CS_WAZUH_MIN_LEVEL:-7}+, agent list)"
+  for _ in $(seq 1 12); do [[ $(docker inspect -f '{{.State.Running}}' cs-wazuh 2>/dev/null) == true ]] && break; sleep 5; done
+  docker exec cs-wazuh python -m cybersentinel.connectors.wazuh --once \
+    || warn "Wazuh pass failed; see the error above and: docker logs cs-wazuh"
+fi
+ok "application deployed; run deploy/verify/phase2-m1-checks.sh (and phase2-m2-checks.sh once Wazuh is connected)"

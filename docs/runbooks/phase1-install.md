@@ -506,6 +506,23 @@ Also update: the DNS A record, the external watchdog host's firewall if it filte
 any allowlists on Wazuh (172.16.30.170) and Clear NDR (172.16.30.169) that name the old address
 (see below).
 
+## Forgotten OpenBao administrator password
+
+The root token was revoked in step 18b, so a forgotten administrator password is reset with a one-time root
+token that 3 of the 5 unseal key custodians authorise. OpenBao must be unsealed.
+
+```bash
+sudo deploy/steps/18c-openbao-reset-admin.sh
+```
+
+1. Enter the account name (Enter for `tshadmin`) and the new password twice (hidden, 16+ characters).
+2. Each of 3 custodians types their unseal key share (hidden).
+3. Expected: `[ok] password set for OpenBao administrator tshadmin` and `[ok] one-time root token revoked`.
+
+The one-time token is protected by a one-time password that stays in the script's memory, is used for this one
+change and is revoked straight away. The OpenBao audit log records the generation and the change. Store the new
+password in the password manager.
+
 ## Wazuh and Clear NDR allowlists
 
 Phase 1 only probes Wazuh from VM2 (ports 55000 and 9200, warnings only). Before phase 3 integration,

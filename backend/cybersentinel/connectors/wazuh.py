@@ -1,0 +1,390 @@
+"""Wazuh connector (container cs-wazuh, module 2). Read-only.
+
+- Alerts: searched in the Wazuh indexer (wazuh-alerts-*) from the last checkpoint, normalised and stored in
+  events.alerts. Only alerts at or above CS_WAZUH_MIN_LEVEL are kept; the full stream stays in Wazuh.
+- Endpoints: the Wazuh manager API agent list, stored in assets.endpoints.
+
+Wazuh uses self-signed certificates. The deploy step records the SHA-256 fingerprint of each service's
+certificate in OpenBao next to the credentials, and every connection is refused unless the presented
+certificate matches it (certificate pinning). The firewall lets only this container reach Wazuh, on
+ports 9200 and 55000.
+
+Alert content is untrusted: strings are cleaned and length-limited, and the raw document is stored as data.
+
+Run:  python -m cybersentinel.connectors.wazuh            (loop)
+      python -m cybersentinel.connectors.wazuh --once     (one alert and agent pass, for checks)
+      python -m cybersentinel.connectors.wazuh --stats    (alerts per rule level in the last hour)
+      python -m cybersentinel.connectors.wazuh --health   (exit 0 if a pass succeeded recently)
+"""
+
+import base64
+import hashlib
+import http.client
+import json
+import logging
+import ssl
+import sys
+import time
+import urllib.parse
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..feeds import clean
+from ..models import Alert, ConnectorStatus, Endpoint
+from ..vault import VaultError, read_kv
+
+log = logging.getLogger("cybersentinel.connectors.wazuh")
+NAME = "wazuh"
+PAGE = 500
+MAX_PAGES = 20            # per pass; the next pass continues from the checkpoint
+MAX_RAW = 32 * 1024
+MAX_BODY = 50 * 1024 * 1024
+
+
+class PinError(RuntimeError):
+    pass
+
+
+def fingerprint(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()
+
+
+class PinnedClient:
+    """HTTPS to one Wazuh service, accepted only if its certificate matches the pinned SHA-256 fingerprint."""
+
+    def __init__(self, base_url: str, pin: str, timeout: float = 30):
+        u = urllib.parse.urlsplit(base_url)
+        self.host, self.port = u.hostname or "", u.port or 443
+        self.pin = pin.replace(":", "").lower()
+        self.timeout = timeout
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname = False
+        self.ctx.verify_mode = ssl.CERT_NONE   # trust comes from the pin below, checked before any data is sent
+
+    def request(self, method: str, path: str, headers: dict[str, str], body: Any = None) -> tuple[int, Any]:
+        conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.ctx)
+        try:
+            conn.connect()
+            der = conn.sock.getpeercert(binary_form=True) if conn.sock else None
+            if not der or fingerprint(der) != self.pin:
+                raise PinError(f"certificate of {self.host}:{self.port} does not match the pinned fingerprint")
+            data = json.dumps(body).encode() if body is not None else None
+            hdrs = {"Accept": "application/json", **headers}
+            if data is not None:
+                hdrs["Content-Type"] = "application/json"
+            conn.request(method, path, body=data, headers=hdrs)
+            r = conn.getresponse()
+            raw = r.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                raise ValueError("response too large")
+            return r.status, json.loads(raw or b"null")
+        finally:
+            conn.close()
+
+
+def _basic(user: str, password: str) -> str:
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def severity_for(level: int) -> str:
+    if level >= 12:
+        return "critical"
+    if level >= 8:
+        return "high"
+    if level >= 5:
+        return "medium"
+    return "low"
+
+
+def _ts(value: Any) -> datetime:
+    dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _strs(value: Any, limit: int = 20, size: int = 64) -> list[str]:
+    if not isinstance(value, list):
+        value = [value] if value else []
+    return [clean(v, size) for v in value[:limit] if v]
+
+
+def normalise(hit: dict) -> dict | None:
+    src = hit.get("_source") or {}
+    rule = src.get("rule") or {}
+    try:
+        level = int(rule.get("level", 0))
+        ts = _ts(src.get("timestamp") or src.get("@timestamp"))
+    except (TypeError, ValueError):
+        return None
+    agent = src.get("agent") or {}
+    data = src.get("data") or {}
+    mitre = rule.get("mitre") or {}
+    raw = json.dumps(src, default=str)
+    if len(raw) > MAX_RAW:
+        src = {k: src.get(k) for k in ("timestamp", "rule", "agent", "location", "decoder", "full_log") if k in src}
+        if isinstance(src.get("full_log"), str):
+            src["full_log"] = src["full_log"][:8000]
+    return {
+        "source": NAME,
+        "external_id": clean(f"{hit.get('_index', '')}/{hit.get('_id', '')}", 200),
+        "ts": ts,
+        "severity": severity_for(level),
+        "level": max(0, min(level, 16)),
+        "rule_id": clean(rule.get("id"), 32) or "unknown",
+        "rule_description": clean(rule.get("description"), 300) or "Wazuh alert",
+        "rule_groups": _strs(rule.get("groups")),
+        "mitre_ids": _strs(mitre.get("id")),
+        "mitre_tactics": _strs(mitre.get("tactic")),
+        "agent_id": clean(agent.get("id"), 32) or None,
+        "agent_name": clean(agent.get("name"), 128) or None,
+        "agent_ip": clean(agent.get("ip"), 64) or None,
+        "src_ip": clean(data.get("srcip") or data.get("src_ip"), 64) or None,
+        "location": clean(src.get("location"), 300) or None,
+        "raw": src,
+    }
+
+
+def daily_indices(since: datetime, now: datetime | None = None) -> str:
+    """Wazuh writes one index per day (wazuh-alerts-4.x-YYYY.MM.DD). Searching only the days in the window
+    avoids touching every shard of a large history."""
+    s = get_settings()
+    if "{date}" not in s.wazuh_alert_index:
+        return s.wazuh_alert_index
+    now = now or datetime.now(UTC)
+    day, names = since.date(), []
+    while day <= now.date():
+        names.append(s.wazuh_alert_index.replace("{date}", day.strftime("%Y.%m.%d")))
+        day += timedelta(days=1)
+    return ",".join(names[-8:])
+
+
+def alert_query(since: datetime, min_level: int, offset: int = 0) -> dict:
+    return {
+        "size": PAGE,
+        "from": offset,
+        "sort": [{"timestamp": {"order": "asc"}}],
+        "query": {"bool": {"filter": [
+            {"range": {"timestamp": {"gte": since.isoformat()}}},
+            {"range": {"rule.level": {"gte": min_level}}},
+        ]}},
+    }
+
+
+def _checkpoint(db: Session, backfill: timedelta) -> datetime:
+    last = db.execute(select(func.max(Alert.ts)).where(Alert.source == NAME)).scalar_one_or_none()
+    return last or datetime.now(UTC) - backfill
+
+
+def store_alerts(db: Session, rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    res = db.execute(insert(Alert).values(rows).on_conflict_do_nothing(index_elements=["source", "external_id"])
+                     .returning(Alert.id))
+    return len(res.all())
+
+
+def pull_alerts(db: Session, client: PinnedClient, auth: str) -> int:
+    s = get_settings()
+    since = _checkpoint(db, timedelta(hours=s.wazuh_backfill_hours))
+    new, offset = 0, 0
+    for _ in range(MAX_PAGES):
+        index = urllib.parse.quote(daily_indices(since), safe="*,-.")
+        status, body = client.request("POST", f"/{index}/_search?ignore_unavailable=true", {"Authorization": auth},
+                                      alert_query(since, s.wazuh_min_level, offset))
+        if status in (401, 403):
+            raise PermissionError(f"Wazuh indexer refused the read-only account ({status})")
+        if status != 200:
+            raise RuntimeError(f"Wazuh indexer answered {status}")
+        hits = (body.get("hits") or {}).get("hits") or []
+        rows = [r for r in (normalise(h) for h in hits) if r]
+        new += store_alerts(db, rows)
+        db.commit()
+        if len(hits) < PAGE:
+            break
+        last = max(r["ts"] for r in rows) if rows else since
+        if last > since:
+            since, offset = last, 0     # move the window; duplicates at the boundary are ignored
+        elif offset + 2 * PAGE <= 10000:
+            offset += PAGE              # a full page with one timestamp: page within it
+        else:
+            since, offset = since + timedelta(milliseconds=1), 0   # >10,000 alerts in one millisecond: skip on
+            log.warning("wazuh: more than 10,000 alerts share one timestamp; skipped ahead")
+    return new
+
+
+def pull_agents(db: Session, client: PinnedClient, user: str, password: str) -> int:
+    status, body = client.request("POST", "/security/user/authenticate", {"Authorization": _basic(user, password)})
+    if status != 200:
+        raise PermissionError(f"Wazuh API refused the read-only account ({status})")
+    token = body["data"]["token"]
+    now = datetime.now(UTC)
+    count, offset = 0, 0
+    while True:
+        q = urllib.parse.urlencode({"limit": 500, "offset": offset,
+                                    "select": "id,name,ip,status,os.name,os.version,version,group,lastKeepAlive"})
+        status, body = client.request("GET", f"/agents?{q}", {"Authorization": f"Bearer {token}"})
+        if status != 200:
+            raise RuntimeError(f"Wazuh API answered {status} for the agent list")
+        items = body["data"]["affected_items"]
+        for a in items:
+            os_ = a.get("os") or {}
+            try:
+                seen = _ts(a["lastKeepAlive"]) if a.get("lastKeepAlive") else None
+            except ValueError:
+                seen = None
+            row = {"source": NAME, "external_id": clean(a.get("id"), 32), "name": clean(a.get("name"), 128) or "?",
+                   "ip": clean(a.get("ip"), 64) or None,
+                   "os": clean(f"{os_.get('name', '')} {os_.get('version', '')}", 128) or None,
+                   "status": clean(a.get("status"), 32) or "unknown", "version": clean(a.get("version"), 64) or None,
+                   "groups": _strs(a.get("group")), "last_seen": seen, "updated_at": now}
+            stmt = insert(Endpoint).values(row)
+            changes = {k: stmt.excluded[k] for k in row if k not in ("source", "external_id")}
+            db.execute(stmt.on_conflict_do_update(index_elements=["source", "external_id"], set_=changes))
+            count += 1
+        offset += len(items)
+        if not items or offset >= body["data"].get("total_affected_items", 0):
+            break
+    # Agents removed from Wazuh disappear here too
+    db.execute(delete(Endpoint).where(Endpoint.source == NAME, Endpoint.updated_at < now))
+    db.commit()
+    return count
+
+
+def set_status(db: Session, *, error: str | None = None, detail: dict | None = None) -> None:
+    now = datetime.now(UTC)
+    values: dict[str, Any] = {"name": NAME, "last_attempt": now}
+    if error is None:
+        values.update(last_success=now, last_error=None, detail=detail or {})
+    else:
+        values["last_error"] = error[:500]
+    stmt = insert(ConnectorStatus).values(**values)
+    db.execute(stmt.on_conflict_do_update(index_elements=["name"],
+                                          set_={k: v for k, v in values.items() if k != "name"}))
+    db.commit()
+
+
+def prune(db: Session) -> None:
+    keep = datetime.now(UTC) - timedelta(days=get_settings().alert_retention_days)
+    db.execute(delete(Alert).where(Alert.ts < keep))
+    db.commit()
+
+
+def run_once(creds: dict, agents: bool = True) -> dict:
+    from ..db import _sessionmaker
+    s = get_settings()
+    db = _sessionmaker()()
+    try:
+        indexer = PinnedClient(s.wazuh_indexer_url, creds["indexer_fingerprint"])
+        new = pull_alerts(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
+        detail: dict[str, Any] = {"new_alerts": new}
+        if agents:
+            api = PinnedClient(s.wazuh_api_url, creds["api_fingerprint"])
+            detail["agents"] = pull_agents(db, api, creds["api_user"], creds["api_password"])
+        set_status(db, detail=detail)
+        return detail
+    except Exception as exc:
+        db.rollback()
+        set_status(db, error=f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        db.close()
+
+
+def healthy() -> bool:
+    from ..db import _sessionmaker
+    db = _sessionmaker()()
+    try:
+        last = db.execute(select(ConnectorStatus.last_success).where(ConnectorStatus.name == NAME)).scalar_one_or_none()
+    finally:
+        db.close()
+    return last is not None and datetime.now(UTC) - last < timedelta(minutes=15)
+
+
+def _creds() -> dict:
+    c = read_kv("connectors/wazuh")
+    missing = [k for k in ("indexer_user", "indexer_password", "indexer_fingerprint",
+                           "api_user", "api_password", "api_fingerprint") if not c.get(k)]
+    if missing:
+        raise VaultError(f"kv/connectors/wazuh is missing {', '.join(missing)}")
+    return c
+
+
+def stats(creds: dict) -> dict:
+    """Alert counts per rule level in the last hour (read-only), to choose CS_WAZUH_MIN_LEVEL."""
+    s = get_settings()
+    since = datetime.now(UTC) - timedelta(hours=1)
+    client = PinnedClient(s.wazuh_indexer_url, creds["indexer_fingerprint"])
+    index = urllib.parse.quote(daily_indices(since), safe="*,-.")
+    status, body = client.request(
+        "POST", f"/{index}/_search?ignore_unavailable=true",
+        {"Authorization": _basic(creds["indexer_user"], creds["indexer_password"])},
+        {"size": 0, "query": {"range": {"timestamp": {"gte": since.isoformat()}}},
+         "aggs": {"levels": {"terms": {"field": "rule.level", "size": 20, "order": {"_key": "asc"}}}}})
+    if status != 200:
+        raise RuntimeError(f"Wazuh indexer answered {status}")
+    return {str(b["key"]): b["doc_count"] for b in body["aggregations"]["levels"]["buckets"]}
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if "--health" in argv:
+        return 0 if healthy() else 1
+    s = get_settings()
+    if "--stats" in argv:
+        per_level = stats(_creds())
+        print("Wazuh alerts in the last hour by rule level:")
+        for lvl, n in per_level.items():
+            mark = "  <- kept" if int(lvl) >= s.wazuh_min_level else ""
+            print(f"  level {lvl:>2}: {n:>9}{mark}")
+        return 0
+    if "--once" in argv:
+        try:
+            print(json.dumps(run_once(_creds())))
+            return 0
+        except Exception as exc:  # noqa: BLE001 (printed for the operator)
+            print(f"failed: {type(exc).__name__}: {exc}")
+            return 1
+    creds: dict | None = None
+    last_agents = 0.0
+    last_prune = 0.0
+    while True:
+        try:
+            if creds is None:
+                creds = _creds()   # kept in memory only; re-read after an authentication failure
+            due = time.monotonic() - last_agents >= s.wazuh_agents_minutes * 60
+            detail = run_once(creds, agents=due)
+            if due:
+                last_agents = time.monotonic()
+            if time.monotonic() - last_prune > 86400:
+                from ..db import _sessionmaker
+                with _sessionmaker()() as db:
+                    prune(db)
+                last_prune = time.monotonic()
+            if detail.get("new_alerts"):
+                log.info("wazuh: %s", detail)
+        except (PermissionError, VaultError, PinError) as exc:
+            log.warning("wazuh: %s", exc)
+            creds = None
+            if not isinstance(exc, VaultError):
+                with_status(f"{type(exc).__name__}: {exc}")
+            time.sleep(60)
+            continue
+        except Exception as exc:  # noqa: BLE001 (keep the connector running; status shows the error)
+            log.warning("wazuh pass failed: %s", exc)
+        time.sleep(s.wazuh_poll_seconds)
+
+
+def with_status(error: str) -> None:
+    from ..db import _sessionmaker
+    with _sessionmaker()() as db:
+        set_status(db, error=error)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

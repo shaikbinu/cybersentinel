@@ -149,4 +149,59 @@ describe("console", () => {
     await user.click(screen.getByRole("button", { name: /wall/i }));
     expect(document.documentElement.classList.contains("wall")).toBe(false);
   });
+
+  it("shows Wazuh data once the connector is connected", async () => {
+    const wazuh = {
+      ...OVERVIEW,
+      sources: [{ key: "wazuh", name: "Wazuh", kind: "Endpoint and log events", status: "connected" }],
+      kpis: [{ key: "alerts_24h", label: "Alerts (24 h)", value: 42 }, { key: "endpoints", label: "Monitored endpoints", value: 19 }],
+      severity: { critical: 2, high: 10, medium: 20, low: 10 },
+      top_assets: [{ name: "web-01", count: 30 }],
+      recent_alerts: [{ id: 1, ts: new Date(now - 60e3).toISOString(), severity: "critical", level: 13, rule: "Multiple authentication failures", rule_id: "5763", agent: "web-01", mitre: ["T1110"] }],
+      suppressed_24h: 57,
+    };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: wazuh }),
+    };
+    render(<App />);
+    const table = await screen.findByRole("table", { name: "Latest Wazuh alerts" });
+    expect(table).toHaveTextContent("Multiple authentication failures");
+    expect(table).toHaveTextContent("T1110");
+    expect(screen.getByText("Alerts (24 h)").parentElement).toHaveTextContent("42");
+    expect(screen.getByText("Alerts (24 h)").parentElement).toHaveTextContent("Wazuh");
+    expect(screen.queryByText(/No security events are flowing yet/)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "57 suppressed (24 h)" })).toHaveAttribute("href", "/soc/noise");
+  });
+
+  it("shows alert noise and lets a SOC lead add a suppression", async () => {
+    const lead = { ...ME, roles: ["soc_lead"], permissions: [...ME.permissions, "detections.manage"] };
+    const posted: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: lead }),
+      "GET /api/v1/alerts/noise": () => ({ status: 200, body: {
+        hours: 24, total: 120, suppressed: 100,
+        top_rules: [
+          { rule_id: "204", description: "Agent event queue is flooded", level: 12, suppressed: true, count: 100, agents: 1 },
+          { rule_id: "61110", description: "Multiple System error events", level: 10, suppressed: false, count: 20, agents: 1 },
+        ],
+        top_agents: [{ agent: "tsh-ntd", count: 100, suppressed: 100, rules: 1 }],
+        agent_health: [{ agent: "tsh-ntd", rule_id: "204", description: "Agent event queue is flooded", count: 100, last: new Date(now).toISOString() }],
+      } }),
+      "GET /api/v1/alerts/suppressions": () => ({ status: 200, body: [
+        { id: 1, source: "wazuh", rule_id: "204", agent_name: null, rule_group: null, reason: "Agent queue flooded", category: "agent_health", created_by: "system", created_at: new Date(now).toISOString(), matched_24h: 100 },
+      ] }),
+      "POST /api/v1/alerts/suppressions": (init) => { posted.push(JSON.parse(String(init?.body))); return { status: 201, body: {} }; },
+    };
+    window.history.pushState({}, "", "/soc/noise");
+    render(<App />);
+    expect(await screen.findByText("100 suppressed")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Agent health" })).toHaveTextContent("tsh-ntd");
+    expect(screen.getByRole("table", { name: "Suppression list" })).toHaveTextContent("rule 204");
+    await userEvent.click(screen.getByRole("button", { name: "Suppress…" }));
+    expect(screen.getByLabelText("Rule id")).toHaveValue("61110");
+    await userEvent.type(screen.getByLabelText("Reason"), "Known noisy RDP host");
+    await userEvent.click(screen.getByRole("button", { name: "Suppress" }));
+    expect(posted).toEqual([{ rule_id: "61110", reason: "Known noisy RDP host", category: "noise" }]);
+  });
 });
