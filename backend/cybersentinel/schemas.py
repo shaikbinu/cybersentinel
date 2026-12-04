@@ -1,0 +1,133 @@
+"""Request and response models. Inputs forbid unknown fields and bound every string."""
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+
+USERNAME_RE = r"^[a-z0-9][a-z0-9._-]{1,63}$"
+Username = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=USERNAME_RE)]
+Password = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=6, max_length=8)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+RoleCode = Annotated[str, StringConstraints(max_length=64)]
+
+
+class In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginIn(In):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=64)]
+    password: Password
+
+
+class StageOut(BaseModel):
+    stage: str
+
+
+class MfaVerifyIn(In):
+    code: Code
+
+
+class MfaEnrollOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class PasswordChangeIn(In):
+    current_password: Password
+    new_password: Password
+
+
+class MeOut(BaseModel):
+    id: uuid.UUID
+    username: str
+    display_name: str
+    org: str
+    roles: list[str]
+    permissions: list[str]
+    stage: str
+
+
+class UserOut(BaseModel):
+    id: uuid.UUID
+    username: str
+    display_name: str
+    email: str | None
+    org: str
+    roles: list[str]
+    disabled: bool
+    mfa_enrolled: bool
+    must_change_password: bool
+    locked: bool
+    last_login_at: datetime | None
+    created_at: datetime
+
+
+class UserCreateIn(In):
+    username: Username
+    display_name: Name
+    email: EmailStr | None = None
+    org: Literal["provider", "customer"]
+    roles: list[RoleCode] = Field(min_length=1, max_length=10)
+
+
+class UserPatchIn(In):
+    display_name: Name | None = None
+    email: EmailStr | None = None
+    roles: list[RoleCode] | None = Field(default=None, min_length=1, max_length=10)
+    disabled: bool | None = None
+
+
+class UserCreatedOut(BaseModel):
+    user: UserOut
+    temporary_password: str
+
+
+class TempPasswordOut(BaseModel):
+    temporary_password: str
+
+
+class RoleOut(BaseModel):
+    code: str
+    name: str
+    org: str
+    description: str
+    permissions: list[str]
+
+
+class AuditOut(BaseModel):
+    id: int
+    ts: datetime
+    actor: str | None
+    action: str
+    object_type: str | None
+    object_id: str | None
+    outcome: str
+    ip: str | None
+    details: dict
+
+
+class Page[T](BaseModel):
+    items: list[T]
+    next_cursor: str | None
+
+
+class ChainOut(BaseModel):
+    ok: bool
+    checked: int
+    first_bad_id: int | None
+
+
+class ComponentHealth(BaseModel):
+    name: str
+    status: Literal["ok", "degraded", "down", "not_installed"]
+    detail: str | None = None
+
+
+class HealthOut(BaseModel):
+    status: Literal["ok", "degraded", "down"]
+    version: str
+    components: list[ComponentHealth]

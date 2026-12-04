@@ -15,6 +15,7 @@ services:
     volumes:
       - /opt/cybersentinel/config/nginx/cybersentinel.conf:/etc/nginx/conf.d/default.conf:ro
       - /opt/cybersentinel/config/nginx/html:/usr/share/nginx/html:ro
+      - /opt/cybersentinel/console:/usr/share/nginx/console:ro   # SOC console build (phase 2, step 30)
       - ${CS_TLS_CERT}:/etc/nginx/tls/server.crt:ro
       - ${CS_TLS_KEY}:/etc/nginx/tls/server.key:ro
     networks:

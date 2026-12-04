@@ -1,7 +1,7 @@
 # Implementation status register
 
 States: planned · implemented · tested · partial · blocked. "Tested" means verified on VM2 with
-`deploy/verify/phase1-checks.sh` output recorded here.
+`deploy/verify/phase1-checks.sh` (phase 1) or the module's `deploy/verify/phase2-*-checks.sh` output recorded here.
 
 | Capability | State | Evidence / notes |
 | --- | --- | --- |
@@ -26,3 +26,18 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | External watchdog | planned | Step 24 deferred until alert email exists; host: Wazuh 172.16.30.170 |
 | Image digest pinning | tested | Step 25; digests in deploy/images.env |
 | Phase 1 acceptance | tested | Step 26: 41 passed, 0 failed on 2026-12-04, including the step 27 reboot test |
+
+## Phase 2: application
+
+| Capability | State | Evidence / notes |
+| --- | --- | --- |
+| M1 Core API skeleton (`/api/v1`, problem+json errors, request ids, OpenAPI at `/api/v1/docs`) | implemented | Step 30; backend tests in CI |
+| M1 Local accounts, Argon2id, mandatory TOTP MFA, lockout | implemented | `backend/tests/test_auth.py` |
+| M1 Sessions (8 h absolute, 30 min idle, rotation after MFA, CSRF header) | implemented | `backend/tests/test_auth.py` |
+| M1 RBAC: 7 roles, permission matrix from design section 17, deny by default | implemented | `test_rbac.py` route x role matrix; `test_route_permissions.py` |
+| M1 Hash-chained, append-only audit log | implemented | `test_audit.py` (chain, triggers, tamper detection) |
+| M1 SOC console shell: sign-in, MFA enrolment, 21-item navigation, users and roles, audit log, health | implemented | `frontend` tests; served by NGINX from /opt/cybersentinel/console |
+| M1 Deployment on VM2 (step 30, `phase2-m1-checks.sh`) | planned | Waiting for the run on VM2 |
+| OIDC single sign-on (Entra ID) | planned | Optional; with module 8 (M365/Entra) |
+| Break-glass incident access for Platform Administrators | planned | Module 3 (incidents) |
+| API service credentials from OpenBao (AppRole) | planned | Module 2; module 1 reads the PostgreSQL password from the secrets directory like phase 1 |

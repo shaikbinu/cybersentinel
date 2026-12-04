@@ -1,0 +1,41 @@
+# Application zone (Phase 2). Module 1: the core API. The console's static files are served by NGINX
+# from /opt/cybersentinel/console (built by deploy/steps/30-app.sh). Nothing here publishes a port.
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "50m", max-file: "5" } }
+
+services:
+  api:
+    <<: *hardening
+    build:
+      context: ../../backend
+      dockerfile: ../deploy/images/api/Dockerfile
+      network: host   # pip during the build uses the host network path, not the Docker bridge
+      args: { BASE: "${IMG_PYTHON}" }
+    image: cybersentinel/api:local
+    container_name: cs-api
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    environment:
+      CS_DB_HOST: postgres
+      CS_DB_PASSWORD_FILE: /run/secrets/postgres_app
+      CS_DB_SSLROOTCERT: /run/cs-tls/ca.crt
+      CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
+      CS_MIGRATE_ON_START: "true"
+      CS_API_WORKERS: "4"
+      TZ: UTC
+    volumes:
+      - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
+      - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
+    networks:
+      cs_app: { aliases: [api] }
+      cs_data: {}
+    mem_limit: 2g
+    pids_limit: 512
+
+networks:
+  cs_app: { external: true }
+  cs_data: { external: true }
