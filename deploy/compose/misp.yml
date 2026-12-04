@@ -118,7 +118,10 @@ services:
       - /var/cache/nginx:mode=1777
       - /tmp:mode=1777
     environment:
-      BASE_URL: https://${CS_FQDN}:8443
+      # In misp-nginx, BASE_URL only decides whether this container serves TLS itself (01-listen.sh exits if it is
+      # https:// without a certificate) and where to redirect. TLS is terminated by the edge NGINX, so this
+      # container serves plain HTTP on the internal network. MISP's public URL is misp-core's BASE_URL.
+      BASE_URL: http://misp-web:8080
       FASTCGI_LISTEN: misp-core:9002
       FASTCGI_LISTEN_STATUS: misp-core:9003
       NGINX_X_FORWARDED_FOR: "true"
