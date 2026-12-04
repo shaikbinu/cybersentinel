@@ -105,9 +105,9 @@ describe("console", () => {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/incidents");
+    window.history.pushState({}, "", "/intel");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Incidents" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Threat Intelligence" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -208,5 +208,33 @@ describe("console", () => {
     await userEvent.type(screen.getByLabelText("Reason"), "Known noisy RDP host");
     await userEvent.click(screen.getByRole("button", { name: "Suppress" }));
     expect(posted).toEqual([{ rule_id: "61110", reason: "Known noisy RDP host", category: "noise" }]);
+  });
+
+  it("lists incidents and lets an analyst triage one", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 7, title: "Rootkit detected on web-01", severity: "critical", status: "new", rule: "high_level",
+      summary: "Wazuh rule 510 at level 12.", agent_name: "web-01", src_ip: null, mitre_ids: ["T1014"], alert_count: 2,
+      first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null };
+    const patches: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: { spread: "Same rule on 3+ hosts" } } }),
+      "GET /api/v1/incidents/7": () => ({ status: 200, body: { incident: inc, notes: [{ id: 1, ts: t, author: "system", kind: "system", text: "Opened automatically" }],
+        alerts: [{ id: 1, ts: t, severity: "critical", level: 12, rule_id: "510", rule: "Rootkit", agent: "web-01", src_ip: null, mitre: ["T1014"], tactics: [], location: null }] } }),
+      "PATCH /api/v1/incidents/7": (init) => { patches.push(JSON.parse(String(init?.body))); return { status: 200, body: inc }; },
+    };
+    window.history.pushState({}, "", "/incidents?id=7");
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "#7 Rootkit detected on web-01" })).toBeInTheDocument();
+    expect(screen.getByText(/level 12 or above/)).toBeInTheDocument();
+    const detail = await screen.findByRole("region", { name: "Incident detail" });
+    expect(detail).toHaveTextContent("Opened automatically");
+    await userEvent.click(screen.getByRole("button", { name: "Assign to me" }));
+    await userEvent.selectOptions(screen.getByLabelText("Status"), "false_positive");
+    expect(screen.getByRole("button", { name: "Update status" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("How was it resolved?"), "Admin test tool");
+    await userEvent.click(screen.getByRole("button", { name: "Update status" }));
+    expect(patches).toEqual([{ assignee: "jdoe" }, { status: "false_positive", resolution: "Admin test tool" }]);
   });
 });

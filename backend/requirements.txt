@@ -11,3 +11,5 @@ pydantic-settings==2.16.4
 argon2-cffi==25.1.0
 pyotp==2.12.4
 cryptography==51.0.1
+# Pulled in by FastAPI; 1.46.0 changed get_logger() and breaks FastAPI 0.165.1 request handling.
+opentelemetry-api==1.45.3

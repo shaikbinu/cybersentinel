@@ -108,7 +108,16 @@ def main(argv: list[str] | None = None) -> int:
     gr.add_argument("--role", required=True)
     nz = sub.add_parser("noise", help="top alert rules and agents, with what is suppressed")
     nz.add_argument("--hours", type=int, default=24)
+    sub.add_parser("incidents", help="evaluate recent alerts now and open or extend incidents")
     args = ap.parse_args(argv)
+    if args.cmd == "incidents":
+        from . import incidents
+        db = _sessionmaker()()
+        try:
+            print(incidents.run(db))
+        finally:
+            db.close()
+        return 0
     if args.cmd == "noise":
         return show_noise(args.hours)
     if args.cmd == "migrate":

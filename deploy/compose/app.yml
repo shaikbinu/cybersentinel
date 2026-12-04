@@ -28,6 +28,7 @@ services:
       CS_DISPLAY_TIMEZONE: ${CS_DISPLAY_TIMEZONE:-UTC}
       CS_SITE_LABEL: ${CS_SITE_LABEL:-}
       CS_NOISE_PROTECTED_GROUPS: ${CS_NOISE_PROTECTED_GROUPS:-}
+      CS_INCIDENT_MIN_LEVEL: ${CS_INCIDENT_MIN_LEVEL:-12}
       CS_SITE_LAT: ${CS_SITE_LAT:-}
       CS_SITE_LON: ${CS_SITE_LON:-}
       TZ: UTC
@@ -100,6 +101,8 @@ services:
       CS_WAZUH_INDEXER_URL: https://${CS_WAZUH_IP}:9200
       CS_WAZUH_API_URL: https://${CS_WAZUH_IP}:55000
       CS_WAZUH_MIN_LEVEL: ${CS_WAZUH_MIN_LEVEL:-7}
+      CS_NOISE_PROTECTED_GROUPS: ${CS_NOISE_PROTECTED_GROUPS:-}
+      CS_INCIDENT_MIN_LEVEL: ${CS_INCIDENT_MIN_LEVEL:-12}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro

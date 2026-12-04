@@ -1,0 +1,125 @@
+"""Incidents: list, detail, triage (status, assignee, resolution) and notes. Every change is audited."""
+
+from datetime import UTC, datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import case, select
+from sqlalchemy.orm import Session
+
+from .. import audit, incidents
+from ..db import get_db
+from ..deps import Principal, client_ip, require
+from ..errors import Problem
+from ..models import Alert, Incident, IncidentAlert, IncidentNote, User
+from ..schemas import IncidentNoteIn, IncidentOut, IncidentPatch
+
+router = APIRouter(prefix="/incidents", tags=["incidents"])
+
+_SEV_ORDER = case(incidents.SEVERITY_RANK, value=Incident.severity, else_=0)
+
+
+def _out(i: Incident) -> IncidentOut:
+    return IncidentOut.model_validate(i, from_attributes=True)
+
+
+def _get(db: Session, iid: int) -> Incident:
+    inc = db.get(Incident, iid)
+    if inc is None:
+        raise Problem(404, "Incident not found")
+    return inc
+
+
+def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, details: dict) -> None:
+    audit.record(db, action, actor_id=p.user.id, actor=p.user.username, object_type="incident", object_id=str(iid),
+                 ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None), details=details)
+
+
+@router.get("", response_model=list[IncidentOut])
+def list_incidents(state: Literal["open", "closed", "all"] = "open",
+                   severity: Literal["critical", "high", "medium", "low"] | None = None,
+                   limit: int = Query(100, ge=1, le=500),
+                   p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    q = select(Incident)
+    if state == "open":
+        q = q.where(Incident.status.in_(incidents.OPEN))
+    elif state == "closed":
+        q = q.where(Incident.status.in_(incidents.CLOSED))
+    if severity:
+        q = q.where(Incident.severity == severity)
+    q = q.order_by(_SEV_ORDER.desc(), Incident.last_seen.desc()) if state == "open" \
+        else q.order_by(Incident.last_seen.desc())
+    return [_out(i) for i in db.execute(q.limit(limit)).scalars()]
+
+
+@router.get("/rules")
+def incident_rules(p: Principal = Depends(require("incidents.read"))):
+    """The policy that opens incidents, for display in the console."""
+    from ..config import get_settings
+    return {"min_level": get_settings().incident_min_level, "correlation": incidents.CORRELATION_RULES}
+
+
+@router.get("/{iid}")
+def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    inc = _get(db, iid)
+    alerts = db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
+                        .where(IncidentAlert.incident_id == iid).order_by(Alert.ts.desc()).limit(200)).scalars()
+    notes = db.execute(select(IncidentNote).where(IncidentNote.incident_id == iid)
+                       .order_by(IncidentNote.ts, IncidentNote.id)).scalars()
+    return {
+        "incident": _out(inc),
+        "alerts": [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule_id": a.rule_id,
+                    "rule": a.rule_description, "agent": a.agent_name, "src_ip": a.src_ip, "mitre": a.mitre_ids,
+                    "tactics": a.mitre_tactics, "location": a.location} for a in alerts],
+        "notes": [{"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "text": n.text} for n in notes],
+    }
+
+
+@router.patch("/{iid}", response_model=IncidentOut)
+def update_incident(iid: int, body: IncidentPatch, request: Request,
+                    p: Principal = Depends(require("incidents.write")), db: Session = Depends(get_db)):
+    inc = _get(db, iid)
+    now = datetime.now(UTC)
+    changes: dict = {}
+    fields = body.model_fields_set
+    if "assignee" in fields:
+        who = (body.assignee or "").strip().lower() or None
+        if who and db.execute(select(User.id).where(User.username == who, User.disabled.is_(False))).first() is None:
+            raise Problem(400, "No active user with that username")
+        if who != inc.assignee:
+            changes["assignee"] = [inc.assignee, who]
+            db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="assign", ts=now,
+                                text=f"Assigned to {who}" if who else "Unassigned"))
+            inc.assignee = who
+    if body.status and body.status != inc.status:
+        closing = body.status in incidents.CLOSED
+        resolution = (body.resolution or "").strip()
+        if closing and len(resolution) < 5:
+            raise Problem(400, "Say how the incident was resolved (at least 5 characters)")
+        changes["status"] = [inc.status, body.status]
+        text = f"Status: {inc.status} → {body.status}" + (f". {resolution}" if resolution else "")
+        db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="status", ts=now, text=text[:4000]))
+        inc.status = body.status
+        inc.closed_at = now if closing else None
+        if closing:
+            inc.resolution = resolution
+    if changes:
+        inc.updated_at = now
+        _audit(db, request, p, "incident.update", iid, changes)
+        db.commit()
+        db.refresh(inc)
+    return _out(inc)
+
+
+@router.post("/{iid}/notes", status_code=201)
+def add_note(iid: int, body: IncidentNoteIn, request: Request, p: Principal = Depends(require("incidents.write")),
+             db: Session = Depends(get_db)):
+    inc = _get(db, iid)
+    now = datetime.now(UTC)
+    note = IncidentNote(incident_id=iid, author=p.user.username, kind="note", ts=now, text=body.text.strip())
+    db.add(note)
+    inc.updated_at = now
+    db.flush()
+    _audit(db, request, p, "incident.note", iid, {"note_id": note.id, "length": len(note.text)})
+    db.commit()
+    return {"id": note.id, "ts": note.ts, "author": note.author, "kind": note.kind, "text": note.text}

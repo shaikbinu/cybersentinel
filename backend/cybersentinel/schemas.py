@@ -198,3 +198,34 @@ class SuppressionOut(BaseModel):
     created_by: str
     created_at: datetime
     matched_24h: int = 0
+
+
+class IncidentPatch(In):
+    status: Literal["new", "acknowledged", "investigating", "resolved", "false_positive"] | None = None
+    assignee: str | None = Field(default=None, max_length=64)
+    resolution: str | None = Field(default=None, max_length=1000)
+
+
+class IncidentNoteIn(In):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class IncidentOut(BaseModel):
+    id: int
+    title: str
+    severity: str
+    status: str
+    rule: str
+    summary: str
+    agent_name: str | None
+    src_ip: str | None
+    mitre_ids: list[str]
+    alert_count: int
+    first_seen: datetime
+    last_seen: datetime
+    assignee: str | None
+    resolution: str | None
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None

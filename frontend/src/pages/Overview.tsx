@@ -209,41 +209,50 @@ export function Overview() {
           </span>) : undefined}>
           {incidentNote ? (
             <Empty>{incidentNote}</Empty>
-          ) : data.incidents.length > 0 ? (
-            <table className="compact">
-              <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Status</th><th>Opened</th></tr></thead>
-              <tbody>
-                {data.incidents.map((i) => (
-                  <tr key={i.id}>
-                    <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
-                    <td>{i.title}</td>
-                    <td>{i.asset ?? ""}</td>
-                    <td>{i.status}</td>
-                    <td>{fmtDateTime(i.created_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (data.recent_alerts?.length ?? 0) > 0 ? (
-            <table className="compact" aria-label="Latest Wazuh alerts">
-              <thead><tr><th>Severity</th><th>Alert</th><th>Endpoint</th><th>Count</th><th>MITRE</th><th>Last seen</th></tr></thead>
-              <tbody>
-                {data.recent_alerts!.map((a) => (
-                  <tr key={a.id}>
-                    <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
-                    <td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
-                    <td>{a.agent ?? ""}</td>
-                    <td title={a.first_ts && (a.count ?? 1) > 1 ? `First seen ${fmtDateTime(a.first_ts)}` : undefined}>
-                      {(a.count ?? 1) > 1 ? <span className="chip warn">×{a.count}</span> : <span className="muted">1</span>}
-                    </td>
-                    <td><small className="mono">{a.mitre.join(", ")}</small></td>
-                    <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           ) : (
-            <Empty>No open incidents. {noSoc ? "Detections start once Wazuh events arrive." : "No alerts at the configured level in the last 24 hours."}</Empty>
+            <>
+              {data.incidents.length > 0 && (
+                <table className="compact" aria-label="Open incidents">
+                  <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Last seen</th></tr></thead>
+                  <tbody>
+                    {data.incidents.map((i) => (
+                      <tr key={i.id}>
+                        <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
+                        <td><Link to={`/incidents?id=${i.id}`}>{i.title}</Link></td>
+                        <td>{i.asset ?? ""}</td>
+                        <td>{i.alert_count ?? ""}</td>
+                        <td>{i.status}</td>
+                        <td title={fmtDateTime(i.last_seen ?? i.created_at)}>{ago(i.last_seen ?? i.created_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {(data.recent_alerts?.length ?? 0) > 0 ? (
+                <>
+                  {data.incidents.length > 0 && <h3 className="small muted">Latest alerts</h3>}
+                  <table className="compact" aria-label="Latest Wazuh alerts">
+                      <thead><tr><th>Severity</th><th>Alert</th><th>Endpoint</th><th>Count</th><th>MITRE</th><th>Last seen</th></tr></thead>
+                      <tbody>
+                        {data.recent_alerts!.map((a) => (
+                          <tr key={a.id}>
+                            <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
+                            <td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
+                            <td>{a.agent ?? ""}</td>
+                            <td title={a.first_ts && (a.count ?? 1) > 1 ? `First seen ${fmtDateTime(a.first_ts)}` : undefined}>
+                              {(a.count ?? 1) > 1 ? <span className="chip warn">×{a.count}</span> : <span className="muted">1</span>}
+                            </td>
+                            <td><small className="mono">{a.mitre.join(", ")}</small></td>
+                            <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                </>
+              ) : data.incidents.length === 0 && (
+                <Empty>No open incidents. {noSoc ? "Detections start once Wazuh events arrive." : "No alerts at the configured level in the last 24 hours."}</Empty>
+              )}
+            </>
           )}
         </Panel>
 
