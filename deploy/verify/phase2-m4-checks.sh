@@ -33,7 +33,7 @@ k = open('/run/secrets/misp_api_key').read().strip()
 r = urllib.request.Request('http://misp-web:8080/servers/getVersion', headers={'Authorization': k, 'Accept': 'application/json'})
 assert b'version' in urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=20).read()"
 chk "MISP web on 8443 through NGINX"          sh -c "curl -s --resolve '$CS_FQDN:8443:$CS_HOST_IP' -o /dev/null -w '%{http_code}' $url:8443/users/login | grep -qE '^(200|302)$'"
-chk "MISP may fetch only CIRCL via Squid"     sh -c "docker exec cs-misp-core curl -s -o /dev/null -w '%{http_code}' -x http://172.31.20.10:3128 https://www.cisa.gov/ | grep -q 403"
+chk "MISP may fetch only CIRCL via Squid"     sh -c "docker exec cs-misp-core curl -s -o /dev/null -w '%{http_code} %{http_connect}' -x http://172.31.20.10:3128 https://www.cisa.gov/ | grep -q 403"
 chk "MISP indicators pulled by cs-intel"      py "
 from sqlalchemy import text
 from cybersentinel.db import _sessionmaker

@@ -81,14 +81,19 @@ if [[ -z $feed_id ]]; then
 else
   misp_api POST "/feeds/enable/$feed_id" >/dev/null && ok "CIRCL OSINT feed enabled (id $feed_id)" \
     || warn "could not enable the CIRCL feed; enable it in MISP under Sync Actions > Feeds"
-  misp_api GET "/feeds/fetchFromFeed/$feed_id" >/dev/null \
+  misp_api POST "/feeds/fetchFromFeed/$feed_id" >/dev/null \
     && ok "first CIRCL fetch queued (MISP workers import it in the background)" \
     || warn "first CIRCL fetch failed; check Squid: docker logs cs-squid | grep circl"
 fi
 
+log "first pull of MISP indicators into the platform (empty until MISP has imported the CIRCL feed)"
+docker exec cs-intel python -m cybersentinel.feeds --once | grep -E '^misp:' \
+  || warn "MISP pull did not run; see: docker logs cs-intel"
+
 echo
 ok "MISP is up: https://$CS_FQDN:8443 (from the user networks)"
 log "first sign-in: e-mail $admin_email"
-log "first password (shown once here; MISP asks you to change it):"
+log "first password (shown once here, for this terminal only: never paste it in chat or e-mail;"
+log "MISP asks you to change it at first sign-in):"
 printf '    %s\n' "$(secret misp_admin_password)"
 log "then run: deploy/verify/phase2-m4-checks.sh"
