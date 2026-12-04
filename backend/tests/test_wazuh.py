@@ -171,3 +171,20 @@ def test_missing_vault_fields_are_reported(monkeypatch):
     monkeypatch.setattr(wazuh, "read_kv", lambda path: {"indexer_user": "x"})
     with pytest.raises(wazuh.VaultError, match="indexer_password"):
         wazuh._creds()
+
+
+def test_current_findings_group_repeated_alerts(db, client, login_as):
+    now = datetime.now(UTC)
+    repeats = [hit(i, 10, now - timedelta(minutes=i), agent="rdp-02") for i in range(5)]
+    for h in repeats:
+        h["_source"]["rule"]["id"] = "61110"
+    other = hit(9, 13, now - timedelta(minutes=30), agent="hv-03")
+    old = hit(10, 10, now - timedelta(hours=30), agent="rdp-02")
+    old["_source"]["rule"]["id"] = "61110"
+    wazuh.store_alerts(db, [wazuh.normalise(h) for h in [*repeats, other, old]])
+    wazuh.set_status(db, detail={})
+    login_as(["soc_analyst"])
+    rows = client.get("/api/v1/dashboard/overview").json()["recent_alerts"]
+    assert [(r["rule_id"], r["agent"], r["count"]) for r in rows] == [("5709", "hv-03", 1), ("61110", "rdp-02", 5)]
+    g = rows[1]
+    assert g["severity"] == "high" and g["first_ts"] < g["ts"] and g["rule"] == "Rule 0"

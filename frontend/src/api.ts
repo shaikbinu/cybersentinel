@@ -90,6 +90,7 @@ export interface Series { key: string; label: string; points: { ts: string; valu
 export interface GeoPoint { lat: number; lon: number; label: string; count?: number }
 export interface RecentAlert {
   id: number; ts: string; severity: string; level: number; rule: string; rule_id: string; agent: string | null; mitre: string[];
+  count?: number; first_ts?: string;
 }
 export interface Overview {
   generated_at: string;

@@ -226,13 +226,16 @@ export function Overview() {
             </table>
           ) : (data.recent_alerts?.length ?? 0) > 0 ? (
             <table className="compact" aria-label="Latest Wazuh alerts">
-              <thead><tr><th>Severity</th><th>Alert</th><th>Endpoint</th><th>MITRE</th><th>Time</th></tr></thead>
+              <thead><tr><th>Severity</th><th>Alert</th><th>Endpoint</th><th>Count</th><th>MITRE</th><th>Last seen</th></tr></thead>
               <tbody>
                 {data.recent_alerts!.map((a) => (
                   <tr key={a.id}>
                     <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
                     <td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
                     <td>{a.agent ?? ""}</td>
+                    <td title={a.first_ts && (a.count ?? 1) > 1 ? `First seen ${fmtDateTime(a.first_ts)}` : undefined}>
+                      {(a.count ?? 1) > 1 ? <span className="chip warn">×{a.count}</span> : <span className="muted">1</span>}
+                    </td>
                     <td><small className="mono">{a.mitre.join(", ")}</small></td>
                     <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
                   </tr>

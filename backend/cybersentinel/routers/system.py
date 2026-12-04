@@ -4,11 +4,13 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import and_, func, select, text
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .. import __version__, noise
 from ..config import get_settings
+from ..connectors.wazuh import severity_for
 from ..db import get_db
 from ..deps import Principal, require
 from ..models import Alert, AuditLog, ConnectorStatus, Endpoint, FeedItem, FeedStatus, SessionRow
@@ -79,6 +81,26 @@ def _hourly(rows: list, now: datetime) -> list[TrendPoint]:
     start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
     return [TrendPoint(ts=start + timedelta(hours=i), value=by_hour.get(start + timedelta(hours=i), 0))
             for i in range(24)]
+
+
+def _grouped_alerts(db: Session, since: datetime, limit: int = 10) -> list[dict]:
+    """Current findings: alerts of the last 24 h grouped by rule and endpoint, so one rule repeating on one host
+    is a single row with a count. Ordered by highest level, then most recent."""
+    latest = func.array_agg(aggregate_order_by(Alert.id, Alert.ts.desc()))[1]
+    rows = db.execute(
+        select(Alert.rule_id, Alert.agent_name, func.max(Alert.level), func.count(), func.min(Alert.ts),
+               func.max(Alert.ts), latest)
+        .where(Alert.ts >= since, Alert.severity != "low", noise.visible())
+        .group_by(Alert.rule_id, Alert.agent_name)
+        .order_by(func.max(Alert.level).desc(), func.max(Alert.ts).desc()).limit(limit)).all()
+    by_id = {a.id: a for a in db.execute(select(Alert).where(Alert.id.in_([r[6] for r in rows]))).scalars()}
+    out = []
+    for rule_id, agent, level, count, first, last, aid in rows:
+        a = by_id[aid]
+        out.append({"id": aid, "ts": last, "first_ts": first, "count": count, "severity": severity_for(level),
+                    "level": level, "rule": a.rule_description, "rule_id": rule_id, "agent": agent,
+                    "mitre": a.mitre_ids[:3]})
+    return out
 
 
 _SOURCES = [
@@ -163,11 +185,7 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         top_assets = [{"name": n, "count": c} for n, c in db.execute(
             select(Alert.agent_name, func.count().label("n")).where(recent_q, Alert.agent_name.is_not(None))
             .group_by(Alert.agent_name).order_by(func.count().desc()).limit(6)).all()]
-        recent = [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule": a.rule_description,
-                   "rule_id": a.rule_id, "agent": a.agent_name, "mitre": a.mitre_ids[:3]}
-                  for a in db.execute(select(Alert).where(Alert.severity != "low", noise.visible())
-                                      .order_by(Alert.ts.desc())
-                                      .limit(10)).scalars()]
+        recent = _grouped_alerts(db, since)
     if w_state != "not_connected":
         endpoints = db.execute(select(func.count()).select_from(Endpoint).where(Endpoint.status == "active")
                                ).scalar_one()

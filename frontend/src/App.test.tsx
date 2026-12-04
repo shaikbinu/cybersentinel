@@ -157,7 +157,7 @@ describe("console", () => {
       kpis: [{ key: "alerts_24h", label: "Alerts (24 h)", value: 42 }, { key: "endpoints", label: "Monitored endpoints", value: 19 }],
       severity: { critical: 2, high: 10, medium: 20, low: 10 },
       top_assets: [{ name: "web-01", count: 30 }],
-      recent_alerts: [{ id: 1, ts: new Date(now - 60e3).toISOString(), severity: "critical", level: 13, rule: "Multiple authentication failures", rule_id: "5763", agent: "web-01", mitre: ["T1110"] }],
+      recent_alerts: [{ id: 1, ts: new Date(now - 60e3).toISOString(), severity: "critical", level: 13, rule: "Multiple authentication failures", rule_id: "5763", agent: "web-01", mitre: ["T1110"], count: 12, first_ts: new Date(now - 3600e3).toISOString() }],
       suppressed_24h: 57,
     };
     routes = {
@@ -168,6 +168,7 @@ describe("console", () => {
     const table = await screen.findByRole("table", { name: "Latest Wazuh alerts" });
     expect(table).toHaveTextContent("Multiple authentication failures");
     expect(table).toHaveTextContent("T1110");
+    expect(table).toHaveTextContent("×12");
     expect(screen.getByText("Alerts (24 h)").parentElement).toHaveTextContent("42");
     expect(screen.getByText("Alerts (24 h)").parentElement).toHaveTextContent("Wazuh");
     expect(screen.queryByText(/No security events are flowing yet/)).not.toBeInTheDocument();
