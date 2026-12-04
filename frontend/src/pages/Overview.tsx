@@ -68,6 +68,10 @@ export function HealthStrip({ components }: { components: Health["components"] }
   );
 }
 
+const KPI_SOURCE: Record<string, string> = {
+  kev_30d: "CISA KEV", console_failures: "Console security", alerts_24h: "Wazuh", critical: "Wazuh · level 12+", endpoints: "Wazuh agents active",
+};
+
 export function Overview() {
   const { me } = useAuth();
   const [wall, toggleWall] = useWallMode();
@@ -132,7 +136,7 @@ export function Overview() {
           <div key={k.key} className={`kpi ${k.value === null ? "kpi-off" : ""}`} title={k.hint ?? undefined}>
             <span className="kpi-label">{k.label}</span>
             <span className="kpi-value">{k.value === null ? "—" : k.value.toLocaleString()}</span>
-            <span className="kpi-sub">{k.value === null ? "No source connected" : k.key === "kev_30d" ? "CISA KEV" : k.hint ? "Console security" : "Live"}</span>
+            <span className="kpi-sub">{k.value === null ? "No source connected" : KPI_SOURCE[k.key] ?? "Live"}</span>
           </div>
         ))}
       </div>
@@ -201,9 +205,7 @@ export function Overview() {
         <Panel title="Current findings" className="span-2" action={data.incidents_visible ? <Link to="/incidents" className="small">All incidents</Link> : undefined}>
           {incidentNote ? (
             <Empty>{incidentNote}</Empty>
-          ) : data.incidents.length === 0 ? (
-            <Empty>No open incidents. {noSoc ? "Detections start once Wazuh events arrive." : "All clear."}</Empty>
-          ) : (
+          ) : data.incidents.length > 0 ? (
             <table className="compact">
               <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Status</th><th>Opened</th></tr></thead>
               <tbody>
@@ -218,6 +220,23 @@ export function Overview() {
                 ))}
               </tbody>
             </table>
+          ) : (data.recent_alerts?.length ?? 0) > 0 ? (
+            <table className="compact" aria-label="Latest Wazuh alerts">
+              <thead><tr><th>Severity</th><th>Alert</th><th>Endpoint</th><th>MITRE</th><th>Time</th></tr></thead>
+              <tbody>
+                {data.recent_alerts!.map((a) => (
+                  <tr key={a.id}>
+                    <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
+                    <td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
+                    <td>{a.agent ?? ""}</td>
+                    <td><small className="mono">{a.mitre.join(", ")}</small></td>
+                    <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <Empty>No open incidents. {noSoc ? "Detections start once Wazuh events arrive." : "No alerts at the configured level in the last 24 hours."}</Empty>
           )}
         </Panel>
 

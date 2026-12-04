@@ -4,6 +4,7 @@
 #  - nftables table "cs_guard": Docker-published ports and container egress, which ufw cannot see
 source "$(dirname "$0")/../lib/common.sh"
 require_root; load_site
+require_set CS_WAZUH_IP CS_LAN_IF
 
 # Host services reachable only from their Docker zone
 ufw allow in on cs-ai   from "$CS_GATEWAY_IP" to "$CS_AI_BRIDGE_IP" port 11434 proto tcp comment 'AI Gateway -> Ollama' >/dev/null
@@ -33,8 +34,12 @@ table inet cs_guard {
     $fgt_rule
     # Any other published port from the LAN is refused
     iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst != { 80, 443, 6514, 514 } counter drop
-    # Egress: only the Squid proxy may leave the edge network for the outside world
-    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr != $CS_SQUID_IP ct state new counter drop
+    # Egress: only the Squid proxy may leave the edge network for the outside world, plus the Wazuh
+    # connector, which may reach only the Wazuh indexer (9200) and manager API (55000)
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP ip daddr != $CS_WAZUH_IP ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP tcp dport != { 9200, 55000 } ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP meta l4proto != tcp ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr != { $CS_SQUID_IP, $CS_WAZUH_CONN_IP } ct state new counter drop
   }
 }
 NFT

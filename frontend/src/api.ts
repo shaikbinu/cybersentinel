@@ -88,6 +88,9 @@ export interface Kpi { key: string; label: string; value: number | null; hint?: 
 export interface DataSource { key: string; name: string; kind: string; status: "connected" | "degraded" | "not_connected"; detail?: string | null }
 export interface Series { key: string; label: string; points: { ts: string; value: number }[] }
 export interface GeoPoint { lat: number; lon: number; label: string; count?: number }
+export interface RecentAlert {
+  id: number; ts: string; severity: string; level: number; rule: string; rule_id: string; agent: string | null; mitre: string[];
+}
 export interface Overview {
   generated_at: string;
   kpis: Kpi[];
@@ -97,6 +100,7 @@ export interface Overview {
   severity: Record<string, number> | null;
   alert_trend: Series[] | null;
   top_assets: { name: string; count: number }[];
+  recent_alerts?: RecentAlert[];
   threat_origins: GeoPoint[];
   sites: GeoPoint[];
   threat_feed: FeedEntry[];

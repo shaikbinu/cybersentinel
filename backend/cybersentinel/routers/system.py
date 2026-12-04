@@ -11,13 +11,14 @@ from .. import __version__
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, require
-from ..models import AuditLog, FeedItem, FeedStatus, SessionRow
+from ..models import Alert, AuditLog, ConnectorStatus, Endpoint, FeedItem, FeedStatus, SessionRow
 from ..schemas import ComponentHealth, DataSource, HealthOut, Kpi, OverviewOut, Series, TrendPoint
 
 router = APIRouter(tags=["system"])
 
 # Components that are planned but not deployed yet are reported as such, so the dashboard is honest.
-_LATER = ["Wazuh connector", "Event pipeline", "Threat intelligence", "AI Gateway"]
+_LATER = ["Event pipeline", "Threat intelligence", "AI Gateway"]
+_CONNECTOR_FRESH = timedelta(minutes=15)
 
 # Data sources in onboarding order. Connectors (module 2 onwards) replace these static rows with live status.
 # Approximate city locations for common deployment time zones, used for the "monitored site" marker when
@@ -59,6 +60,27 @@ def _feed_state(db: Session, now: datetime) -> tuple[str, str | None]:
     return ("degraded" if fresh or any(r.last_success for r in rows) else "not_connected"), (errors or "Stale")[:300]
 
 
+def connector_state(db: Session, name: str, now: datetime) -> tuple[str, str | None]:
+    row = db.get(ConnectorStatus, name)
+    if row is None:
+        return "not_connected", None
+    if row.last_success and now - row.last_success < _CONNECTOR_FRESH and not (
+            row.last_error and row.last_attempt and row.last_attempt > row.last_success):
+        return "connected", None
+    return ("degraded" if row.last_success else "not_connected"), (row.last_error or "No recent data")[:300]
+
+
+def _health_status(state: str) -> str:
+    return {"connected": "ok", "degraded": "degraded"}.get(state, "not_installed")
+
+
+def _hourly(rows: list, now: datetime) -> list[TrendPoint]:
+    by_hour = {r[0].astimezone(UTC).replace(minute=0, second=0, microsecond=0): r[1] for r in rows}
+    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
+    return [TrendPoint(ts=start + timedelta(hours=i), value=by_hour.get(start + timedelta(hours=i), 0))
+            for i in range(24)]
+
+
 _SOURCES = [
     ("wazuh", "Wazuh", "Endpoint and log events"),
     ("fortigate", "FortiGate", "Firewall"),
@@ -90,6 +112,8 @@ def dashboard_health(p: Principal = Depends(require("dashboard.read")), db: Sess
     ok = _db_ok(db)
     comps = [ComponentHealth(name="API", status="ok"),
              ComponentHealth(name="Database", status="ok" if ok else "down")]
+    w_state, w_detail = connector_state(db, "wazuh", datetime.now(UTC))
+    comps.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
     comps += [ComponentHealth(name=n, status="not_installed") for n in _LATER]
     return HealthOut(status="ok" if ok else "degraded", version=__version__, components=comps)
 
@@ -105,10 +129,7 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         select(hour, func.count()).where(AuditLog.ts >= since, AuditLog.action.in_(["auth.login", "auth.mfa_enrolled"]),
                                          AuditLog.outcome == "success").group_by(hour)
     ).all()
-    by_hour = {r[0].astimezone(UTC).replace(minute=0, second=0, microsecond=0): r[1] for r in rows}
-    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
-    points = [TrendPoint(ts=start + timedelta(hours=i), value=by_hour.get(start + timedelta(hours=i), 0))
-              for i in range(24)]
+    points = _hourly(rows, now)
     failed = db.execute(select(func.count()).select_from(AuditLog).where(
         AuditLog.ts >= since, AuditLog.outcome.in_(["failure", "denied"]),
         AuditLog.action.in_(["auth.login", "auth.mfa", "authz.denied"]))).scalar_one()
@@ -122,11 +143,42 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         FeedItem.source == "cisa_kev", FeedItem.published_at >= now - timedelta(days=30))).scalar_one() \
         if feed_status != "not_connected" else None
 
+    # Wazuh (module 2). Alert data is shown only to roles that may read incident data.
+    w_state, w_detail = connector_state(db, "wazuh", now)
+    soc = w_state != "not_connected" and "incidents.read" in p.permissions
+    alerts_24h = critical_24h = endpoints = None
+    total_ep = 0
+    severity, trend, top_assets, recent = None, None, [], []
+    if soc:
+        recent_q = Alert.ts >= since
+        by_sev = dict(db.execute(select(Alert.severity, func.count()).where(recent_q).group_by(Alert.severity)).all())
+        severity = {k: int(by_sev.get(k, 0)) for k in ("critical", "high", "medium", "low")}
+        alerts_24h = sum(severity.values())
+        critical_24h = severity["critical"]
+        ahour = func.date_trunc("hour", Alert.ts)
+        trend = [Series(key="wazuh_alerts", label="Wazuh alerts",
+                        points=_hourly(db.execute(select(ahour, func.count()).where(recent_q).group_by(ahour)).all(),
+                                       now))]
+        top_assets = [{"name": n, "count": c} for n, c in db.execute(
+            select(Alert.agent_name, func.count().label("n")).where(recent_q, Alert.agent_name.is_not(None))
+            .group_by(Alert.agent_name).order_by(func.count().desc()).limit(6)).all()]
+        recent = [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule": a.rule_description,
+                   "rule_id": a.rule_id, "agent": a.agent_name, "mitre": a.mitre_ids[:3]}
+                  for a in db.execute(select(Alert).where(Alert.severity != "low").order_by(Alert.ts.desc())
+                                      .limit(10)).scalars()]
+    if w_state != "not_connected":
+        endpoints = db.execute(select(func.count()).select_from(Endpoint).where(Endpoint.status == "active")
+                               ).scalar_one()
+        total_ep = db.execute(select(func.count()).select_from(Endpoint)).scalar_one()
+
     kpis = [
         Kpi(key="open_incidents", label="Open incidents", value=None),
-        Kpi(key="alerts_24h", label="Alerts (24 h)", value=None),
-        Kpi(key="critical", label="Critical findings", value=None),
-        Kpi(key="endpoints", label="Monitored endpoints", value=None),
+        Kpi(key="alerts_24h", label="Alerts (24 h)", value=alerts_24h,
+            hint="Wazuh alerts at or above the configured rule level" if alerts_24h is not None else None),
+        Kpi(key="critical", label="Critical alerts (24 h)", value=critical_24h,
+            hint="Wazuh rule level 12 and above" if critical_24h is not None else None),
+        Kpi(key="endpoints", label="Monitored endpoints", value=endpoints,
+            hint=f"Active Wazuh agents of {total_ep} enrolled" if endpoints is not None else None),
         Kpi(key="kev_30d", label="Newly exploited CVEs (30 d)", value=kev_30,
             hint="Added to the CISA Known Exploited Vulnerabilities catalogue"),
         Kpi(key="console_failures", label="Failed console sign-ins (24 h)", value=failed,
@@ -135,14 +187,17 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     ]
     ok = _db_ok(db)
     health = [ComponentHealth(name="API", status="ok"), ComponentHealth(name="Database", status="ok" if ok else "down")]
+    health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
     health += [ComponentHealth(name=n, status="not_installed") for n in _LATER]
+    state = {"public_feeds": (feed_status, feed_detail), "wazuh": (w_state, w_detail)}
     return OverviewOut(
         generated_at=now,
         kpis=kpis,
-        sources=[DataSource(key=k, name=n, kind=kind, status=feed_status if k == "public_feeds" else "not_connected",
-                            detail=feed_detail if k == "public_feeds" else None) for k, n, kind in _SOURCES],
+        sources=[DataSource(key=k, name=n, kind=kind, status=state.get(k, ("not_connected", None))[0],
+                            detail=state.get(k, ("not_connected", None))[1]) for k, n, kind in _SOURCES],
         incidents_visible="incidents.read" in p.permissions,
-        incidents=[], severity=None, alert_trend=None, top_assets=[], threat_origins=[], sites=site_marker(),
+        incidents=[], severity=severity, alert_trend=trend, top_assets=top_assets, recent_alerts=recent,
+        threat_origins=[], sites=site_marker(),
         threat_feed=[{"title": f.title, "source": "CISA KEV" if f.source == "cisa_kev" else "NVD",
                       "severity": f.severity, "exploited": f.exploited, "published_at": f.published_at,
                       "url": f.url, "id": f.external_id} for f in feed_rows],

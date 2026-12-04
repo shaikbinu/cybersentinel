@@ -15,6 +15,7 @@ CS_TLS_DIR=$CS_ROOT/certs   # wildcard.tsh.ae.crt (full chain) + wildcard.tsh.ae
 
 # Fixed addressing of the Docker zone networks (see docs/adr/0004-ollama-bridge-ip.md)
 CS_NET_EDGE=172.31.10.0/24;    CS_SQUID_IP=172.31.10.10; CS_NGINX_IP=172.31.10.5
+CS_WAZUH_CONN_IP=172.31.10.20   # Wazuh connector (module 2): the only container allowed to reach Wazuh
 CS_NET_APP=172.31.20.0/24
 CS_NET_DATA=172.31.30.0/24
 CS_NET_AI=172.31.40.0/24;      CS_AI_BRIDGE_IP=172.31.40.1; CS_GATEWAY_IP=172.31.40.10

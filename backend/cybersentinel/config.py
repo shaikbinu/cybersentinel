@@ -52,6 +52,22 @@ class Settings(BaseSettings):
     feed_interval_minutes: int = 60
     feed_nvd_days: int = 7
 
+    # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.
+    bao_addr: str = "https://openbao:8200"
+    bao_cacert: str = "/run/cs-tls/ca.crt"
+    bao_role_id_file: str | None = None
+    bao_secret_id_file: str | None = None
+    wazuh_indexer_url: str = "https://172.16.30.170:9200"
+    wazuh_api_url: str = "https://172.16.30.170:55000"
+    # Daily indices; {date} is replaced by YYYY.MM.DD for each day in the search window.
+    wazuh_alert_index: str = "wazuh-alerts-4.x-{date}"
+    # Wazuh rule level 7+ are the alerts worth an analyst's attention; the full stream stays in Wazuh.
+    wazuh_min_level: int = 7
+    wazuh_poll_seconds: int = 30
+    wazuh_agents_minutes: int = 5
+    wazuh_backfill_hours: int = 1
+    alert_retention_days: int = 90
+
     def sqlalchemy_url(self) -> str:
         if self.database_url:
             return self.database_url

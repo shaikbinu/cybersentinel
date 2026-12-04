@@ -43,4 +43,6 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | OIDC single sign-on (Entra ID) | planned | Optional; with module 8 (M365/Entra) |
 | Break-glass incident access for Platform Administrators | planned | Module 3 (incidents) |
 | Public threat feed worker (CISA KEV + NVD) through Squid, live threats ticker, radar map, wall display | tested | 4 Dec 2026: 200 KEV + 101 NVD items fetched; `cs-intel` container; only it may reach the two feed hosts (`deploy/config/squid/intel-feeds.txt`); checks now 30 |
-| API service credentials from OpenBao (AppRole) | planned | Module 2; module 1 reads the PostgreSQL password from the secrets directory like phase 1 |
+| M2 Wazuh connector: alerts (level 7+, recent window, daily indices) and agents, read-only, pinned certificates | implemented | `backend/tests/test_wazuh.py`; ADR 0007; step 31 + `phase2-m2-checks.sh` |
+| M2 SOC Overview with Wazuh: alerts and critical KPIs, endpoints, severity, hourly trend, top assets, latest alerts | implemented | `test_wazuh.py`, console tests; hidden from roles without incident access |
+| API service credentials from OpenBao (AppRole) | partial | Wazuh connector uses its own AppRole (module 2); the API still reads the PostgreSQL password from the secrets directory |
