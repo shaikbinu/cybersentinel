@@ -116,16 +116,42 @@ def _spread(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                 alerts=rows)
 
 
+def _known_bad_ip(alerts: list[Alert], matcher) -> Iterable[Finding]:
+    """An alert whose source address is on a known-bad indicator list (any level that was copied, 7+)."""
+    if not matcher:
+        return
+    by_ip: dict[str, list[Alert]] = defaultdict(list)
+    hits = {}
+    for a in alerts:
+        ind = matcher.match(a.src_ip)
+        if ind:
+            by_ip[a.src_ip].append(a)
+            hits[a.src_ip] = ind
+    for ip, rows in by_ip.items():
+        ind = hits[ip]
+        hosts = sorted({a.agent_name for a in rows if a.agent_name})
+        from .intel import SOURCE_NAMES
+        yield Finding(
+            rule="known_bad_ip", key=f"known_bad_ip:{ip}", severity=ind.severity, src_ip=ip,
+            agent_name=hosts[0] if len(hosts) == 1 else None,
+            title=f"Known malicious address {ip} seen on {', '.join(hosts[:3]) or 'the network'}",
+            summary=f"Threat intelligence: {ip} is listed by {SOURCE_NAMES.get(ind.source, ind.source)} "
+                    f"({ind.description}). {len(rows)} alert(s) on {len(hosts)} host(s).",
+            alerts=rows)
+
+
 CORRELATION_RULES = {
+    "known_bad_ip": "An alert from an address on a known-bad list (abuse.ch, Spamhaus)",
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",
 }
 
 
-def findings(alerts: list[Alert], now: datetime) -> list[Finding]:
+def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
-    out = list(_high_level(alerts, s.incident_min_level))
+    out = list(_known_bad_ip(alerts, matcher))  # first, so a listed address gets its own incident
+    out += list(_high_level(alerts, s.incident_min_level))
     for rule in (_password_spray, _attack_chain, _spread):
         out += list(rule(alerts, now))
     return out
@@ -173,7 +199,8 @@ def run(db: Session, now: datetime | None = None) -> dict:
     alerts = list(db.execute(select(Alert).where(and_(Alert.ts >= since, noise.visible()))
                              .order_by(Alert.ts)).scalars())
     opened = extended = 0
-    for f in findings(alerts, now):
+    from .intel import Matcher
+    for f in findings(alerts, now, Matcher.load(db)):
         inc, created = _apply(db, f, now)
         if inc is not None:
             opened += created

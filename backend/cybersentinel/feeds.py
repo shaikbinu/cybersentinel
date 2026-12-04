@@ -131,6 +131,20 @@ def _get_json(url: str) -> dict:
     return json.loads(body)
 
 
+def _get_text(url: str) -> str:
+    s = get_settings()
+    handlers: list[Any] = []
+    if s.egress_proxy:
+        handlers.append(urllib.request.ProxyHandler({"https": s.egress_proxy, "http": s.egress_proxy}))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310
+    with opener.open(req, timeout=60) as resp:  # noqa: S310 (https URLs from this package only)
+        body = resp.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("feed larger than the size limit")
+    return body.decode("utf-8", "replace")
+
+
 def fetch_kev() -> list[dict]:
     return parse_kev(_get_json(KEV_URL))
 
@@ -177,6 +191,15 @@ def _status(db: Session, source: str, *, success: bool, count: int = 0, error: s
                                           set_={k: v for k, v in values.items() if k != "source"}))
 
 
+def _store_indicators(db: Session, source: str, items: list[dict]) -> int:
+    from . import intel
+    if not items:
+        raise ValueError("feed returned no usable indicators")
+    n = intel.store(db, source, items)
+    _status(db, source, success=True, count=n)
+    return n
+
+
 RETRY_SECONDS = 300
 
 
@@ -184,10 +207,16 @@ def run_once() -> dict[str, str]:
     from .db import _sessionmaker
     s = get_settings()
     result = {}
-    for source, fetch in (("cisa_kev", fetch_kev), ("nvd", lambda: fetch_nvd(s.feed_nvd_days))):
+    from . import intel
+    jobs: list[tuple[str, Any, Any]] = [("cisa_kev", fetch_kev, store),
+                                        ("nvd", lambda: fetch_nvd(s.feed_nvd_days), store)]
+    if s.feed_indicators:
+        jobs += [("feodo", lambda: intel.parse_feodo(json.loads(_get_text(intel.FEODO_URL))), _store_indicators),
+                 ("spamhaus_drop", lambda: intel.parse_drop(_get_text(intel.DROP_URL)), _store_indicators)]
+    for source, fetch, save in jobs:
         db = _sessionmaker()()
         try:
-            n = store(db, source, fetch())
+            n = save(db, source, fetch())
             db.commit()
             result[source] = f"ok ({n} items)"
             log.info("feed %s: %d items", source, n)

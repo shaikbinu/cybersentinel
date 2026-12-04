@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     egress_proxy: str | None = None
     feed_interval_minutes: int = 60
     feed_nvd_days: int = 7
+    # Known-bad indicator feeds (abuse.ch Feodo Tracker, Spamhaus DROP). Off until their hosts are on the approved
+    # Squid allowlist (deploy/config/squid/intel-feeds.txt).
+    feed_indicators: bool = False
 
     # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.
     bao_addr: str = "https://openbao:8200"

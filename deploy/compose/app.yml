@@ -60,6 +60,7 @@ services:
       CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
       CS_EGRESS_PROXY: http://172.31.20.10:3128
       CS_FEED_INTERVAL_MINUTES: "60"
+      CS_FEED_INDICATORS: ${CS_FEED_INDICATORS:-true}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
