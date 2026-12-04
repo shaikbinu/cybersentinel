@@ -226,13 +226,20 @@ html.wall .ticker-label { font-size: 1rem; }
 html.wall .kpi-value { font-size: 2.6rem; }
 html.wall .soc-head h1 { font-size: 1.9rem; }
 
+/* Motion: on by default (see motion.ts). "auto" honours the OS reduced-motion setting, "off" stops it. The wall
+   display always animates. */
 @media (prefers-reduced-motion: reduce) {
-  .ticker-track { animation: none; }
-  .ticker-viewport { overflow-x: auto; }
-  .ticker-row[aria-hidden="true"] { display: none; }
-  .worldmap .radar-sweep, .worldmap .attack-arc, .worldmap .origin-pulse, .worldmap .site-pulse, .logo-live .logo-sweep, .live-dot { animation: none; }
-  .worldmap .attack-arc { stroke-dasharray: none; opacity: 0.5; }
+  html[data-motion="auto"]:not(.wall) .ticker-track { animation: none; }
+  html[data-motion="auto"]:not(.wall) .ticker-viewport { overflow-x: auto; }
+  html[data-motion="auto"]:not(.wall) .ticker-row[aria-hidden="true"] { display: none; }
+  html[data-motion="auto"]:not(.wall) .worldmap .radar-sweep, html[data-motion="auto"]:not(.wall) .worldmap .attack-arc, html[data-motion="auto"]:not(.wall) .worldmap .origin-pulse, html[data-motion="auto"]:not(.wall) .worldmap .site-pulse, html[data-motion="auto"]:not(.wall) .logo-live .logo-sweep, html[data-motion="auto"]:not(.wall) .live-dot { animation: none; }
+  html[data-motion="auto"]:not(.wall) .worldmap .attack-arc { stroke-dasharray: none; opacity: 0.5; }
 }
+html[data-motion="off"]:not(.wall) .ticker-track { animation: none; }
+html[data-motion="off"]:not(.wall) .ticker-viewport { overflow-x: auto; }
+html[data-motion="off"]:not(.wall) .ticker-row[aria-hidden="true"] { display: none; }
+html[data-motion="off"]:not(.wall) .worldmap .radar-sweep, html[data-motion="off"]:not(.wall) .worldmap .attack-arc, html[data-motion="off"]:not(.wall) .worldmap .origin-pulse, html[data-motion="off"]:not(.wall) .worldmap .site-pulse, html[data-motion="off"]:not(.wall) .logo-live .logo-sweep, html[data-motion="off"]:not(.wall) .live-dot { animation: none; }
+html[data-motion="off"]:not(.wall) .worldmap .attack-arc { stroke-dasharray: none; opacity: 0.5; }
 .map-tip, .chart-tip { position: absolute; transform: translate(-50%, -130%); background: #020617; border: 1px solid var(--line); color: var(--text); padding: 0.25rem 0.5rem; border-radius: 6px; font-size: 0.78rem; pointer-events: none; white-space: nowrap; }
 .chart-tip { top: 0; transform: translate(-30%, 0); }
 .map-empty { position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); background: rgba(7, 13, 24, 0.85); border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.9rem; font-size: 0.82rem; color: var(--muted); white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
@@ -287,8 +294,6 @@ table.compact th, table.compact td { padding: 0.4rem 0.5rem; }
 .coming-icon { width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 1px solid var(--line); color: var(--accent); margin-bottom: 0.5rem; }
 .coming h1 { margin: 0; }
 
-@media (max-width: 1280px) {
-}
 @media (max-width: 1100px) {
   .soc-grid { grid-template-columns: 1fr; }
   .span-2, .span-3 { grid-column: auto; }

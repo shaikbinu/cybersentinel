@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, type Me } from "./api";
 import { setClock } from "./time";
+import { applyMotion } from "./motion";
 
 interface AuthState {
   me: Me | null;
@@ -19,6 +20,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const m = await api<Me>("/auth/me");
       if (m.display_timezone) setClock(m.display_timezone, m.server_time);
+      applyMotion(m.username);
       setMe(m);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setMe(null);
