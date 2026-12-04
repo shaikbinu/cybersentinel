@@ -6,6 +6,8 @@ require_root; load_site
 pass=0; fail=0
 chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "$d"; pass=$((pass + 1)); else printf '  FAIL  %s\n' "$d"; fail=$((fail + 1)); fi; }
 
+# Ubuntu 24.04 starts sshd by socket activation, so /run/sshd may be missing and "sshd -T" would fail
+install -d -m 0755 /run/sshd
 echo "== Host"
 chk "Ubuntu 24.04"                          grep -q 'VERSION_ID="24.04"' /etc/os-release
 chk "data disk mounted"                     mountpoint -q "$CS_DATA"
