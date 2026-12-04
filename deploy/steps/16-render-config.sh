@@ -13,7 +13,7 @@ CS_ADMIN_NETS_NGINX=$(for n in $CS_ADMIN_NETS; do printf '    allow %s;\n' "$n";
 
 render() { # template -> destination mode
   local src="$CS_REPO_DIR/deploy/templates/$1" dst="$CS_CONFIG/$2" mode=$3
-  install -d -m 0755 "$(dirname "$dst")"
+  [[ -d $(dirname "$dst") ]] || install -d -m 0755 "$(dirname "$dst")"   # never loosen secrets/ (0700)
   envsubst "$(grep -o '\${[A-Z_]*}' "$src" | sort -u | tr -d '\n')" < "$src" > "$dst.tmp"
   install -m "$mode" "$dst.tmp" "$dst"; rm -f "$dst.tmp"
   ok "rendered $2"
@@ -22,10 +22,20 @@ render() { # template -> destination mode
 render opensearch-internal_users.yml ../secrets/opensearch-internal_users.yml 0444
 render nats.conf                     ../secrets/nats.conf 0444
 render valkey-users.acl              ../secrets/valkey-users.acl 0444
-render alertmanager.yml              alertmanager/alertmanager.yml 0644
+if [[ ${CS_SMTP_HOST:-NONE} == NONE || ${CS_ALERT_TO:-NONE} == NONE ]]; then
+  install -d -m 0755 "$CS_CONFIG/alertmanager"
+  printf '%s\n' '# Alert email not configured yet (CS_SMTP_HOST/CS_ALERT_TO = NONE in site.env).' \
+    'route: { receiver: none, group_by: [alertname, instance] }' 'receivers: [ { name: none } ]' \
+    > "$CS_CONFIG/alertmanager/alertmanager.yml"
+  chmod 0644 "$CS_CONFIG/alertmanager/alertmanager.yml"
+  warn "alert email not configured: Alertmanager keeps alerts but sends no email"
+else
+  render alertmanager.yml              alertmanager/alertmanager.yml 0644
+fi
 render nginx-cybersentinel.conf      nginx/cybersentinel.conf 0644
 
 # Static configuration copied as-is
 cp -r "$CS_REPO_DIR/deploy/config/." "$CS_CONFIG/"
 find "$CS_CONFIG" -type d -exec chmod 0755 {} + ; find "$CS_CONFIG" -type f -exec chmod 0644 {} +
+chmod 0700 "$CS_SECRETS" "$CS_PKI"
 ok "configuration in $CS_CONFIG"

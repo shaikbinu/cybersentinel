@@ -1,12 +1,137 @@
-# Phase 1 install runbook — VM2 (172.16.30.190)
+# Phase 1 install runbook — VM2 (172.16.30.195)
 
-Continues from base steps 1 to 9 (OS update, UTC and chrony, disks at `/opt/cybersentinel` and `/data`,
-SSH hardening, UFW, unattended-upgrades/auditd/fail2ban, `vm.max_map_count`, Docker CE with
-data-root `/data/docker`, reachability checks, certificate at
-`/opt/cybersentinel/certs/wildcard.tsh.ae.{crt,key}`).
+Starts on a fresh Ubuntu Server 24.04 VM2 with two disks: the OS disk (500 GB, root LVM, also holds
+`/opt/cybersentinel`) and an empty 1 TB data disk for `/data`. VM2 needs internet access for apt, Docker
+Hub and GitHub. Commands are written for a root shell (`sudo -i`); prefix them with `sudo` otherwise.
+Steps 1 to 9 prepare the host; steps 10 to 27 install Cyber Sentinel.
 
-Run every command on VM2 as your admin user. Each step ends with a **Check**; do not continue until it
+**Address change (3 Dec 2026):** VM2 is now **172.16.30.195** (was 172.16.30.190). Before step 10, make
+sure the DNS record `cybersentinel.tsh.ae` is an A record pointing to `172.16.30.195`
+(`dig +short cybersentinel.tsh.ae` must print `172.16.30.195`). The `*.tsh.ae` wildcard certificate covers
+the name, not the IP, so it does not change. If you already ran steps 11 to 19 with the old address, see
+"Changing VM2's IP address after install" at the end.
+
+Run every command on VM2 as root (`sudo -i` as `csadmin`). Each step ends with a **Check**; do not continue until it
 passes. Every script can be re-run safely.
+
+---
+
+## Step 1 — OS update
+
+```bash
+apt-get update && apt-get -y full-upgrade
+reboot
+```
+
+## Step 2 — Time zone (Dubai) and time sync
+
+```bash
+timedatectl set-timezone Asia/Dubai
+apt-get install -y chrony
+systemctl enable --now chrony
+```
+**Check:** `timedatectl` shows `Asia/Dubai (+04, +0400)` and `chronyc tracking` shows
+`Leap status     : Normal`. Containers keep UTC internally (standard for logs and OpenSearch); the console
+shows times in Dubai time.
+
+## Step 3 — Data disk
+
+`/opt/cybersentinel` stays on the root volume. The empty 1 TB disk (`sdb`, no partitions) becomes `/data`.
+`mkfs` erases the disk, so check the name first.
+
+```bash
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINT        # sdb = 1T, no children
+apt-get install -y xfsprogs
+mkfs.xfs -f -L csdata /dev/sdb
+mkdir -p /data /opt/cybersentinel
+echo 'LABEL=csdata /data xfs defaults,noatime 0 2' >> /etc/fstab
+systemctl daemon-reload && mount -a
+```
+**Check:** `df -h / /data` shows about 490 GB on `/` and 1 TB on `/data`.
+
+## Step 4 — Admin user and SSH hardening
+
+Root login over SSH is turned off, so create a named admin user first and log in as that user with an
+SSH key before you apply the hardening.
+
+```bash
+adduser csadmin                           # set a strong password
+usermod -aG sudo csadmin
+```
+From your workstation: `ssh-copy-id csadmin@172.16.30.195`, then open a second session with
+`ssh csadmin@172.16.30.195` and `sudo -i`. Only when that works, on VM2:
+
+```bash
+printf '%s\n' 'PermitRootLogin no' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' \
+  'X11Forwarding no' 'MaxAuthTries 3' > /etc/ssh/sshd_config.d/10-cybersentinel.conf
+sshd -t && systemctl reload ssh
+```
+**Check:** a **new** `ssh csadmin@172.16.30.195` session works before you close the old ones.
+
+## Step 5 — Automatic security updates, audit, fail2ban
+
+```bash
+apt-get install -y unattended-upgrades auditd fail2ban
+dpkg-reconfigure -f noninteractive unattended-upgrades
+systemctl enable --now auditd fail2ban
+# Never ban the admin networks (LAN and VPN), so a few failed logins cannot lock admins out
+printf '[DEFAULT]\nignoreip = 127.0.0.1/8 172.16.30.0/24 10.212.133.0/24\n' > /etc/fail2ban/jail.d/10-cybersentinel.local
+systemctl restart fail2ban
+```
+
+## Step 6 — Host firewall (UFW)
+
+```bash
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow from 172.16.30.0/24 to any port 22 proto tcp comment 'SSH from admin LAN'
+ufw allow from 10.212.133.0/24 to any port 22 proto tcp comment 'SSH from admin VPN'
+ufw --force enable
+```
+Ports 80/443 are published by Docker, which bypasses UFW; step 14 restricts them with nftables.
+
+## Step 7 — Kernel settings for OpenSearch and Valkey
+
+```bash
+printf '%s\n' 'vm.max_map_count=262144' 'vm.overcommit_memory=1' > /etc/sysctl.d/90-cybersentinel.conf
+sysctl --system
+```
+
+## Step 8 — Docker CE with its data on /data
+
+```bash
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" | tee /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+mkdir -p /etc/docker /data/docker
+echo '{ "data-root": "/data/docker", "log-driver": "local", "log-opts": { "max-size": "20m", "max-file": "5" } }' | tee /etc/docker/daemon.json
+systemctl restart docker
+usermod -aG docker csadmin
+```
+**Check:** `docker info -f '{{.DockerRootDir}}'` prints `/data/docker`.
+
+## Step 9 — Certificate, DNS and internet reachability
+
+From your workstation, copy the tsh.ae wildcard certificate (full chain: server certificate first, then
+the intermediate CA) and its key:
+
+```bash
+scp wildcard.tsh.ae.crt wildcard.tsh.ae.key csadmin@172.16.30.195:/tmp/
+```
+
+On VM2:
+
+```bash
+install -d -m 0700 /opt/cybersentinel/certs
+install -m 0644 /tmp/wildcard.tsh.ae.crt /opt/cybersentinel/certs/
+install -m 0600 /tmp/wildcard.tsh.ae.key /opt/cybersentinel/certs/
+rm -f /tmp/wildcard.tsh.ae.crt /tmp/wildcard.tsh.ae.key
+dig +short cybersentinel.tsh.ae                        # must print 172.16.30.195
+curl -sI https://github.com | head -1                  # internet for GitHub, Docker Hub, apt
+curl -sI https://registry-1.docker.io/v2/ | head -1
+```
 
 ---
 
@@ -36,7 +161,7 @@ You see `12-preflight.sh` through `23-restore-test.sh`.
 ## Step 11 — Site configuration
 
 ```bash
-ip -br addr            # note the interface name that has 172.16.30.190, e.g. ens160
+ip -br addr            # note the interface name that has 172.16.30.195, e.g. ens160
 sudo install -d -m 0755 /etc/cybersentinel
 sudo install -m 0600 /opt/cybersentinel/src/deploy/site.env.example /etc/cybersentinel/site.env
 sudo nano /etc/cybersentinel/site.env
@@ -46,11 +171,12 @@ Set at least:
 
 | Variable | Value |
 | --- | --- |
+| `CS_HOST_IP` | `172.16.30.195` (already the default; must match the address on `CS_LAN_IF`) |
 | `CS_LAN_IF` | interface name from `ip -br addr` |
 | `CS_USER_NETS` | networks allowed to open the console, e.g. `172.16.30.0/24` |
 | `CS_ADMIN_NETS` | networks allowed to open Grafana |
-| `CS_SMTP_HOST`, `CS_SMTP_PORT`, `CS_SMTP_FROM`, `CS_ALERT_TO` | your mail relay and the alert mailbox |
-| `CS_OLLAMA_VERSION` | an Ollama release at least 2 weeks old from github.com/ollama/ollama/releases, without the `v` |
+| `CS_SMTP_HOST`, `CS_SMTP_PORT`, `CS_SMTP_FROM`, `CS_ALERT_TO` | mail relay and alert mailbox; leave `NONE` to set later (see "Alert email later") |
+| `CS_OLLAMA_VERSION` | pinned in the example (`0.40.16`); leave as is |
 | `CS_OLLAMA_CPUS` | e.g. `16-23` on a 24 vCPU VM (leaves 0-15 for the platform) |
 | `CS_RESTIC_REPOSITORY` | leave `NONE` until an offsite target exists |
 
@@ -198,10 +324,10 @@ sudo deploy/steps/19-edge.sh
 
 **Check** — from VM2 and then from your workstation:
 ```bash
-curl -I https://cybersentinel.tsh.ae/healthz --resolve cybersentinel.tsh.ae:443:172.16.30.190
+curl -I https://cybersentinel.tsh.ae/healthz --resolve cybersentinel.tsh.ae:443:172.16.30.195
 ```
 `HTTP/2 200`. In a browser on a user network, `https://cybersentinel.tsh.ae` shows the Cyber Sentinel
-placeholder page with a valid padlock. (Needs the DNS record `cybersentinel.tsh.ae → 172.16.30.190`.)
+placeholder page with a valid padlock. (Needs the DNS record `cybersentinel.tsh.ae → 172.16.30.195`.)
 
 ---
 
@@ -234,7 +360,7 @@ sudo deploy/steps/21-monitoring.sh
 **Check**
 1. Open `https://cybersentinel.tsh.ae/grafana/` from an admin network. User `csadmin`, password:
    `sudo cat /opt/cybersentinel/secrets/grafana_admin`. Change it at first login.
-2. Test an alert email:
+2. Test an alert email (skip until alert email is set; see "Alert email later"):
    ```bash
    docker stop cs-valkey; sleep 240; docker start cs-valkey
    ```
@@ -337,7 +463,7 @@ sudo deploy/verify/phase1-checks.sh
 ## Step 27 — Reboot test
 
 ```bash
-sudo reboot
+reboot
 # after it comes back:
 sudo deploy/steps/18-openbao-init.sh unseal     # 3 custodians
 sudo deploy/verify/phase1-checks.sh
@@ -353,8 +479,64 @@ sudo deploy/verify/phase1-checks.sh
 | --- | --- | --- |
 | A container is unhealthy | `docker logs --tail 100 <name>` | Fix the config under `/opt/cybersentinel/config`, re-run the step |
 | `permission denied` on `/data/...` | `ls -ln /data` | Re-run step 17 or 21; they set ownership from each image's user |
-| Console not reachable from a workstation | `sudo nft list table inet cs_guard` | Add the workstation network to `CS_USER_NETS`, re-run step 14 |
-| Certificate warning in browser | `openssl s_client -connect 172.16.30.190:443 -servername cybersentinel.tsh.ae -showcerts` | Append intermediate CA to the `.crt`, `docker restart cs-nginx` |
+| Console times out from a workstation (works on VM2 itself) | `nft list table inet cs_guard`: the `80, 443` drop rule's counter rises | The PC is on another subnet. Add its network to `CS_USER_NETS` (and `CS_ADMIN_NETS` for Grafana), re-run steps 14, 16 and 19 |
+| Certificate warning in browser | `openssl s_client -connect 172.16.30.195:443 -servername cybersentinel.tsh.ae -showcerts` | Append intermediate CA to the `.crt`, `docker restart cs-nginx` |
 | No alert emails | `docker logs cs-alertmanager` | Check SMTP values in site.env, re-run steps 16 and 21 |
 | Ollama will not start | `journalctl -u ollama -n 50` | Confirm `ip addr show cs-ai` has 172.31.40.1 (step 13) |
 | Backup failed | `journalctl -u cs-backup -n 100` | Check disk space on `/data`, pgBackRest stanza (`docker exec -u postgres cs-postgres pgbackrest --stanza=cs check`) |
+
+---
+
+## Changing VM2's IP address after install
+
+Only `CS_HOST_IP` in `/etc/cybersentinel/site.env` and the DNS record hold VM2's address. The firewall
+(step 14) uses the interface name and networks, and the certificate uses the host name, so neither changes.
+
+```bash
+ip -br addr                                        # confirm the new address is on CS_LAN_IF
+sudo sed -i 's/^CS_HOST_IP=.*/CS_HOST_IP=172.16.30.195/' /etc/cybersentinel/site.env
+cd /opt/cybersentinel/src && sudo git pull
+sudo deploy/steps/12-preflight.sh                  # fails if CS_LAN_IF does not carry CS_HOST_IP
+sudo deploy/steps/16-render-config.sh
+sudo deploy/steps/19-edge.sh                       # re-binds NGINX 80/443 to the new address
+sudo deploy/verify/phase1-checks.sh
+```
+
+Also update: the DNS A record, the external watchdog host's firewall if it filters by destination, and
+any allowlists on Wazuh (172.16.30.170) and Clear NDR (172.16.30.169) that name the old address
+(see below).
+
+## Wazuh and Clear NDR allowlists
+
+Phase 1 only probes Wazuh from VM2 (ports 55000 and 9200, warnings only). Before phase 3 integration,
+allow **172.16.30.195** (and remove 172.16.30.190 if it was added) on:
+
+| System | Port | Purpose |
+| --- | --- | --- |
+| Wazuh 172.16.30.170 | 55000/tcp | Wazuh manager API |
+| Wazuh 172.16.30.170 | 9200/tcp | Wazuh indexer (alerts read) |
+| Clear NDR 172.16.30.169 | per NDR API/export config | NDR alerts and flows |
+
+On Wazuh with UFW, for example:
+
+```bash
+sudo ufw allow from 172.16.30.195 to any port 55000 proto tcp comment 'Cyber Sentinel VM2'
+sudo ufw allow from 172.16.30.195 to any port 9200 proto tcp comment 'Cyber Sentinel VM2'
+sudo ufw status numbered        # delete any 172.16.30.190 rule: sudo ufw delete <n>
+```
+
+Check from VM2: `sudo deploy/steps/12-preflight.sh` shows `[ok] Wazuh 172.16.30.170:55000 reachable`
+and `:9200 reachable`.
+
+## Alert email later
+
+When the mail relay and mailbox are known:
+
+```bash
+sed -i 's/^CS_SMTP_HOST=.*/CS_SMTP_HOST=mail.example.ae/; s/^CS_ALERT_TO=.*/CS_ALERT_TO=soc@example.ae/' /etc/cybersentinel/site.env
+# if the relay needs STARTTLS or another port: edit CS_SMTP_PORT / CS_SMTP_REQUIRE_TLS / CS_SMTP_FROM too
+cd /opt/cybersentinel/src
+deploy/steps/16-render-config.sh
+deploy/steps/21-monitoring.sh
+```
+Then run the alert email test from step 21.

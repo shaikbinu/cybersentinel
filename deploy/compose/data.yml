@@ -30,6 +30,7 @@ services:
     <<: *hardening
     build:
       context: ../images/postgres
+      network: host   # apt during the build uses the host network path, not the Docker bridge
       args: { BASE: "${IMG_PGVECTOR}" }
     image: cybersentinel/postgres:local
     container_name: cs-postgres

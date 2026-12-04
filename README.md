@@ -17,36 +17,27 @@ implemented, tested, partial or blocked. Nothing here is production-ready until 
 
 | Path | Contents |
 | --- | --- |
-| `deploy/bootstrap.sh` | First run on a vanilla Ubuntu Server 24.04 host |
-| `deploy/ansible/` | Host configuration, run locally on VM2 (`-c local`) |
+| `deploy/steps/` | Numbered install steps 12-23, run in order on VM2 |
+| `deploy/lib/` | Shared shell helpers |
 | `deploy/compose/` | Docker Compose stacks per zone (data, edge, monitoring, app) |
 | `deploy/config/` | Service configuration templates |
 | `deploy/images/` | Small custom images built locally (PostgreSQL + pgBackRest, Squid) |
 | `deploy/verify/` | Phase acceptance checks |
 | `deploy/watchdog/` | Heartbeat checker that runs on a host *outside* VM2 |
 | `docs/` | ADRs, runbooks, status register |
-| `versions.lock.yaml` | Every pinned version and image digest |
+| `deploy/images.env` | Every pinned container image (digests added by `tools/pin-digests.sh`) |
 
 Later phases add `backend/`, `frontend/`, `collector/`, `detections/` and `ai/`.
 
 ## Quick start (phase 1)
 
-```bash
-# On VM2 (Ubuntu Server 24.04 LTS, minimal), as the admin user:
-git clone https://github.com/shaikbinu/cybersentinel.git /opt/cybersentinel-src
-cd /opt/cybersentinel-src
-cp deploy/ansible/inventory/tsh/group_vars/all.example.yml deploy/ansible/inventory/tsh/group_vars/all.yml
-$EDITOR deploy/ansible/inventory/tsh/group_vars/all.yml   # fill every value marked CHANGE_ME
-sudo deploy/bootstrap.sh
-sudo deploy/verify/phase1-checks.sh
-```
-
-Full procedure: `docs/runbooks/phase1-install.md`.
+Follow `docs/runbooks/phase1-install.md` step by step on VM2 (Ubuntu Server 24.04): steps 1 to 9
+prepare the host, steps 10 to 27 run `deploy/steps/*.sh` in order and end with
+`deploy/verify/phase1-checks.sh`. Site values live in `/etc/cybersentinel/site.env` on the host.
 
 ## Rules
 
 - No secrets, certificates, keys or customer data in this repository. `gitleaks` runs in CI and as a
   pre-commit hook.
-- Customer-specific values live only in `deploy/ansible/inventory/<site>/group_vars/all.yml`
-  (git-ignored) and on the host.
+- Customer-specific values live only on the host in `/etc/cybersentinel/site.env`.
 - Product branding is "Cyber Sentinel" only.
