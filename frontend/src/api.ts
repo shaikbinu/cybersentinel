@@ -146,3 +146,12 @@ export interface IncidentDetail {
     src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null }[];
   notes: { id: number; ts: string; author: string; kind: string; text: string }[];
 }
+
+export interface AiStatus { enabled: boolean; available: boolean; models: string[]; detail: string | null }
+
+export interface AiRequestRow {
+  id: number; created_at: string; finished_at: string | null; username: string; purpose: string;
+  object_type: string | null; object_id: string | null; status: "running" | "ok" | "error"; model: string | null;
+  response: string | null; error: string | null; prompt_tokens: number | null; completion_tokens: number | null;
+  duration_ms: number | null;
+}

@@ -321,6 +321,11 @@ button.linklike { background: none; border: 0; padding: 0; color: var(--accent);
 button.linklike:hover { text-decoration: underline; }
 tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .row .grow { flex: 1; min-width: 14rem; }
+.ai-summary { border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
+.ai-summary h3 { margin: 0.25rem 0; }
+.ai-badge { font-size: 0.7rem; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 0.05rem 0.5rem; margin-left: 0.5rem; vertical-align: middle; }
+.ai-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; margin: 0.5rem 0; }
 
 /* Threat intelligence */
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }

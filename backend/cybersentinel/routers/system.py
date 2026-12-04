@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .. import __version__, incidents, noise
+from .. import __version__, ai, incidents, noise
 from ..config import get_settings
 from ..connectors.wazuh import severity_for
 from ..db import get_db
@@ -19,7 +19,6 @@ from ..schemas import ComponentHealth, DataSource, HealthOut, Kpi, OverviewOut, 
 router = APIRouter(tags=["system"])
 
 # Components that are planned but not deployed yet are reported as such, so the dashboard is honest.
-_LATER = ["Threat intelligence", "AI Gateway"]
 _CONNECTOR_FRESH = timedelta(minutes=15)
 
 # Data sources in onboarding order. Connectors (module 2 onwards) replace these static rows with live status.
@@ -115,6 +114,15 @@ _SOURCES = [
 ]
 
 
+def _ai_health() -> ComponentHealth:
+    st = ai.status()
+    if not st["enabled"]:
+        return ComponentHealth(name="AI Gateway", status="not_installed", detail="AI switched off")
+    if st["available"]:
+        return ComponentHealth(name="AI Gateway", status="ok", detail="Local model: " + ", ".join(st["models"]))
+    return ComponentHealth(name="AI Gateway", status="degraded", detail=st["detail"])
+
+
 def _db_ok(db: Session) -> bool:
     try:
         db.execute(text("SELECT 1"))
@@ -137,7 +145,9 @@ def dashboard_health(p: Principal = Depends(require("dashboard.read")), db: Sess
              ComponentHealth(name="Database", status="ok" if ok else "down")]
     w_state, w_detail = connector_state(db, "wazuh", datetime.now(UTC))
     comps.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
-    comps += [ComponentHealth(name=n, status="not_installed") for n in _LATER]
+    f_state, f_detail = _feed_state(db, datetime.now(UTC))
+    comps.append(ComponentHealth(name="Threat intelligence", status=_health_status(f_state), detail=f_detail))
+    comps.append(_ai_health())
     return HealthOut(status="ok" if ok else "degraded", version=__version__, components=comps)
 
 
@@ -221,7 +231,8 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     ok = _db_ok(db)
     health = [ComponentHealth(name="API", status="ok"), ComponentHealth(name="Database", status="ok" if ok else "down")]
     health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
-    health += [ComponentHealth(name=n, status="not_installed") for n in _LATER]
+    health.append(ComponentHealth(name="Threat intelligence", status=_health_status(feed_status), detail=feed_detail))
+    health.append(_ai_health())
     state = {"public_feeds": (feed_status, feed_detail), "wazuh": (w_state, w_detail),
              "indicator_feeds": _feed_state(db, now, ("feodo", "spamhaus_drop")),
              "misp": _feed_state(db, now, ("misp",))}

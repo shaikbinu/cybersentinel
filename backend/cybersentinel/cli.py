@@ -95,6 +95,37 @@ def show_noise(hours: int) -> int:
     return 0
 
 
+def ai_check() -> int:
+    """End-to-end AI check used by deploy step 33: API -> AI Gateway -> local model, recorded in the audit trail."""
+    from . import ai
+    from .models import AiRequest
+    st = ai.status()
+    print(f"AI enabled: {st['enabled']}, available: {st['available']}, models: {', '.join(st['models']) or '-'}"
+          + (f" ({st['detail']})" if st["detail"] else ""))
+    if not st["available"]:
+        return 1
+    db = _sessionmaker()()
+    try:
+        row = ai.start(db, user_id=None, username="system", purpose="ai_check", object_type=None, object_id=None,
+                       prompt="Reply with the single word READY.")
+        db.commit()
+        rid = row.id
+    finally:
+        db.close()
+    ai.run(rid, system="You are a health check. Follow the user's instruction exactly.")
+    db = _sessionmaker()()
+    try:
+        row = db.get(AiRequest, rid)
+        if row.status != "ok":
+            print(f"AI check failed: {row.error}")
+            return 1
+        print(f"AI check ok: model {row.model} answered {row.response.strip()[:60]!r} in "
+              f"{(row.duration_ms or 0) / 1000:.1f} s (audit trail request #{rid})")
+        return 0
+    finally:
+        db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cybersentinel.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -109,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     nz = sub.add_parser("noise", help="top alert rules and agents, with what is suppressed")
     nz.add_argument("--hours", type=int, default=24)
     sub.add_parser("incidents", help="evaluate recent alerts now and open or extend incidents")
+    sub.add_parser("ai-check", help="ask the local model a one-word question through the AI Gateway (audited)")
     args = ap.parse_args(argv)
     if args.cmd == "incidents":
         from . import incidents
@@ -118,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             db.close()
         return 0
+    if args.cmd == "ai-check":
+        return ai_check()
     if args.cmd == "noise":
         return show_noise(args.hours)
     if args.cmd == "migrate":

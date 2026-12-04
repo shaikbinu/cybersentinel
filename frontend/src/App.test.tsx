@@ -238,6 +238,52 @@ describe("console", () => {
     expect(patches).toEqual([{ assignee: "jdoe" }, { status: "false_positive", resolution: "Admin test tool" }]);
   });
 
+  it("asks the local model for an incident summary, labelled as AI", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 8, title: "Password spraying from 203.0.113.7", severity: "high", status: "new", rule: "password_spray",
+      summary: "3 hosts.", agent_name: null, src_ip: "203.0.113.7", mitre_ids: [], alert_count: 3,
+      first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null };
+    let latest: unknown = null;
+    const done = { id: 1, created_at: t, finished_at: t, username: "jdoe", purpose: "incident_summary", object_type: "incident",
+      object_id: "8", status: "ok", model: "qwen3:30b", response: "What happened\nSSH password spraying.", error: null,
+      prompt_tokens: 900, completion_tokens: 80, duration_ms: 42000 };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/8": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [] } }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: true, available: true, models: ["qwen3:30b"], detail: null } }),
+      "GET /api/v1/incidents/8/ai-summary": () => ({ status: 200, body: latest }),
+      "POST /api/v1/incidents/8/ai-summary": () => { latest = done; return { status: 202, body: done }; },
+    };
+    window.history.pushState({}, "", "/incidents?id=8");
+    render(<App />);
+    const ai = await screen.findByRole("region", { name: "AI summary" });
+    expect(ai).toHaveTextContent("verify before acting");
+    await userEvent.click(await screen.findByRole("button", { name: "Summarise with local AI" }));
+    expect(await screen.findByText(/SSH password spraying/)).toBeInTheDocument();
+    expect(ai).toHaveTextContent("qwen3:30b");
+    expect(screen.getByRole("button", { name: "Summarise again" })).toBeEnabled();
+  });
+
+  it("hides the AI summary when AI is switched off", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 9, title: "x", severity: "high", status: "new", rule: "spread", summary: "", agent_name: "a", src_ip: null,
+      mitre_ids: [], alert_count: 1, first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system",
+      created_at: t, updated_at: t, closed_at: null };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/9": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [] } }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [], detail: "AI is switched off" } }),
+      "GET /api/v1/incidents/9/ai-summary": () => ({ status: 200, body: null }),
+    };
+    window.history.pushState({}, "", "/incidents?id=9");
+    render(<App />);
+    await screen.findByRole("region", { name: "Incident detail" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("region", { name: "AI summary" })).toBeNull();
+  });
+
   it("shows threat intelligence matches and looks up an indicator", async () => {
     const t = new Date(now).toISOString();
     routes = {

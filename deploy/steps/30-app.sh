@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Step 30 (phase 2): core API, SOC console, threat-feed worker and, once step 31 has stored its
-# credentials, the Wazuh connector.
+# Step 30 (phase 2): core API, SOC console, threat-feed worker, AI Gateway (module 5) and, once step 31 has
+# stored its credentials, the Wazuh connector.
 #  - generates the API secret key (once)
 #  - builds the console's static files with a pinned Node image and installs them for NGINX
 #  - builds and starts the API container (migrations run at start-up)
@@ -15,6 +15,7 @@ export CS_DISPLAY_TIMEZONE="${CS_DISPLAY_TIMEZONE:-$(timedatectl show -p Timezon
 
 make_secret api_secret_key 64
 make_secret misp_api_key 40   # used by MISP (step 32) and the cs-intel worker; must exist before compose mounts it
+make_secret ai_gateway_token 48   # API -> AI Gateway (module 5)
 
 log "building the SOC console"
 build_dir=$(mktemp -d)
@@ -39,7 +40,7 @@ log "updating configuration (NGINX routes, egress proxy allowlist for the threat
 log "updating the firewall guard (container egress rules)"
 "$CS_REPO_DIR/deploy/steps/14-firewall.sh"
 
-containers=(cs-api cs-intel)
+containers=(cs-api cs-intel cs-ai-gateway)
 if [[ -s $CS_SECRETS/wazuh_role_id && -s $CS_SECRETS/wazuh_secret_id ]]; then
   export COMPOSE_PROFILES=wazuh
   containers+=(cs-wazuh)
@@ -50,6 +51,7 @@ fi
 compose -f app.yml build --pull
 compose -f app.yml up -d
 wait_healthy cs-api 36
+wait_healthy cs-ai-gateway 24
 printf '%s\n' "${containers[@]}" > /etc/cybersentinel/app-containers
 install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-health-textfile.sh" /usr/local/sbin/cs-health-textfile
 
