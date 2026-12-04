@@ -76,6 +76,10 @@ Egress change (flagged for approval): Squid allows **only** the `cs-intel` conta
 `www.cisa.gov` and `services.nvd.nist.gov`. Every other container is still refused. The host list is
 `deploy/config/squid/intel-feeds.txt`; the feed checks in `phase2-m1-checks.sh` confirm the rule.
 
+If the feed checks fail with "timed out" on a server installed before 4 Dec 2026, re-run step 14 once
+(`deploy/steps/14-firewall.sh`). Its earlier console-port rule also dropped the replies to Squid's own outbound
+HTTPS connections; the rule now matches only new inbound connections to the published ports.
+
 ## Wall display
 
 Click **Wall display** on the Overview (or open `https://cybersentinel.tsh.ae/?wall=1`) to hide the menu and go full

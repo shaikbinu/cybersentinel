@@ -14,7 +14,7 @@ ok "ufw rules for Ollama and node-exporter"
 
 user_set=$(echo "$CS_USER_NETS" | tr ' ' ',')
 fgt_rule=""
-[[ -n ${CS_FORTIGATE_IPS// } ]] && fgt_rule="iifname \"$CS_LAN_IF\" ct original proto-dst { 6514, 514 } ip saddr != { $(echo "$CS_FORTIGATE_IPS" | tr ' ' ',') } drop"
+[[ -n ${CS_FORTIGATE_IPS// } ]] && fgt_rule="iifname \"$CS_LAN_IF\" ct state new ct status dnat ct original proto-dst { 6514, 514 } ip saddr != { $(echo "$CS_FORTIGATE_IPS" | tr ' ' ',') } drop"
 
 install -d /etc/cybersentinel
 cat > /etc/cybersentinel/cs-guard.nft <<NFT
@@ -25,8 +25,10 @@ table inet cs_guard {
   chain forward {
     # priority -1 runs before Docker's own filter rules; this chain only drops.
     type filter hook forward priority -1; policy accept;
-    # Published console ports: only user networks
-    iifname "$CS_LAN_IF" ct original proto-dst { 80, 443 } ip saddr != { $user_set } counter drop
+    # Published console ports: only user networks. Match only NEW inbound (DNATed) connections: without
+    # "ct state new ct status dnat" this also dropped the replies to containers' own outbound HTTPS
+    # (Squid egress), whose conntrack original destination port is also 443.
+    iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst { 80, 443 } ip saddr != { $user_set } counter drop
     # Syslog from FortiGate only (stage 2)
     $fgt_rule
     # Any other published port from the LAN is refused
