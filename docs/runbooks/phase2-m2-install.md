@@ -65,6 +65,22 @@ incident creation, but they are still stored and counted ("N suppressed (24 h)" 
 **Alert noise** page). Rules 202, 203 and 204 (agent event queue full or flooded) are suppressed by default and
 listed under **Agent health** instead.
 
+**Policy.** The SOC stream (Overview, Current findings, and from module 3 incident creation) shows only alerts that
+are likely malicious, security-relevant or need an administrator. Default entries:
+
+| Rule | Where it goes | Why |
+| --- | --- | --- |
+| 202, 203, 204 | Host and agent health | Agent event queue full or flooded |
+| 5108 | Host and agent health | Host out of memory: needs an administrator, not a security event |
+| 60602 | Operational events | Windows application error |
+| 61110 | Operational events | Repeated Windows System errors |
+
+**Never suppressed**, whatever the list says: alerts tagged with a MITRE ATT&CK technique, and alerts in the protected
+Wazuh rule groups (authentication failures and brute force, malware and virus, file integrity (syscheck), rootkit
+checks (rootcheck), IDS, web attacks, privilege and account changes, and similar). The full list is shown on the
+Alert noise page and set by `CS_NOISE_PROTECTED_GROUPS` in `/etc/cybersentinel/site.env` (comma separated;
+re-run step 30 after a change).
+
 - See the noisiest rules and agents: console **Alert noise**, or
   `docker exec cs-api python -m cybersentinel.cli noise --hours 24`
 - Add or remove a suppression (by rule id, agent, rule group or a combination): **Alert noise** page, SOC Lead

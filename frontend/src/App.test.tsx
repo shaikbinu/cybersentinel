@@ -188,6 +188,8 @@ describe("console", () => {
         ],
         top_agents: [{ agent: "tsh-ntd", count: 100, suppressed: 100, rules: 1 }],
         agent_health: [{ agent: "tsh-ntd", rule_id: "204", description: "Agent event queue is flooded", count: 100, last: new Date(now).toISOString() }],
+        operational: [{ agent: "TSH-HV03", rule_id: "60602", description: "Windows application error event", count: 7, last: new Date(now).toISOString() }],
+        protected_groups: ["authentication_failures", "syscheck"],
       } }),
       "GET /api/v1/alerts/suppressions": () => ({ status: 200, body: [
         { id: 1, source: "wazuh", rule_id: "204", agent_name: null, rule_group: null, reason: "Agent queue flooded", category: "agent_health", created_by: "system", created_at: new Date(now).toISOString(), matched_24h: 100 },
@@ -198,6 +200,8 @@ describe("console", () => {
     render(<App />);
     expect(await screen.findByText("100 suppressed")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Agent health" })).toHaveTextContent("tsh-ntd");
+    expect(screen.getByRole("table", { name: "Operational events" })).toHaveTextContent("TSH-HV03");
+    expect(screen.getByText(/Never suppressed/).parentElement).toHaveTextContent("syscheck");
     expect(screen.getByRole("table", { name: "Suppression list" })).toHaveTextContent("rule 204");
     await userEvent.click(screen.getByRole("button", { name: "Suppress…" }));
     expect(screen.getByLabelText("Rule id")).toHaveValue("61110");

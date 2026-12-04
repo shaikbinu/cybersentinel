@@ -61,6 +61,11 @@ chk "agent queue rules 202/203/204 suppressed" docker exec cs-api python -c "
 from sqlalchemy import text
 from cybersentinel.db import _sessionmaker
 assert _sessionmaker()().execute(text(\"select count(*) from core.alert_suppressions where rule_id in ('202','203','204') and category='agent_health'\")).scalar_one() == 3"
+chk "noise policy: 60602/61110 operational, 5108 host health" docker exec cs-api python -c "
+from sqlalchemy import text
+from cybersentinel.db import _sessionmaker
+r = dict(_sessionmaker()().execute(text(\"select rule_id, category from core.alert_suppressions where created_by='system'\")).all())
+assert r.get('60602') == r.get('61110') == 'operational' and r.get('5108') == 'agent_health'"
 
 echo "== Monitoring"
 chk "cs-wazuh in health metrics"              sh -c "/usr/local/sbin/cs-health-textfile && grep -q 'cs_container_present{name=\"cs-wazuh\"} 1' /var/lib/cybersentinel/textfile/cs_health.prom"

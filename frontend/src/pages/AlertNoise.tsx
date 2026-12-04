@@ -1,10 +1,31 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Noise, type Suppression } from "../api";
+import { api, type AgentHealthIssue, type Noise, type Suppression } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 
 // Alert noise control. Suppressed alerts are still stored and counted; they are only hidden from the SOC
 // stream and from incident creation. Every change to the list is recorded in the audit log.
+
+const CATEGORY: Record<string, string> = { noise: "Noise", agent_health: "Host and agent health", operational: "Operational event" };
+
+function IssueTable({ label, rows }: { label: string; rows: AgentHealthIssue[] }) {
+  if (rows.length === 0) return <p className="muted">Nothing in the window.</p>;
+  return (
+    <div className="table-wrap">
+      <table aria-label={label}>
+        <thead><tr><th>Endpoint</th><th>Rule</th><th>Event</th><th>Count</th><th>Last seen</th></tr></thead>
+        <tbody>
+          {rows.map((h) => (
+            <tr key={`${h.agent}-${h.rule_id}`}>
+              <td>{h.agent ?? ""}</td><td className="mono">{h.rule_id}</td><td>{h.description ?? ""}</td>
+              <td>{h.count}</td><td title={fmtDateTime(h.last)}>{ago(h.last)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function matchText(s: Suppression): string {
   const parts = [];
@@ -72,8 +93,14 @@ export function AlertNoise() {
       </div>
       <p className="muted">
         Suppressed alerts are kept and counted but hidden from the SOC stream and from incident creation.
-        Agent health rules (queue full or flooded) are listed separately below.
+        Host health and routine operational errors are listed separately below.
       </p>
+      {noise?.protected_groups && (
+        <p className="small">
+          <strong>Never suppressed:</strong> alerts tagged with a MITRE ATT&amp;CK technique, and alerts in these Wazuh rule
+          groups: <span className="mono">{noise.protected_groups.join(", ")}</span>.
+        </p>
+      )}
       {error && <p role="alert" className="error">{error}</p>}
       {noise && (
         <p role="status">
@@ -113,24 +140,13 @@ export function AlertNoise() {
         </table>
       </div>
 
-      <h2>Agent health</h2>
-      {noise && noise.agent_health.length === 0 ? (
-        <p className="muted">No agent health issues in the window.</p>
-      ) : (
-        <div className="table-wrap">
-          <table aria-label="Agent health">
-            <thead><tr><th>Agent</th><th>Rule</th><th>Issue</th><th>Count</th><th>Last seen</th></tr></thead>
-            <tbody>
-              {noise?.agent_health.map((h) => (
-                <tr key={`${h.agent}-${h.rule_id}`}>
-                  <td>{h.agent ?? ""}</td><td className="mono">{h.rule_id}</td><td>{h.description ?? ""}</td>
-                  <td>{h.count}</td><td title={fmtDateTime(h.last)}>{ago(h.last)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <h2>Host and agent health</h2>
+      <p className="muted small">Needs an administrator (agent queue, memory), but is not a security event.</p>
+      {noise && <IssueTable label="Agent health" rows={noise.agent_health} />}
+
+      <h2>Operational events</h2>
+      <p className="muted small">Routine system and application errors, kept here at low priority.</p>
+      {noise && <IssueTable label="Operational events" rows={noise.operational ?? []} />}
 
       <h2>Suppression list</h2>
       <div className="table-wrap">
@@ -140,7 +156,7 @@ export function AlertNoise() {
             {list.map((s) => (
               <tr key={s.id}>
                 <td>{matchText(s)}</td>
-                <td>{s.category === "agent_health" ? "Agent health" : "Noise"}</td>
+                <td>{CATEGORY[s.category] ?? s.category}</td>
                 <td>{s.reason}</td>
                 <td>{s.matched_24h}</td>
                 <td className="small">{s.created_by} · {fmtDateTime(s.created_at)}</td>
@@ -158,7 +174,7 @@ export function AlertNoise() {
           <label>Rule group<input value={form.rule_group} onChange={(e) => setForm({ ...form, rule_group: e.target.value })} placeholder="any" /></label>
           <label>Category
             <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-              <option value="noise">Noise</option><option value="agent_health">Agent health</option>
+              <option value="noise">Noise</option><option value="operational">Operational event</option><option value="agent_health">Host and agent health</option>
             </select>
           </label>
           <label>Reason<input required minLength={5} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Why this is not actionable" /></label>
