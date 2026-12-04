@@ -28,7 +28,7 @@ STALE = timedelta(days=7)
 _INTERNAL = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
     "224.0.0.0/4", "240.0.0.0/4", "::/8", "fc00::/7", "fe80::/10", "ff00::/8")]
-SOURCE_NAMES = {"feodo": "abuse.ch Feodo Tracker", "spamhaus_drop": "Spamhaus DROP"}
+SOURCE_NAMES = {"feodo": "abuse.ch Feodo Tracker", "spamhaus_drop": "Spamhaus DROP", "misp": "MISP"}
 
 
 def _internal(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
@@ -64,6 +64,80 @@ def parse_drop(text: str) -> list[dict]:
         out.append({"source": "spamhaus_drop", "kind": "cidr", "value": str(net), "severity": "high",
                     "description": clean(f"Spamhaus DROP {e.get('sblid', '')}: do not route or peer", 300)})
     return out
+
+
+MISP_TYPES = {"ip-src": "ip", "ip-dst": "ip", "domain": "domain", "hostname": "domain", "sha256": "sha256",
+              "md5": "md5"}
+_HEX = {"sha256": 64, "md5": 32}
+
+
+def parse_misp(doc: dict) -> list[dict]:
+    """Attributes from MISP /attributes/restSearch (IDS-flagged only), as indicators."""
+    attrs = ((doc or {}).get("response") or {}).get("Attribute") or []
+    out, seen = [], set()
+    for a in attrs:
+        kind = MISP_TYPES.get(str(a.get("type")))
+        value = clean(a.get("value"), 300).lower()
+        if not kind or not value or not a.get("to_ids", True):
+            continue
+        if kind == "ip":
+            try:
+                net = ipaddress.ip_network(value, strict=False)
+            except ValueError:
+                continue
+            if _internal(net):
+                continue
+            kind, value = ("ip", str(net.network_address)) if net.num_addresses == 1 else ("cidr", str(net))
+        elif kind in _HEX and (len(value) != _HEX[kind] or any(c not in "0123456789abcdef" for c in value)):
+            continue
+        elif kind == "domain" and ("." not in value or " " in value):
+            continue
+        if (kind, value) in seen:
+            continue
+        seen.add((kind, value))
+        info = clean(((a.get("Event") or {}).get("info")) or a.get("comment"), 200)
+        out.append({"source": "misp", "kind": kind, "value": value, "severity": "high",
+                    "description": clean(f"MISP: {info}" if info else "MISP indicator", 300)})
+    return out
+
+
+def misp_available() -> bool:
+    """MISP is optional (step 32). Skip it quietly until its web container exists on the network."""
+    import socket
+    import urllib.parse
+
+    from .config import get_settings
+    s = get_settings()
+    if not s.misp_url or not s.misp_key_file:
+        return False
+    try:
+        with open(s.misp_key_file) as f:
+            if not f.read().strip():
+                return False
+        socket.getaddrinfo(urllib.parse.urlparse(s.misp_url).hostname, None)
+    except OSError:
+        return False
+    return True
+
+
+def fetch_misp(days: int = 30) -> list[dict]:
+    import urllib.request
+
+    from .config import get_settings
+    s = get_settings()
+    with open(s.misp_key_file) as f:
+        key = f.read().strip()
+    body = json.dumps({"returnFormat": "json", "type": list(MISP_TYPES), "to_ids": 1, "last": f"{days}d",
+                       "limit": 50000, "page": 1, "includeEventTags": 0}).encode()
+    req = urllib.request.Request(s.misp_url.rstrip("/") + "/attributes/restSearch", data=body, method="POST",  # noqa: S310
+                                 headers={"Authorization": key, "Accept": "application/json",
+                                          "Content-Type": "application/json"})
+    # Internal network only: never through the egress proxy.
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=120) as r:  # noqa: S310
+        raw = r.read(50 * 1024 * 1024 + 1)
+    if len(raw) > 50 * 1024 * 1024:
+        raise ValueError("MISP answer larger than the size limit")
+    return parse_misp(json.loads(raw))
 
 
 def store(db: Session, source: str, items: Iterable[dict]) -> int:

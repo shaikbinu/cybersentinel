@@ -14,6 +14,7 @@ cd "$CS_REPO_DIR/deploy/compose" || exit 1
 export CS_DISPLAY_TIMEZONE="${CS_DISPLAY_TIMEZONE:-$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}"
 
 make_secret api_secret_key 64
+make_secret misp_api_key 40   # used by MISP (step 32) and the cs-intel worker; must exist before compose mounts it
 
 log "building the SOC console"
 build_dir=$(mktemp -d)

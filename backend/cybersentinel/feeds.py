@@ -193,7 +193,7 @@ def _status(db: Session, source: str, *, success: bool, count: int = 0, error: s
 
 def _store_indicators(db: Session, source: str, items: list[dict]) -> int:
     from . import intel
-    if not items:
+    if not items and source != "misp":  # MISP may have no IDS-flagged attributes yet
         raise ValueError("feed returned no usable indicators")
     n = intel.store(db, source, items)
     _status(db, source, success=True, count=n)
@@ -213,6 +213,8 @@ def run_once() -> dict[str, str]:
     if s.feed_indicators:
         jobs += [("feodo", lambda: intel.parse_feodo(json.loads(_get_text(intel.FEODO_URL))), _store_indicators),
                  ("spamhaus_drop", lambda: intel.parse_drop(_get_text(intel.DROP_URL)), _store_indicators)]
+    if intel.misp_available():
+        jobs.append(("misp", intel.fetch_misp, _store_indicators))
     for source, fetch, save in jobs:
         db = _sessionmaker()()
         try:

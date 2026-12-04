@@ -82,3 +82,48 @@ def test_indicator_feeds_run_when_enabled(db, monkeypatch):
     assert res["feodo"].startswith("ok") and res["spamhaus_drop"] == "ok (1 items)"
     assert db.query(Indicator).count() >= 2
     assert {r.source for r in db.query(FeedStatus)} >= {"feodo", "spamhaus_drop"}
+
+
+MISP = {"response": {"Attribute": [
+    {"type": "ip-dst", "value": "198.51.100.77", "to_ids": True, "Event": {"info": "Phishing kit C2"}},
+    {"type": "ip-src", "value": "10.1.2.3", "to_ids": True},
+    {"type": "ip-dst", "value": "203.0.113.0/28", "to_ids": True},
+    {"type": "domain", "value": "Evil.Example", "to_ids": True},
+    {"type": "sha256", "value": "zz", "to_ids": True},
+    {"type": "md5", "value": "0123456789abcdef0123456789abcdef", "to_ids": True},
+    {"type": "ip-dst", "value": "198.51.100.78", "to_ids": False},
+    {"type": "url", "value": "http://x", "to_ids": True}]}}
+
+
+def test_misp_parser_keeps_ids_flagged_public_indicators():
+    got = {(i["kind"], i["value"]) for i in intel.parse_misp(MISP)}
+    assert got == {("ip", "198.51.100.77"), ("cidr", "203.0.113.0/28"), ("domain", "evil.example"),
+                   ("md5", "0123456789abcdef0123456789abcdef")}
+    assert intel.parse_misp({}) == [] and intel.parse_misp(None) == []
+
+
+def test_misp_is_skipped_until_deployed(monkeypatch, tmp_path):
+    from cybersentinel.config import get_settings
+    s = get_settings()
+    assert intel.misp_available() is False
+    key = tmp_path / "k"
+    key.write_text("abc")
+    monkeypatch.setattr(s, "misp_url", "http://misp-web.invalid:8080")
+    monkeypatch.setattr(s, "misp_key_file", str(key))
+    assert intel.misp_available() is False   # host does not resolve: MISP not deployed yet
+    monkeypatch.setattr(s, "misp_url", "http://localhost:8080")
+    assert intel.misp_available() is True
+    key.write_text("")
+    assert intel.misp_available() is False
+
+
+def test_misp_indicators_match_alerts(db, monkeypatch):
+    monkeypatch.setattr(intel, "misp_available", lambda: True)
+    monkeypatch.setattr(intel, "fetch_misp", lambda: intel.parse_misp(MISP))
+    monkeypatch.setattr(feeds, "fetch_kev", lambda: [])
+    monkeypatch.setattr(feeds, "fetch_nvd", lambda days: [])
+    assert feeds.run_once()["misp"] == "ok (4 items)"
+    wazuh.store_alerts(db, [hit(9, "198.51.100.77")])
+    incidents.run(db)
+    inc = db.query(Incident).one()
+    assert inc.rule == "known_bad_ip" and "MISP" in inc.summary and "Phishing kit C2" in inc.summary

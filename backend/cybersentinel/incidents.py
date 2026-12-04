@@ -141,7 +141,7 @@ def _known_bad_ip(alerts: list[Alert], matcher) -> Iterable[Finding]:
 
 
 CORRELATION_RULES = {
-    "known_bad_ip": "An alert from an address on a known-bad list (abuse.ch, Spamhaus)",
+    "known_bad_ip": "An alert from an address on a known-bad list (abuse.ch, Spamhaus, MISP)",
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",

@@ -223,7 +223,8 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
     health += [ComponentHealth(name=n, status="not_installed") for n in _LATER]
     state = {"public_feeds": (feed_status, feed_detail), "wazuh": (w_state, w_detail),
-             "indicator_feeds": _feed_state(db, now, ("feodo", "spamhaus_drop"))}
+             "indicator_feeds": _feed_state(db, now, ("feodo", "spamhaus_drop")),
+             "misp": _feed_state(db, now, ("misp",))}
     return OverviewOut(
         generated_at=now,
         kpis=kpis,
