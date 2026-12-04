@@ -64,9 +64,8 @@ def clean(database):
         c.execute(text("SET session_replication_role = replica"))
         c.execute(text("DELETE FROM core.alert_suppressions WHERE created_by <> 'system'"))
         c.execute(text("TRUNCATE core.sessions, core.user_roles, core.users, audit.audit_log, intel.feed_items, "
-                       "intel.feed_status, events.incident_notes, events.incident_alerts, events.incidents, "
-                       "events.alerts, "
-                       "assets.endpoints, core.connector_status RESTART IDENTITY"))
+                       "intel.feed_status, intel.indicators, events.incident_notes, events.incident_alerts, "
+                       "events.incidents, events.alerts, assets.endpoints, core.connector_status RESTART IDENTITY"))
     eng.dispose()
 
 

@@ -60,10 +60,14 @@ services:
       CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
       CS_EGRESS_PROXY: http://172.31.20.10:3128
       CS_FEED_INTERVAL_MINUTES: "60"
+      CS_FEED_INDICATORS: ${CS_FEED_INDICATORS:-true}
+      CS_MISP_URL: http://misp-web:8080
+      CS_MISP_KEY_FILE: /run/secrets/misp_api_key
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
       - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/secrets/misp_api_key:/run/secrets/misp_api_key:ro
       - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
     networks:
       cs_app: { ipv4_address: 172.31.20.30 }

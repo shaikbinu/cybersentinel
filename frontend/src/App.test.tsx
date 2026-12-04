@@ -105,9 +105,9 @@ describe("console", () => {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/intel");
+    window.history.pushState({}, "", "/network");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Threat Intelligence" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Network Security" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -236,5 +236,28 @@ describe("console", () => {
     await userEvent.type(screen.getByLabelText("How was it resolved?"), "Admin test tool");
     await userEvent.click(screen.getByRole("button", { name: "Update status" }));
     expect(patches).toEqual([{ assignee: "jdoe" }, { status: "false_positive", resolution: "Admin test tool" }]);
+  });
+
+  it("shows threat intelligence matches and looks up an indicator", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/intel/summary": () => ({ status: 200, body: {
+        days: 7, indicators: { "Spamhaus DROP": 900 },
+        feeds: [{ source: "spamhaus_drop", last_success: t, last_error: null, items: 900 }],
+        matches: [{ ip: "192.0.2.9", alerts: 4, hosts: 2, last: t, max_level: 8, indicator: "192.0.2.0/24", source: "Spamhaus DROP", description: "Spamhaus DROP SBL1", severity: "high" }],
+        kev: [{ id: "CVE-2026-1", title: "CVE-2026-1 · Example RCE", summary: null, severity: "critical", published_at: t, url: null }],
+        nvd_critical: [] } }),
+      "GET /api/v1/intel/indicators": () => ({ status: 200, body: [{ value: "192.0.2.0/24", kind: "cidr", source: "Spamhaus DROP", description: "x", severity: "high", last_seen: t }] }),
+    };
+    window.history.pushState({}, "", "/intel");
+    render(<App />);
+    expect(await screen.findByText("192.0.2.9")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Indicator matches" })).toHaveTextContent("Spamhaus DROP SBL1");
+    expect(screen.getByRole("list", { name: "CISA KEV" })).toHaveTextContent("Example RCE");
+    expect(screen.getByRole("link", { name: "Open MISP" })).toHaveAttribute("href", expect.stringContaining(":8443/"));
+    await userEvent.type(screen.getByLabelText("IP address, domain or hash"), "192.0.2.200");
+    await userEvent.click(screen.getByRole("button", { name: "Look up" }));
+    expect(await screen.findByRole("table", { name: "Lookup results" })).toHaveTextContent("192.0.2.0/24");
   });
 });

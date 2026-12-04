@@ -9,7 +9,7 @@ require_set CS_WAZUH_IP CS_LAN_IF
 # Host services reachable only from their Docker zone
 ufw allow in on cs-ai   from "$CS_GATEWAY_IP" to "$CS_AI_BRIDGE_IP" port 11434 proto tcp comment 'AI Gateway -> Ollama' >/dev/null
 ufw allow in on cs-mgmt from "$CS_NET_MGMT" to "$CS_MGMT_BRIDGE_IP" port 9100 proto tcp comment 'Prometheus -> node-exporter' >/dev/null
-# 80/443 are served by the NGINX container; the guard below restricts who reaches them.
+# 80/443 (and 8443 for MISP, module 4) are served by the NGINX container; the guard below restricts who reaches them.
 ufw reload >/dev/null
 ok "ufw rules for Ollama and node-exporter"
 
@@ -29,11 +29,11 @@ table inet cs_guard {
     # Published console ports: only user networks. Match only NEW inbound (DNATed) connections: without
     # "ct state new ct status dnat" this also dropped the replies to containers' own outbound HTTPS
     # (Squid egress), whose conntrack original destination port is also 443.
-    iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst { 80, 443 } ip saddr != { $user_set } counter drop
+    iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst { 80, 443, 8443 } ip saddr != { $user_set } counter drop
     # Syslog from FortiGate only (stage 2)
     $fgt_rule
     # Any other published port from the LAN is refused
-    iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst != { 80, 443, 6514, 514 } counter drop
+    iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst != { 80, 443, 8443, 6514, 514 } counter drop
     # Egress: only the Squid proxy may leave the edge network for the outside world, plus the Wazuh
     # connector, which may reach only the Wazuh indexer (9200) and manager API (55000)
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP ip daddr != $CS_WAZUH_IP ct state new counter drop

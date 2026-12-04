@@ -1,0 +1,144 @@
+# MISP threat-intelligence platform (module 4), started by deploy/steps/32-misp.sh.
+# - MISP's database, cache and modules sit on the internal network cs_misp only.
+# - misp-core also joins cs_app at a fixed address so Squid can let it (and only it) fetch the CIRCL OSINT feed.
+# - misp-web (NGINX + FastCGI to misp-core) joins cs_app so the edge NGINX (port 8443, user networks only) and
+#   the cs-intel worker (MISP REST API) can reach it. Nothing here publishes a port.
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "50m", max-file: "5" } }
+
+services:
+  misp-db:
+    <<: *hardening
+    image: ${IMG_MARIADB}
+    container_name: cs-misp-db
+    cap_add: [SYS_NICE]
+    env_file: [/opt/cybersentinel/secrets/misp.env]
+    environment:
+      MARIADB_DATABASE: misp
+      MARIADB_USER: misp
+      TZ: UTC
+    volumes:
+      - /data/cybersentinel/misp/db:/var/lib/mysql
+    networks: [cs_misp]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    mem_limit: 4g
+
+  misp-redis:
+    <<: *hardening
+    image: ${IMG_VALKEY}
+    container_name: cs-misp-redis
+    env_file: [/opt/cybersentinel/secrets/misp.env]
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$REDIS_PASSWORD\" --save '' --appendonly no"]
+    networks: [cs_misp]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 1g
+
+  misp-modules:
+    <<: *hardening
+    image: ${IMG_MISP_MODULES}
+    container_name: cs-misp-modules
+    environment: { TZ: UTC }
+    networks: [cs_misp]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/6666"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    mem_limit: 2g
+
+  misp-core:
+    <<: *hardening
+    image: ${IMG_MISP_CORE}
+    container_name: cs-misp-core
+    depends_on:
+      misp-db: { condition: service_healthy }
+      misp-redis: { condition: service_healthy }
+      misp-modules: { condition: service_healthy }
+    env_file: [/opt/cybersentinel/secrets/misp.env]
+    environment:
+      BASE_URL: https://${CS_FQDN}:8443
+      MYSQL_HOST: misp-db
+      MYSQL_PORT: "3306"
+      MYSQL_USER: misp
+      MYSQL_DATABASE: misp
+      REDIS_HOST: misp-redis
+      REDIS_PORT: "6379"
+      ADMIN_ORG: ${CS_MISP_ORG:-SOC}
+      AUTOGEN_ADMIN_KEY: "false"
+      DISABLE_PRINTING_PLAINTEXT_CREDENTIALS: "true"
+      MISP_MODULES_FQDN: http://misp-modules
+      # Outbound HTTP(S) only through the Squid egress proxy (allowlist: config/squid/misp-feeds.txt)
+      PROXY_ENABLE: "true"
+      PROXY_HOST: 172.31.20.10
+      PROXY_PORT: "3128"
+      PROXY_METHOD: ""
+      TZ: UTC
+    volumes:
+      - /data/cybersentinel/misp/configs:/var/www/MISP/app/Config
+      - /data/cybersentinel/misp/logs:/var/www/MISP/app/tmp/logs
+      - /data/cybersentinel/misp/files:/var/www/MISP/app/files
+      - /data/cybersentinel/misp/gnupg:/var/www/MISP/.gnupg
+    networks:
+      cs_misp: {}
+      cs_app: { ipv4_address: 172.31.20.40 }
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9002"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+      start_period: 180s
+    mem_limit: 6g
+
+  misp-web:
+    <<: *hardening
+    image: ${IMG_MISP_NGINX}
+    container_name: cs-misp-web
+    depends_on:
+      misp-core: { condition: service_healthy }
+    user: nginx
+    read_only: true
+    cap_drop: [ALL]
+    # The image writes its generated configuration here as the nginx user: tmpfs must be writable by it.
+    # No certificate is mounted on purpose: the edge NGINX terminates TLS (port 8443) and talks plain HTTP to
+    # this container on the internal network, so the "SSL certificate is NOT present" notice is expected.
+    tmpfs:
+      - /etc/nginx/conf.d:mode=1777
+      - /var/cache/nginx:mode=1777
+      - /tmp:mode=1777
+    environment:
+      # In misp-nginx, BASE_URL only decides whether this container serves TLS itself (01-listen.sh exits if it is
+      # https:// without a certificate) and where to redirect. TLS is terminated by the edge NGINX, so this
+      # container serves plain HTTP on the internal network. MISP's public URL is misp-core's BASE_URL.
+      BASE_URL: http://misp-web:8080
+      FASTCGI_LISTEN: misp-core:9002
+      FASTCGI_LISTEN_STATUS: misp-core:9003
+      NGINX_X_FORWARDED_FOR: "true"
+      NGINX_SET_REAL_IP_FROM: 172.31.20.0/24
+      DISABLE_IPV6: "true"
+      TZ: UTC
+    networks:
+      cs_misp: {}
+      cs_app: {}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/8080"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    mem_limit: 512m
+
+networks:
+  cs_app: { external: true }
+  cs_misp: { internal: true }

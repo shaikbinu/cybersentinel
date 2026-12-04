@@ -50,8 +50,8 @@ def site_marker() -> list[dict]:
     return []
 
 
-def _feed_state(db: Session, now: datetime) -> tuple[str, str | None]:
-    rows = db.execute(select(FeedStatus)).scalars().all()
+def _feed_state(db: Session, now: datetime, sources: tuple[str, ...] = ("cisa_kev", "nvd")) -> tuple[str, str | None]:
+    rows = db.execute(select(FeedStatus).where(FeedStatus.source.in_(sources))).scalars().all()
     if not rows:
         return "not_connected", None
     fresh = [r for r in rows if r.last_success and now - r.last_success < _FEED_FRESH]
@@ -109,6 +109,7 @@ _SOURCES = [
     ("sentinelone", "SentinelOne", "EDR"),
     ("clear_ndr", "Clear NDR", "Network detection"),
     ("public_feeds", "CISA KEV and NVD", "Public vulnerability feeds"),
+    ("indicator_feeds", "abuse.ch and Spamhaus", "Known-bad IP addresses"),
     ("misp", "MISP", "Threat intelligence platform"),
     ("m365", "Microsoft 365 / Entra", "Identity and email"),
 ]
@@ -221,7 +222,9 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     health = [ComponentHealth(name="API", status="ok"), ComponentHealth(name="Database", status="ok" if ok else "down")]
     health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
     health += [ComponentHealth(name=n, status="not_installed") for n in _LATER]
-    state = {"public_feeds": (feed_status, feed_detail), "wazuh": (w_state, w_detail)}
+    state = {"public_feeds": (feed_status, feed_detail), "wazuh": (w_state, w_detail),
+             "indicator_feeds": _feed_state(db, now, ("feodo", "spamhaus_drop")),
+             "misp": _feed_state(db, now, ("misp",))}
     return OverviewOut(
         generated_at=now,
         kpis=kpis,

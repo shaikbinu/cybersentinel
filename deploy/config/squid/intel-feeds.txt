@@ -4,3 +4,7 @@
 www.cisa.gov
 # NIST National Vulnerability Database API 2.0 (recent critical/high CVEs)
 services.nvd.nist.gov
+# abuse.ch Feodo Tracker: botnet C2 IP blocklist (approved by SB 4 Dec 2026, module 4)
+feodotracker.abuse.ch
+# Spamhaus DROP: hijacked / criminal networks (approved by SB 4 Dec 2026, module 4)
+www.spamhaus.org
