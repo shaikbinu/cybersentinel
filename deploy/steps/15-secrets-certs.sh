@@ -15,7 +15,8 @@ for s in postgres_admin postgres_app opensearch_admin valkey_app nats_app grafan
 if [[ ! -s $CS_PKI/ca.key ]]; then
   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$CS_PKI/ca.key"
   openssl req -x509 -new -key "$CS_PKI/ca.key" -sha256 -days 3650 \
-    -subj "/O=Cyber Sentinel/CN=Cyber Sentinel Internal CA ($CS_SITE)" -out "$CS_PKI/ca.crt"
+    -subj "/O=Cyber Sentinel/CN=Cyber Sentinel Internal CA ($CS_SITE)" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -out "$CS_PKI/ca.crt"
   ok "internal CA created"
 fi
 chmod 0600 "$CS_PKI/ca.key"; chmod 0644 "$CS_PKI/ca.crt"

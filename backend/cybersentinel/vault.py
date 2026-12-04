@@ -25,6 +25,9 @@ def _call(method: str, path: str, token: str | None = None, body: dict | None = 
     if not s.bao_addr.startswith("https://"):
         raise VaultError("CS_BAO_ADDR must be an https:// URL")
     ctx = ssl.create_default_context(cafile=s.bao_cacert)
+    # Python 3.13 turns on strict X.509 checks, which reject the phase 1 internal CA (created without a keyUsage
+    # extension). Chain, expiry and hostname are still verified against that CA.
+    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"{s.bao_addr}/v1/{path}", method=method, data=data)  # noqa: S310 (https only)
     req.add_header("Content-Type", "application/json")

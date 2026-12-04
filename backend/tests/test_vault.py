@@ -14,10 +14,20 @@ from cybersentinel.config import get_settings
 
 @pytest.fixture
 def fake_bao(tmp_path, monkeypatch):
-    key, crt = tmp_path / "k.pem", tmp_path / "c.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(crt),
-                    "-days", "1", "-subj", "/CN=openbao", "-addext", "subjectAltName=IP:127.0.0.1"],
-                   check=True, capture_output=True)
+    # Same shape as the phase 1 internal CA (deploy/steps/15-secrets-certs.sh before 4 Dec 2026): a CA certificate
+    # without a keyUsage extension, and a server certificate issued by it.
+    ca_key, ca, key, csr, crt = (tmp_path / n for n in ("ca.key", "ca.crt", "k.pem", "s.csr", "c.pem"))
+    run = lambda *a: subprocess.run(list(a), check=True, capture_output=True)  # noqa: E731
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(ca_key), "-out", str(ca),
+        "-days", "1", "-subj", "/CN=Test Internal CA", "-addext", "basicConstraints=critical,CA:TRUE")
+    assert b"Key Usage" not in subprocess.run(["openssl", "x509", "-in", str(ca), "-noout", "-text"],
+                                               check=True, capture_output=True).stdout
+    run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(csr),
+        "-subj", "/CN=openbao")
+    ext = tmp_path / "ext"
+    ext.write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n")
+    run("openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key), "-CAcreateserial",
+        "-days", "1", "-sha256", "-extfile", str(ext), "-out", str(crt))
     state = {"sealed": False, "calls": [], "revoked": []}
 
     class H(BaseHTTPRequestHandler):
@@ -59,7 +69,7 @@ def fake_bao(tmp_path, monkeypatch):
     (tmp_path / "sid").write_text("sid\n")
     s = get_settings()
     monkeypatch.setattr(s, "bao_addr", f"https://127.0.0.1:{srv.server_address[1]}")
-    monkeypatch.setattr(s, "bao_cacert", str(crt))
+    monkeypatch.setattr(s, "bao_cacert", str(ca))
     monkeypatch.setattr(s, "bao_role_id_file", str(tmp_path / "rid"))
     monkeypatch.setattr(s, "bao_secret_id_file", str(tmp_path / "sid"))
     yield state
@@ -71,6 +81,15 @@ def test_read_kv_logs_in_reads_and_revokes(fake_bao):
     paths = [c[1] for c in fake_bao["calls"]]
     assert paths == ["/v1/auth/approle/login", "/v1/kv/data/connectors/wazuh", "/v1/auth/token/revoke-self"]
     assert fake_bao["revoked"] == ["tok"]
+
+
+def test_server_not_signed_by_the_internal_ca_is_refused(fake_bao, tmp_path, monkeypatch):
+    other = tmp_path / "other.crt"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(tmp_path / "o.key"),
+                    "-out", str(other), "-days", "1", "-subj", "/CN=other"], check=True, capture_output=True)
+    monkeypatch.setattr(get_settings(), "bao_cacert", str(other))
+    with pytest.raises(vault.VaultError, match="CERTIFICATE_VERIFY_FAILED"):
+        vault.read_kv("connectors/wazuh")
 
 
 def test_read_kv_other_secret_is_refused(fake_bao):
