@@ -58,8 +58,9 @@ read -rsp "Password for $BAO_ADMIN: " BAO_PW; echo
 TOKEN=$(printf '%s' "$BAO_PW" | docker exec -i cs-openbao bao write -field=token "auth/userpass/login/$BAO_ADMIN" password=- 2>/dev/null) \
   || die "OpenBao login failed"
 unset BAO_PW
-b() { docker exec -i -e BAO_TOKEN="$TOKEN" cs-openbao bao "$@"; }
-trap 'b token revoke -self >/dev/null 2>&1 || true' EXIT
+b() { docker exec -i -e BAO_TOKEN="$TOKEN" cs-openbao bao "$@"; }   # for commands that read stdin
+bn() { b "$@" </dev/null; }                                          # never touches the terminal input
+trap 'bn token revoke -self >/dev/null 2>&1 || true' EXIT
 
 jq -n --arg au "$API_USER" --arg ap "$API_PW" --arg iu "$IDX_USER" --arg ip "$IDX_PW" \
       --arg af "$FP_API" --arg if "$FP_IDX" \
@@ -71,11 +72,11 @@ ok "stored kv/connectors/wazuh in OpenBao"
 b policy write cs-wazuh - >/dev/null <<'HCL'
 path "kv/data/connectors/wazuh" { capabilities = ["read"] }
 HCL
-b write auth/approle/role/cs-wazuh token_policies=cs-wazuh token_ttl=10m token_max_ttl=30m \
+bn write auth/approle/role/cs-wazuh token_policies=cs-wazuh token_ttl=10m token_max_ttl=30m \
   secret_id_ttl=0 secret_id_bound_cidrs="$CS_NET_DATA" token_bound_cidrs="$CS_NET_DATA" >/dev/null
 umask 077
-b read -field=role_id auth/approle/role/cs-wazuh/role-id > "$CS_SECRETS/wazuh_role_id"
-b write -f -field=secret_id auth/approle/role/cs-wazuh/secret-id > "$CS_SECRETS/wazuh_secret_id"
+bn read -field=role_id auth/approle/role/cs-wazuh/role-id > "$CS_SECRETS/wazuh_role_id"
+bn write -f -field=secret_id auth/approle/role/cs-wazuh/secret-id > "$CS_SECRETS/wazuh_secret_id"
 chmod 0444 "$CS_SECRETS/wazuh_role_id" "$CS_SECRETS/wazuh_secret_id"   # protected by the 0700 secrets directory
 ok "AppRole cs-wazuh created (reads kv/connectors/wazuh only, from the data network only)"
 ok "Wazuh credentials stored. Next: deploy/steps/30-app.sh starts the connector"

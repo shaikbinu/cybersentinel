@@ -29,6 +29,13 @@ The script:
 - asks for your OpenBao administrator login (for example `tshadmin`);
 - stores everything at `kv/connectors/wazuh` and creates the connector's own AppRole.
 
+If the OpenBao administrator password is forgotten, recover it first with 3 of the 5 unseal key custodians
+(see "Forgotten OpenBao administrator password" in the phase 1 runbook):
+
+```bash
+deploy/steps/18c-openbao-reset-admin.sh
+```
+
 Expected ending: `[ok] Wazuh credentials stored. Next: deploy/steps/30-app.sh starts the connector`.
 
 ## Step 31.3: Start the connector and check
