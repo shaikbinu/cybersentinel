@@ -9,7 +9,8 @@ one phase at a time.
 
 ## Current status
 
-Phase 1 — infrastructure and hardening of VM2. See `docs/status-register.md` for what is planned,
+Phase 1 (infrastructure and hardening of VM2) is tested. Phase 2 builds the application module by module; module 1
+(sign-in with MFA, roles, audit log, core API, SOC console shell) is in `backend/` and `frontend/`. See `docs/status-register.md` for what is planned,
 implemented, tested, partial or blocked. Nothing here is production-ready until the register says
 **tested**.
 

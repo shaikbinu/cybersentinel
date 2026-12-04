@@ -1,0 +1,103 @@
+// Console navigation: the 21 areas from the design, grouped the way a SOC works.
+// Items the user has no permission for are hidden (the API refuses them anyway).
+// Areas whose data source is not installed yet are shown subdued with a "coming soon" page.
+
+export type Icon =
+  | "overview" | "pulse" | "incident" | "ai" | "hunt" | "response" | "intel" | "network" | "endpoint"
+  | "directory" | "key" | "identity" | "bug" | "globe" | "mail" | "backup" | "check" | "compliance"
+  | "report" | "plug" | "users" | "chip" | "log" | "health" | "settings";
+
+export interface NavItem {
+  label: string;
+  path: string;
+  icon: Icon;
+  anyOf: string[];
+  live: boolean; // false = the area exists in the plan but has no data source yet
+  about: string; // one line describing what the page shows
+}
+
+export interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
+
+const SOC = ["incidents.read"];
+const ASSESS = ["assessments.read", "assessments.run"];
+
+export const NAV: NavGroup[] = [
+  {
+    title: "Operations",
+    items: [
+      { label: "Overview", path: "/", icon: "overview", anyOf: ["dashboard.read"], live: true, about: "Security posture at a glance" },
+      { label: "SOC Operations", path: "/soc", icon: "pulse", anyOf: SOC, live: false, about: "Live alert queue, triage and analyst workload" },
+      { label: "Incidents", path: "/incidents", icon: "incident", anyOf: SOC, live: false, about: "Correlated incidents with timelines, evidence and ownership" },
+      { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: false, about: "AI-assisted investigations using local models first, with every step audited" },
+      { label: "Threat Hunting", path: "/hunting", icon: "hunt", anyOf: ["hunts.run"], live: false, about: "Hypothesis-driven searches across normalised events" },
+      { label: "Response", path: "/response", icon: "response", anyOf: ["response.request", "response.approve"], live: false, about: "Containment actions with human approval" },
+    ],
+  },
+  {
+    title: "Threat",
+    items: [
+      { label: "Threat Intelligence", path: "/intel", icon: "intel", anyOf: SOC, live: false, about: "MISP, CISA KEV, NVD and ATT&CK, matched against your events" },
+      { label: "Network Security", path: "/network", icon: "network", anyOf: SOC, live: false, about: "FortiGate and network detection activity" },
+      { label: "Endpoint Security", path: "/endpoints", icon: "endpoint", anyOf: SOC, live: false, about: "Wazuh and EDR coverage, agent health and endpoint alerts" },
+    ],
+  },
+  {
+    title: "Identity",
+    items: [
+      { label: "Active Directory", path: "/ad", icon: "directory", anyOf: ASSESS, live: false, about: "Read-only AD security assessment and attack paths" },
+      { label: "Password Audit", path: "/passwords", icon: "key", anyOf: ASSESS, live: false, about: "Weak, reused and breached password exposure" },
+      { label: "Identity Security", path: "/identity", icon: "identity", anyOf: ASSESS, live: false, about: "Entra ID / Microsoft 365 posture and risky sign-ins" },
+    ],
+  },
+  {
+    title: "Exposure",
+    items: [
+      { label: "Vulnerabilities", path: "/vulnerabilities", icon: "bug", anyOf: ASSESS, live: false, about: "Risk-ranked vulnerabilities with known-exploited flags" },
+      { label: "Attack Surface", path: "/attack-surface", icon: "globe", anyOf: ASSESS, live: false, about: "Internet-facing assets within the authorised scope" },
+      { label: "Email Security", path: "/email", icon: "mail", anyOf: ASSESS, live: false, about: "SPF, DKIM, DMARC and mail threat posture" },
+      { label: "Backup Security", path: "/backup", icon: "backup", anyOf: ASSESS, live: false, about: "Backup coverage, immutability and restore evidence" },
+      { label: "Security Validation", path: "/validation", icon: "check", anyOf: ASSESS, live: false, about: "ATT&CK-based detection coverage tests" },
+    ],
+  },
+  {
+    title: "Governance",
+    items: [
+      { label: "Compliance", path: "/compliance", icon: "compliance", anyOf: ASSESS, live: false, about: "Control mappings and evidence" },
+      { label: "Reports", path: "/reports", icon: "report", anyOf: ["reports.read"], live: false, about: "Scheduled and on-demand PDF and CSV reports" },
+    ],
+  },
+  {
+    title: "Administration",
+    items: [
+      { label: "Integrations", path: "/integrations", icon: "plug", anyOf: ["connectors.manage"], live: false, about: "Connect Wazuh, FortiGate, SentinelOne, Clear NDR, MISP and Microsoft 365" },
+      { label: "Users and roles", path: "/admin/users", icon: "users", anyOf: ["users.manage", "users.manage.customer"], live: true, about: "Accounts, roles and MFA" },
+      { label: "AI providers", path: "/admin/ai", icon: "chip", anyOf: ["ai.providers.manage"], live: false, about: "Local and external AI models, routing and limits" },
+      { label: "Audit log", path: "/admin/audit", icon: "log", anyOf: ["audit.read"], live: true, about: "Tamper-evident record of every action" },
+      { label: "Platform health", path: "/admin/health", icon: "health", anyOf: ["dashboard.read"], live: true, about: "Service status" },
+      { label: "Settings", path: "/admin/settings", icon: "settings", anyOf: ["settings.manage"], live: false, about: "Platform settings" },
+    ],
+  },
+];
+
+export const ALL_ITEMS: NavItem[] = NAV.flatMap((g) => g.items);
+
+export function allowed(item: NavItem, permissions: string[]): boolean {
+  return item.anyOf.some((p) => permissions.includes(p));
+}
+
+export function visibleNav(permissions: string[]): NavGroup[] {
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => allowed(i, permissions)) })).filter((g) => g.items.length > 0);
+}
+
+export const ROLE_NAMES: Record<string, string> = {
+  platform_admin: "Platform Administrator",
+  soc_analyst: "SOC Analyst",
+  soc_lead: "SOC Lead",
+  ai_admin: "AI Administrator",
+  customer_admin: "Customer Administrator",
+  customer_analyst: "Customer Security Analyst",
+  customer_viewer: "Customer Viewer / Auditor",
+};

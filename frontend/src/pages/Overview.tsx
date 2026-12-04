@@ -1,0 +1,272 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, type Health, type Overview as OverviewData } from "../api";
+import { can, useAuth } from "../auth";
+import { HourlyBars, SeverityDonut } from "../components/Charts";
+import { Icon } from "../components/Icon";
+import { ThreatTicker } from "../components/ThreatTicker";
+import { WorldMap } from "../components/WorldMap";
+import { ago, fmtDateTime, fmtTime } from "../time";
+
+function useWallMode() {
+  const [params] = useSearchParams();
+  const [wall, setWall] = useState(params.get("wall") === "1");
+  useEffect(() => {
+    document.documentElement.classList.toggle("wall", wall);
+    return () => document.documentElement.classList.remove("wall");
+  }, [wall]);
+  useEffect(() => {
+    const onChange = () => {
+      if (!document.fullscreenElement) setWall(false);
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  const toggle = () => {
+    if (!wall) {
+      setWall(true);
+      document.documentElement.requestFullscreen?.().catch(() => undefined);
+    } else {
+      setWall(false);
+      if (document.fullscreenElement) void document.exitFullscreen();
+    }
+  };
+  return [wall, toggle] as const;
+}
+
+const REFRESH_MS = 60_000;
+
+function Panel({ title, action, children, className = "" }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={`panel ${className}`}>
+      <header className="panel-head">
+        <h2>{title}</h2>
+        {action}
+      </header>
+      <div className="panel-body">{children}</div>
+    </section>
+  );
+}
+
+function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty-state">{children}</div>;
+}
+
+const STATUS_TEXT = { ok: "Healthy", degraded: "Degraded", down: "Down", not_installed: "Not installed" } as const;
+
+export function HealthStrip({ components }: { components: Health["components"] }) {
+  return (
+    <div className="health-strip" aria-label="Platform health">
+      {components.map((c) => (
+        <span key={c.name} className={`hpill status-${c.status}`} title={STATUS_TEXT[c.status]}>
+          <span className="dot" aria-hidden="true" />
+          {c.name}
+          <span className="sr-only">: {STATUS_TEXT[c.status]}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function Overview() {
+  const { me } = useAuth();
+  const [wall, toggleWall] = useWallMode();
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [error, setError] = useState("");
+
+  const load = useCallback(() => {
+    api<OverviewData>("/dashboard/overview")
+      .then((d) => {
+        setData(d);
+        setError("");
+      })
+      .catch((e: Error) => setError(e.message));
+  }, []);
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, REFRESH_MS);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  if (error && !data) return <p role="alert" className="error">{error}</p>;
+  if (!data) return <p className="muted">Loading…</p>;
+
+  const connected = data.sources.filter((s) => s.status === "connected").length;
+  const feedSource = data.sources.find((s) => s.key === "public_feeds");
+  const noSoc = !data.sources.some((s) => s.status === "connected" && s.key !== "public_feeds");
+  const canConnect = can(me, "connectors.manage");
+  const connectHint = canConnect ? <Link to="/integrations">Connect a data source</Link> : "Waiting for the first data source";
+  const incidentNote = data.incidents_visible ? null : "Your role does not include incident data.";
+
+  return (
+    <div className="soc">
+      <div className="soc-head">
+        <div>
+          <h1>Security Operations</h1>
+          <p className="muted small">
+            Updated {fmtTime(data.generated_at, true)} · {connected} of {data.sources.length} data sources connected
+          </p>
+        </div>
+        <div className="soc-head-right">
+          <HealthStrip components={data.health} />
+          <button className="ghost wall-btn" onClick={toggleWall} aria-pressed={wall}>
+            <Icon name="overview" /> {wall ? "Exit wall display" : "Wall display"}
+          </button>
+        </div>
+      </div>
+
+      <ThreatTicker items={data.threat_feed} status={feedSource?.status ?? "not_connected"} />
+
+      {noSoc && (
+        <div className="banner">
+          <Icon name="plug" />
+          <span>
+            No security events are flowing yet. Incidents, alerts and attack origins on the map fill in automatically once Wazuh is connected.
+          </span>
+          {canConnect && <Link to="/integrations" className="btn-link">Integrations</Link>}
+        </div>
+      )}
+
+      <div className="kpis">
+        {data.kpis.map((k) => (
+          <div key={k.key} className={`kpi ${k.value === null ? "kpi-off" : ""}`} title={k.hint ?? undefined}>
+            <span className="kpi-label">{k.label}</span>
+            <span className="kpi-value">{k.value === null ? "—" : k.value.toLocaleString()}</span>
+            <span className="kpi-sub">{k.value === null ? "No source connected" : k.key === "kev_30d" ? "CISA KEV" : k.hint ? "Console security" : "Live"}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="soc-grid">
+        <Panel title="Threat map" className="span-2 map-panel"
+          action={<span className="legend-inline"><span className="swatch origin" /> Threat origins <span className="swatch site" /> Monitored sites</span>}>
+          <WorldMap origins={data.threat_origins} sites={data.sites} />
+          {data.threat_origins.length === 0 && (
+            <div className="map-empty">Monitoring {data.sites[0]?.label ?? "this deployment"} · attack origins and paths appear once events flow</div>
+          )}
+        </Panel>
+
+        <div className="side-stack">
+        <Panel title="Open alerts by severity">
+          {incidentNote ? <Empty>{incidentNote}</Empty> : <SeverityDonut data={data.severity} />}
+          {!incidentNote && !data.severity && <p className="muted small center">{connectHint}</p>}
+        </Panel>
+
+        <Panel title="Data sources">
+          <ul className="sources">
+            {data.sources.map((s) => (
+              <li key={s.key}>
+                <span className={`dot src-${s.status}`} aria-hidden="true" />
+                <div>
+                  <strong>{s.name}</strong>
+                  <small>{s.kind}</small>
+                </div>
+                <span className={`chip ${s.status === "connected" ? "good" : s.status === "degraded" ? "warn" : "idle"}`}>
+                  {s.status === "connected" ? "Connected" : s.status === "degraded" ? "Degraded" : "Not connected"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+
+        </div>
+
+        <Panel title="Alert trend · last 24 hours" className="span-2">
+          <HourlyBars series={data.alert_trend?.[0] ?? null} empty={incidentNote ?? "No alerts yet. The hourly alert volume appears once detections are running."} />
+        </Panel>
+
+        <Panel title="Latest threat intelligence">
+          {data.threat_feed.length === 0 ? (
+            <Empty>No feeds connected yet. CISA KEV and NVD critical CVEs will be listed here with their source and time.</Empty>
+          ) : (
+            <ul className="feed">
+              {data.threat_feed.slice(0, 8).map((f) => (
+                <li key={`${f.source}${f.id}`}>
+                  <div className="feed-top">
+                    <span className={`tk-sev tk-${f.exploited ? "exploited" : f.severity}`}>{f.exploited ? "Exploited" : f.severity}</span>
+                    <span className="feed-src">{f.source}</span>
+                    <small className="muted" title={fmtDateTime(f.published_at)}>{ago(f.published_at)}</small>
+                  </div>
+                  {f.url ? (
+                    <a className="feed-title" href={f.url} target="_blank" rel="noopener noreferrer">{f.title}</a>
+                  ) : (
+                    <span className="feed-title">{f.title}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel title="Current findings" className="span-2" action={data.incidents_visible ? <Link to="/incidents" className="small">All incidents</Link> : undefined}>
+          {incidentNote ? (
+            <Empty>{incidentNote}</Empty>
+          ) : data.incidents.length === 0 ? (
+            <Empty>No open incidents. {noSoc ? "Detections start once Wazuh events arrive." : "All clear."}</Empty>
+          ) : (
+            <table className="compact">
+              <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Status</th><th>Opened</th></tr></thead>
+              <tbody>
+                {data.incidents.map((i) => (
+                  <tr key={i.id}>
+                    <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
+                    <td>{i.title}</td>
+                    <td>{i.asset ?? ""}</td>
+                    <td>{i.status}</td>
+                    <td>{fmtDateTime(i.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Panel>
+
+        <Panel title="Top affected assets">
+          {incidentNote ? (
+            <Empty>{incidentNote}</Empty>
+          ) : data.top_assets.length === 0 ? (
+            <Empty>No affected assets yet.</Empty>
+          ) : (
+            <ol className="assets">
+              {data.top_assets.map((a) => (
+                <li key={a.name}><span>{a.name}</span><span className="bar-inline" style={{ width: `${(a.count / data.top_assets[0].count) * 100}%` }} /><strong>{a.count}</strong></li>
+              ))}
+            </ol>
+          )}
+        </Panel>
+
+        <Panel title="Console sign-ins · last 24 hours" className="span-3">
+          <HourlyBars series={data.console_activity} height={110} empty="No sign-ins in the last 24 hours." />
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+export function PlatformHealth() {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<Health>("/dashboard/health").then(setHealth).catch((e: Error) => setError(e.message));
+  }, []);
+  return (
+    <>
+      <h1>Platform health</h1>
+      <p className="muted">Service status of this deployment. Infrastructure metrics are in the operations monitor for administrators.</p>
+      {error && <p role="alert" className="error">{error}</p>}
+      {health && (
+        <div className="tiles">
+          {health.components.map((c) => (
+            <div key={c.name} className={`tile status-${c.status}`}>
+              <span className="dot" aria-hidden="true" />
+              <div>
+                <strong>{c.name}</strong>
+                <small>{STATUS_TEXT[c.status]}</small>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}

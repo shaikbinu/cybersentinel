@@ -4,6 +4,8 @@ set -euo pipefail
 out=/var/lib/cybersentinel/textfile/cs_health.prom
 tmp=$(mktemp "$out.XXXX")
 expected=(cs-openbao cs-postgres cs-opensearch cs-nats cs-valkey cs-nginx cs-squid cs-prometheus cs-alertmanager cs-grafana)
+# Application containers are added by phase 2 steps (one name per line)
+if [[ -s /etc/cybersentinel/app-containers ]]; then mapfile -t -O ${#expected[@]} expected < /etc/cybersentinel/app-containers; fi
 {
   echo "# HELP cs_container_present 1 if the container is running"
   echo "# TYPE cs_container_present gauge"
