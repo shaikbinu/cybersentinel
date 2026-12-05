@@ -52,6 +52,19 @@ Only security-relevant entries become alerts; the rest stays on the device:
   `https://<name>.sentinelone.net`. The intel worker's list leaves that host out, and the intel worker cannot read the
   token.
 
-## Later in module 8
+## Microsoft 365 / Entra ID (optional)
 
-Microsoft 365 / Entra ID (optional, Graph API).
+- Microsoft Graph with an app registration (client credentials), application permissions that only read:
+  SecurityAlert.Read.All, IdentityRiskEvent.Read.All, AuditLog.Read.All, Policy.Read.All, Directory.Read.All. Tenant
+  and client IDs are settings; the client secret lives in OpenBao (kv/connectors/m365, AppRole cs-m365 only).
+- cs-m365 (172.31.20.32) reaches login.microsoftonline.com and graph.microsoft.com only, through Squid with its own
+  list (`m365-egress.txt`), filled by cs-egress-sync once an administrator approves the two hosts on the Integrations
+  page. The intel worker never gets these hosts.
+- Kept as alerts: alerts_v2 security alerts, Entra ID Protection risk detections, failed sign-ins with selected
+  error codes (50126, 50034, 50053, 50057, 50055, 53003), and a successful sign-in from one of the ten addresses with
+  most failures in 24 hours (level 12). Routine sign-in interrupts are not kept. Parts the licence does not cover
+  (P1 sign-in logs, P2 risk detections) are skipped and named, the rest runs.
+- Posture every six hours (security defaults, Conditional Access, MFA registration, Global Administrators) is kept
+  in the connector status, not as alerts, and shown on Identity Security.
+- User principal names are data, never titles. Correlation cloud_spray: one address against 5+ accounts (high) or
+  one account 10+ failures from 3+ addresses (medium) within 30 minutes.

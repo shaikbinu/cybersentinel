@@ -32,7 +32,8 @@ CLOSED = ("resolved", "false_positive")
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 AUTH_GROUPS = ("authentication_failed", "authentication_failures", "invalid_login", "brute_force")
 MERGE_WINDOW = timedelta(hours=24)
-SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne"}
+SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne",
+                 "m365": "Microsoft 365"}
 
 
 @dataclass
@@ -258,6 +259,45 @@ def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str,
     return title, summary, severity, ip
 
 
+def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
+    """Microsoft 365 sign-in failures within 30 minutes: one address against 5+ different accounts (password
+    spraying, high), or one account failing 10+ times from 3+ addresses (brute force on that account, medium).
+    Account names stay out of titles (they may be attacker-chosen); they are in the alerts' data."""
+    since = now - timedelta(minutes=30)
+    rows = [a for a in alerts if a.source == "m365" and a.ts >= since
+            and "authentication_failed" in (a.rule_groups or []) and (a.raw or {}).get("user")]
+    by_ip: dict[str, list[Alert]] = defaultdict(list)
+    by_user: dict[str, list[Alert]] = defaultdict(list)
+    for a in rows:
+        if a.src_ip:
+            by_ip[a.src_ip].append(a)
+        by_user[str(a.raw["user"]).lower()].append(a)
+    for ip, rs in by_ip.items():
+        users = {str(a.raw["user"]).lower() for a in rs}
+        if len(users) >= 5:
+            yield Finding(rule="cloud_spray", key=f"cloud_spray:{ip}", severity="high", src_ip=ip,
+                          agent_name="Microsoft 365", title=f"Password spraying from {ip} against {len(users)} "
+                                                            "Microsoft 365 accounts",
+                          summary=f"Correlation: {len(rs)} failed sign-ins from {ip} for {len(users)} different "
+                                  "accounts within 30 minutes. Check the Identity Security page for any successful "
+                                  "sign-in from this address.", alerts=rs)
+    for user, rs in by_user.items():
+        ips = {a.src_ip for a in rs if a.src_ip}
+        if len(rs) >= 10 and len(ips) >= 3:
+            ref = external_ref(user)
+            yield Finding(rule="cloud_spray", key=f"cloud_bruteforce:{ref}", severity="medium",
+                          agent_name="Microsoft 365",
+                          title=f"Brute force on one Microsoft 365 account from {len(ips)} addresses (ref {ref})",
+                          summary=f"Correlation: {len(rs)} failed sign-ins for one account from {len(ips)} addresses "
+                                  "within 30 minutes. The account is named in the alerts' data. Make sure it has MFA "
+                                  "and check for a successful sign-in.", alerts=rs)
+
+
+def external_ref(value: str) -> str:
+    import hashlib
+    return hashlib.sha256(value.encode()).hexdigest()[:8]
+
+
 def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
     """An internal host and malicious web sites (FortiGate web filter), within an hour: any visit that was let through
     (high), 3 or more different blocked sites (medium, possible phish click or infection), or 20+ blocked requests to
@@ -294,6 +334,8 @@ def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
 CORRELATION_RULES = {
     "known_bad_ip": ("Addresses on a known-bad list (abuse.ch, Spamhaus, MISP, added feeds): one incident per asset, "
                      "low when the firewall blocked them all"),
+    "cloud_spray": ("Microsoft 365 failed sign-ins within 30 minutes: one address against 5+ accounts, or one account "
+                    "10+ times from 3+ addresses"),
     "web_threat": ("An internal host and malicious web sites within an hour: any visit let through, 3+ different "
                    "blocked sites, or 20+ blocked requests to one site"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
@@ -306,7 +348,7 @@ def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
     out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
     out += list(_high_level(alerts, s.incident_min_level))
-    for rule in (_password_spray, _attack_chain, _spread, _web_threat):
+    for rule in (_password_spray, _attack_chain, _spread, _web_threat, _cloud_spray):
         out += list(rule(alerts, now))
     return out
 

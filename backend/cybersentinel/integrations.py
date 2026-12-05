@@ -215,8 +215,25 @@ CATALOGUE: tuple[Kind, ...] = (
                 "Kept as alerts: threats (malicious and not mitigated opens an incident on its own). The agent list "
                 "appears with the endpoints.",
                 "Requests go through the egress proxy, to the approved console host only.")),
-    Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud", "Sign-ins, audit and security alerts.", False,
-         planned="module 8"),
+    Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud",
+         "Security alerts, risky and failed sign-ins and identity posture from Microsoft Graph, read-only.", True,
+         (Field("tenant_id", "Tenant ID", help="Entra admin center, Overview: Tenant ID (a GUID)."),
+          Field("client_id", "Application (client) ID",
+                help="Entra admin center, App registrations, New registration (single tenant, no redirect URI), "
+                     "then copy its Application (client) ID."),
+          Field("client_secret", "Client secret", secret=True, kind="password",
+                help="The app, Certificates & secrets, New client secret: copy the Value (shown once). Note the expiry "
+                     "date.")),
+         worker="cs-m365", hosts=("login.microsoftonline.com", "graph.microsoft.com"),
+         notes=("API permissions, type Application, all read-only, then Grant admin consent: SecurityAlert.Read.All, "
+                "IdentityRiskEvent.Read.All, AuditLog.Read.All, Policy.Read.All, Directory.Read.All.",
+                "Sign-in logs need Entra ID P1 and risk detections P2; whatever the licence does not cover is skipped "
+                "and named on the card.",
+                "Kept as alerts: security alerts, risk detections, failed sign-ins (wrong password, unknown user, "
+                "lockout) and a successful sign-in from an address that failed. User names stay in the data, never "
+                "in titles. Posture (MFA, Conditional Access, admins) appears on Identity Security.",
+                "Requests go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
+                "after approval under Internet access. Nothing is changed in the tenant.")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",
@@ -245,7 +262,7 @@ BY_NAME = {k.name: k for k in CATALOGUE}
 
 
 # Built-in integrations with their own connector container and their own proxy allowlist (only their hosts)
-OWN_EGRESS = ("sentinelone",)
+OWN_EGRESS = ("sentinelone", "m365")
 MAX_EGRESS_HOSTS = 25      # approved internet destinations for added integrations, at most
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 

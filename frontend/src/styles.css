@@ -413,3 +413,6 @@ section[aria-label="What to do"] details { margin: 0.4rem 0; }
 section[aria-label="What to do"] summary { cursor: pointer; }
 section[aria-label="What to do"] ol { margin: 0.4rem 0 0.6rem; padding-left: 1.4rem; }
 section[aria-label="What to do"] li { margin: 0.25rem 0; }
+.check-list { list-style: none; padding: 0; margin: 0.5rem 0; }
+.check-list li { margin: 0.35rem 0; }
+.check-list .pill { margin: 0 0.5rem 0 0; }

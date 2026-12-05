@@ -234,6 +234,10 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                     raise Problem(400, "Enter the SentinelOne console address, for example "
                                        "https://usea1-company.sentinelone.net")
                 v = f"https://{host}"
+            if k.name == "m365" and f.key in ("tenant_id", "client_id"):
+                v = v.lower()
+                if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", v):
+                    raise Problem(400, f"The {f.label} is a GUID, for example 0a1b2c3d-1111-2222-3333-444455556666")
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
             if k.name == "active_directory" and f.key == "dcs":

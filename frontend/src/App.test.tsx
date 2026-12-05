@@ -286,6 +286,30 @@ describe("console", () => {
     expect(screen.getByRole("table", { name: "Latest events of this detection" })).toHaveTextContent("172.16.101.10:443");
   });
 
+  it("shows Microsoft 365 posture and sign-in activity on Identity Security", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/identity/summary": () => ({ status: 200, body: {
+        configured: true, enabled: true, last_success: t, last_error: null, skipped: ["risk: 403 requires P2"], posture_at: t, missing: [],
+        checks: [{ key: "admin_mfa", status: "fail", text: "1 administrator(s) not registered for MFA" },
+          { key: "mfa_policy", status: "pass", text: "A Conditional Access policy requires MFA for all users" }],
+        posture: { mfa: { users: 10, without_mfa: 1, admins: 2, admins_without_mfa: ["admin@corp.example"] }, roles: null, conditional_access: null, security_defaults: null },
+        days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
+        failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
+        recent: [],
+      } }),
+    };
+    window.history.pushState({}, "", "/identity");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Identity Security" })).toBeInTheDocument();
+    const checks = await screen.findByRole("list", { name: "Posture checks" });
+    expect(checks).toHaveTextContent("Fix 1 administrator(s) not registered for MFA");
+    expect(screen.getByText("admin@corp.example")).toBeInTheDocument();
+    expect(screen.getByText("40 from 6 address(es) for 9 account(s)")).toBeInTheDocument();
+    expect(screen.getByText(/Not readable \(permission or licence\): risk/)).toBeInTheDocument();
+  });
+
   it("asks the local model for an incident summary, labelled as AI", async () => {
     const t = new Date(now).toISOString();
     const inc = { id: 8, title: "Password spraying from 203.0.113.7", severity: "high", status: "new", rule: "password_spray",

@@ -45,9 +45,9 @@ def test_catalogue_and_permissions(client, login_as):
     assert cards["wazuh"]["available"] and cards["wazuh"]["enabled"] and not cards["wazuh"]["removable"]
     templates = {t["name"]: t for t in page["templates"]}
     assert templates["virustotal"]["hosts"] == ["www.virustotal.com"] and templates["virustotal"]["available"]
-    assert not templates["m365"]["available"] and "wazuh" not in templates and "fortigate" not in templates
-    assert client.post("/api/v1/integrations", headers=H, json={"template": "m365"}).status_code == 409
-    assert client.put("/api/v1/integrations/m365/enabled", headers=H, json={"enabled": True}).status_code == 409
+    assert not templates["syslog"]["available"] and "wazuh" not in templates and "fortigate" not in templates
+    assert client.post("/api/v1/integrations", headers=H, json={"template": "syslog"}).status_code == 409
+    assert client.put("/api/v1/integrations/syslog/enabled", headers=H, json={"enabled": True}).status_code == 409
 
 
 def test_switch_off_stops_collection_and_is_audited(client, login_as, db):
