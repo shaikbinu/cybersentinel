@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./App";
 
@@ -340,25 +340,42 @@ describe("console", () => {
 
   it("manages integrations: switch, credentials never shown back, test connection", async () => {
     const puts: { url: string; body: unknown }[] = [];
+    const F = { required: true, help: "", min: null, max: null, default: null, options: [] };
     const wazuh = {
-      name: "wazuh", label: "Wazuh", category: "Endpoint and logs", about: "Alerts from Wazuh.", available: true, planned: null, notes: [],
+      name: "wazuh", template: "wazuh", label: "Wazuh", category: "Endpoint and logs", about: "Alerts from Wazuh.", available: true,
+      removable: false, planned: null, notes: [], egress: [], lookups: [], feed: false,
       fields: [
-        { key: "indexer_user", label: "Indexer user", secret: false, kind: "text", required: true, help: "", min: null, max: null },
-        { key: "indexer_password", label: "Indexer password", secret: true, kind: "password", required: true, help: "", min: null, max: null },
-        { key: "min_level", label: "Minimum rule level", secret: false, kind: "int", required: false, help: "", min: 3, max: 15 },
+        { ...F, key: "indexer_user", label: "Indexer user", secret: false, kind: "text", vault: true },
+        { ...F, key: "indexer_password", label: "Indexer password", secret: true, kind: "password", vault: true },
+        { ...F, key: "min_level", label: "Minimum rule level", secret: false, kind: "int", vault: false, required: false, min: 3, max: 15 },
       ],
       enabled: true, settings: { min_level: 5 }, secrets_set: ["indexer_password", "indexer_user"],
-      secret_updated_at: new Date(now).toISOString(), secret_updated_by: "admin", test_requested_at: null,
+      secret_updated_at: null, secret_updated_by: "deployment", test_requested_at: null,
       test_result: { ok: true, message: "Indexer and API reachable", at: new Date(now).toISOString(), requested_at: new Date(now).toISOString() },
       status: { last_success: new Date(now).toISOString(), last_attempt: null, last_error: null },
     };
-    const fortigate = { ...wazuh, name: "fortigate", label: "FortiGate", category: "Network", available: false, planned: "later", fields: [], status: null, test_result: null };
+    const vt = {
+      ...wazuh, name: "virustotal", template: "virustotal", label: "VirusTotal", category: "Threat intelligence", removable: true,
+      fields: [{ ...F, key: "api_key", label: "API key", secret: true, kind: "password", vault: true }], settings: {},
+      secrets_set: ["api_key"], secret_updated_by: "admin", test_result: null, lookups: ["ip"],
+      egress: [{ host: "www.virustotal.com", status: "pending" }], status: { last_success: null, last_attempt: null, last_error: null, lookups_24h: 0 },
+    };
+    const templates = [
+      { name: "abuseipdb", label: "AbuseIPDB", category: "Threat intelligence", about: "Abuse reports.", available: true, planned: null,
+        hosts: ["api.abuseipdb.com"], notes: [], lookups: ["ip"], feed: true, added: false,
+        fields: [{ ...F, key: "api_key", label: "AbuseIPDB API key", secret: true, kind: "password", vault: true },
+          { ...F, key: "per_day", label: "Lookups per day", secret: false, kind: "int", vault: false, required: false, default: 1000 }] },
+      { name: "fortigate", label: "FortiGate", category: "Network", about: "Firewall events.", available: false, planned: "later",
+        hosts: [], notes: [], fields: [], lookups: [], feed: false, added: false },
+    ];
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: ["dashboard.read", "connectors.manage"] } }),
-      "GET /api/v1/integrations": () => ({ status: 200, body: [wazuh, fortigate] }),
+      "GET /api/v1/integrations": () => ({ status: 200, body: { integrations: [wazuh, vt], templates } }),
       "PUT /api/v1/integrations/wazuh/enabled": (init) => { puts.push({ url: "enabled", body: JSON.parse(String(init?.body)) }); return { status: 200, body: {} }; },
       "PUT /api/v1/integrations/wazuh/credentials": (init) => { puts.push({ url: "credentials", body: JSON.parse(String(init?.body)) }); return { status: 200, body: {} }; },
       "POST /api/v1/integrations/wazuh/test": () => { puts.push({ url: "test", body: null }); return { status: 202, body: {} }; },
+      "POST /api/v1/integrations": (init) => { puts.push({ url: "add", body: JSON.parse(String(init?.body)) }); return { status: 201, body: {} }; },
+      "DELETE /api/v1/integrations/virustotal": () => { puts.push({ url: "remove", body: null }); return { status: 200, body: {} }; },
     };
     vi.spyOn(window, "confirm").mockReturnValue(true);
     window.history.pushState({}, "", "/integrations");
@@ -366,21 +383,68 @@ describe("console", () => {
     const card = await screen.findByRole("region", { name: "Wazuh" });
     expect(card).toHaveTextContent("Connected");
     expect(card).toHaveTextContent("Test passed");
-    expect(screen.getByRole("region", { name: "FortiGate" })).toHaveTextContent("Coming soon");
-    expect(screen.queryByRole("switch", { name: "Collect from FortiGate" })).toBeNull();
+    expect(card).not.toHaveTextContent("Remove");
     const pw = screen.getByLabelText("Indexer password");
     expect(pw).toHaveValue("");
-    expect(pw).toHaveAttribute("placeholder", "Set. Leave blank to keep it");
+    expect(pw).toHaveAttribute("placeholder", "Set at deployment. Leave blank to keep it");
+    const vtCard = screen.getByRole("region", { name: "VirusTotal" });
+    expect(vtCard).toHaveTextContent("Waiting for approval");
+    expect(vtCard).toHaveTextContent("www.virustotal.com · waiting for approval");
+    expect(vtCard).toHaveTextContent("35-egress.sh");
     const user = userEvent.setup();
     await user.type(pw, "n3w-pass");
-    await user.click(screen.getByRole("button", { name: "Save credentials" }));
+    await user.click(within(card).getByRole("button", { name: "Save credentials" }));
     await user.click(screen.getByRole("switch", { name: "Collect from Wazuh" }));
-    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    await user.click(within(card).getByRole("button", { name: "Test connection" }));
+    await user.click(within(vtCard).getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Add integration" }));
+    const add = screen.getByRole("region", { name: "Add integration" });
+    expect(within(add).getByRole("button", { name: "Add FortiGate" })).toBeDisabled();
+    await user.click(within(add).getByRole("button", { name: "Add AbuseIPDB" }));
+    expect(add).toHaveTextContent("internet access to api.abuseipdb.com");
+    expect(within(add).getByRole("button", { name: "Add" })).toBeDisabled();
+    await user.type(within(add).getByLabelText("AbuseIPDB API key"), "k-123");
+    await user.click(within(add).getByRole("button", { name: "Add" }));
     expect(puts).toEqual([
       { url: "credentials", body: { values: { indexer_password: "n3w-pass" } } },
       { url: "enabled", body: { enabled: false } },
       { url: "test", body: null },
+      { url: "remove", body: null },
+      { url: "add", body: { template: "abuseipdb", values: { per_day: 1000 }, credentials: { api_key: "k-123" } } },
     ]);
+  });
+
+  it("looks up an incident's indicators, sending only the indicator", async () => {
+    const posted: unknown[] = [];
+    const inc = { id: 7, title: "Brute force", severity: "high", status: "new", rule: "high_level", summary: "", agent_name: "web01",
+      src_ip: "203.0.113.50", mitre_ids: [], alert_count: 1, first_seen: new Date(now).toISOString(), last_seen: new Date(now).toISOString(),
+      assignee: null, resolution: null, created_by: "system", created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(), closed_at: null };
+    let results: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/7": () => ({ status: 200, body: { incident: inc, alerts: [], notes: [] } }),
+      "GET /api/v1/incidents/7/ai-summary": () => ({ status: 200, body: null }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [] } }),
+      "GET /api/v1/intel/lookups/incident/7": () => ({ status: 200, body: {
+        services: [{ name: "virustotal", label: "VirusTotal", kinds: ["ip"] }],
+        indicators: [{ kind: "ip", value: "203.0.113.50", results }] } }),
+      "POST /api/v1/intel/lookups": (init) => {
+        posted.push(JSON.parse(String(init?.body)));
+        results = [{ id: 1, provider: "virustotal", provider_label: "VirusTotal", kind: "ip", value: "203.0.113.50", status: "ok",
+          verdict: "malicious", summary: "5 of 90 vendors flag it as malicious", link: "https://www.virustotal.com/gui/ip-address/203.0.113.50",
+          requested_at: new Date(now).toISOString(), done_at: new Date(now).toISOString(), trigger: "user" }];
+        return { status: 202, body: {} };
+      },
+    };
+    window.history.pushState({}, "", "/incidents?id=7");
+    render(<App />);
+    const panel = await screen.findByRole("region", { name: "Indicators" });
+    expect(panel).toHaveTextContent("sends only the indicator itself to VirusTotal");
+    await userEvent.click(within(panel).getByRole("button", { name: "Look up 203.0.113.50" }));
+    expect(posted).toEqual([{ value: "203.0.113.50", incident_id: 7 }]);
+    expect(await within(panel).findByText("VirusTotal: Malicious")).toBeInTheDocument();
   });
 
   it("shows threat intelligence matches and looks up an indicator", async () => {

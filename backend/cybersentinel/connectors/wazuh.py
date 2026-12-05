@@ -398,6 +398,14 @@ def healthy() -> bool:
     return last is not None and datetime.now(UTC) - last < timedelta(minutes=15)
 
 
+def _note_deployed(creds: dict) -> None:
+    """Credentials written by deploy step 31 show as "set at deployment" on the Integrations page (names only)."""
+    from .. import integrations
+    from ..db import _sessionmaker
+    with _sessionmaker()() as db:
+        integrations.note_stored_fields(db, NAME, [k for k in creds if creds.get(k)])
+
+
 def _creds() -> dict:
     c = read_kv("connectors/wazuh")
     missing = [k for k in ("indexer_user", "indexer_password", "indexer_fingerprint",
@@ -452,6 +460,7 @@ def main(argv: list[str]) -> int:
                 continue
             if state["creds"] is None:
                 state["creds"] = _creds()   # kept in memory only; re-read after a failure or a credential change
+                _note_deployed(state["creds"])
             due = time.monotonic() - last_agents >= s.wazuh_agents_minutes * 60
             detail = run_once(state["creds"], agents=due)
             if due:

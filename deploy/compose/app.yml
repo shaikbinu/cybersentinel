@@ -39,6 +39,7 @@ services:
       # Integrations page: the API's own AppRole writes connector credentials to OpenBao (step 34)
       CS_BAO_ROLE_ID_FILE: /run/secrets/api_bao_role_id
       CS_BAO_SECRET_ID_FILE: /run/secrets/api_bao_secret_id
+      CS_INTERNAL_DOMAINS: ${CS_INTERNAL_DOMAINS:-}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
@@ -54,7 +55,8 @@ services:
     pids_limit: 512
 
   # Threat-intelligence feed worker: CISA KEV and NVD through the Squid egress proxy (allowlisted for this
-  # container's fixed address only, see deploy/config/squid/intel-feeds.txt). Same image as the API.
+  # container's fixed address only, see deploy/config/squid/intel-feeds.txt), plus the services added on the
+  # Integrations page once each host is approved on the server (step 35). Same image as the API.
   intel:
     <<: *hardening
     image: cybersentinel/api:local
@@ -74,11 +76,17 @@ services:
       CS_FEED_INDICATORS: ${CS_FEED_INDICATORS:-true}
       CS_MISP_URL: http://misp-web:8080
       CS_MISP_KEY_FILE: /run/secrets/misp_api_key
+      # Integrations page: read-only AppRole for the credentials of added services (step 34)
+      CS_BAO_ROLE_ID_FILE: /run/secrets/intel_bao_role_id
+      CS_BAO_SECRET_ID_FILE: /run/secrets/intel_bao_secret_id
+      CS_INTERNAL_DOMAINS: ${CS_INTERNAL_DOMAINS:-}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
       - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
       - /opt/cybersentinel/secrets/misp_api_key:/run/secrets/misp_api_key:ro
+      - /opt/cybersentinel/secrets/intel_bao_role_id:/run/secrets/intel_bao_role_id:ro
+      - /opt/cybersentinel/secrets/intel_bao_secret_id:/run/secrets/intel_bao_secret_id:ro
       - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
     networks:
       cs_app: { ipv4_address: 172.31.20.30 }

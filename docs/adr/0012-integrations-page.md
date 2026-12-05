@@ -29,3 +29,27 @@ Status: accepted, 5 Dec 2026 (requested by SB; built as its own PR before module
 - Each future connector (modules 7 and 8) adds a catalogue entry, answers tests and honours the switch; it gets
   credentials from the console instead of a per-connector deploy step.
 - Step 31 (Wazuh credentials by shell prompt) still works; both write the same OpenBao path.
+
+## Extension (5 Dec 2026, SB): add, edit, remove; outside services; indicator lookups
+
+- **Templates**: "Add integration" offers VirusTotal, AlienVault OTX, AbuseIPDB, abuse.ch (ThreatFox, MalwareBazaar,
+  URLhaus) and a generic indicator feed by HTTPS URL (one per line or a CSV column; several may be added). Syslog
+  devices, FortiGate, SentinelOne, Microsoft 365, Clear NDR and Active Directory are listed as coming soon until their
+  collectors exist. Every integration, built-in feeds included, can be edited (settings, fetch interval, API key) and
+  tested; added ones can be removed, which deletes the OpenBao secret (all versions) and the indicators they
+  imported. Built-in sources can only be switched off. Migration 0013.
+- **Egress stays a server decision**: each template has fixed hostnames; a feed URL must be https on port 443 with a
+  public host name. Adding one only records a request in `core.egress_hosts`. Step 35 lists waiting hosts and an
+  administrator types `yes` on the server; approved hosts go to `integration-egress.txt` (server only, not in the
+  repository) which Squid allows for the intel worker's address only. The API never writes proxy configuration and
+  nothing runs privileged in the background. Approvals and refusals are audited.
+- **Indicator lookups**: an analyst (`incidents.write`) clicks "Look up" on an incident's IP address or file hash.
+  Only the indicator value is sent; internal and reserved addresses, single-label names, internal suffixes and the
+  organisation's domains (`CS_INTERNAL_DOMAINS`, default the parent domain of `CS_FQDN`) are refused before
+  anything is queued. The intel worker performs the lookup within the per-minute and per-day limits set per service
+  (free-plan limits by default), caches results for 24 hours (`intel.lookups`) and audits each request. Automatic
+  lookups of new incidents' public source addresses are available per service and off by default.
+- **Credentials**: the intel worker gets its own AppRole `cs-intel` (step 34), which reads `kv/connectors/*` but is
+  denied the Wazuh path; the API's role may also delete metadata under `kv/metadata/connectors/*`.
+- **Credentials set at deployment** (Wazuh, step 31) are shown as "Set at deployment" once the worker has loaded them
+  (field names only).

@@ -1,11 +1,13 @@
 # ruff: noqa: E501
 """Integrations page: switches, credentials into OpenBao (never returned), settings, connection tests."""
 
+from datetime import UTC, datetime
+
 import pytest
 
-from cybersentinel import feeds, integrations
+from cybersentinel import egress, feeds, integrations, providers, sources, vault
 from cybersentinel.connectors import wazuh
-from cybersentinel.models import AuditLog, Integration
+from cybersentinel.models import Alert, AuditLog, FeedStatus, Incident, IncidentAlert, Indicator, Integration, Lookup
 from cybersentinel.routers import integrations as router
 
 H = {"X-CS-Request": "1"}
@@ -27,9 +29,13 @@ def test_catalogue_and_permissions(client, login_as):
     assert client.get("/api/v1/integrations").status_code == 403
     client.post("/api/v1/auth/logout", headers=H)
     login_as(["platform_admin"])
-    cards = {c["name"]: c for c in client.get("/api/v1/integrations").json()}
-    assert cards["wazuh"]["available"] and cards["wazuh"]["enabled"]
-    assert not cards["fortigate"]["available"] and cards["fortigate"]["planned"] == "module 8"
+    page = client.get("/api/v1/integrations").json()
+    cards = {c["name"]: c for c in page["integrations"]}
+    assert cards["wazuh"]["available"] and cards["wazuh"]["enabled"] and not cards["wazuh"]["removable"]
+    templates = {t["name"]: t for t in page["templates"]}
+    assert templates["virustotal"]["hosts"] == ["www.virustotal.com"] and templates["virustotal"]["available"]
+    assert not templates["fortigate"]["available"] and "wazuh" not in templates
+    assert client.post("/api/v1/integrations", headers=H, json={"template": "fortigate"}).status_code == 409
     assert client.put("/api/v1/integrations/fortigate/enabled", headers=H, json={"enabled": True}).status_code == 409
 
 
@@ -75,7 +81,7 @@ def test_connection_test_and_certificate_trust(client, login_as, db, kv, monkeyp
     fp = {"indexer_fingerprint": "a" * 64, "api_fingerprint": "b" * 64}
     monkeypatch.setattr(wazuh, "connection_test", lambda: (False, "The indexer certificate differs", {"presented": fp, "pinned_match": False}))
     assert wazuh._control({}) is True
-    card = next(c for c in client.get("/api/v1/integrations").json() if c["name"] == "wazuh")
+    card = next(c for c in client.get("/api/v1/integrations").json()["integrations"] if c["name"] == "wazuh")
     assert card["test_result"]["ok"] is False and card["test_result"]["presented"] == fp
     db.expire_all()
     assert integrations.take_test(db, "wazuh") is None                          # answered once
@@ -93,9 +99,137 @@ def test_feed_switches_and_tests(db, monkeypatch):
     feeds.run_once()
     assert ran == ["feodo", "spamhaus_drop"]
     r = integrations.row(db, "misp")
-    from datetime import UTC, datetime
     r.test_requested_at = datetime.now(UTC)
     db.commit()
     feeds.answer_tests()
     db.expire_all()
     assert db.get(Integration, "misp").test_result["ok"] is False   # MISP not set up here
+
+
+def test_wazuh_credentials_set_at_deployment(db):
+    integrations.note_stored_fields(db, "wazuh", ["indexer_user", "indexer_password"])
+    r = db.get(Integration, "wazuh")
+    assert r.secret_fields == ["indexer_password", "indexer_user"] and r.secret_updated_by == "deployment"
+    integrations.note_stored_fields(db, "wazuh", ["api_user"])        # never overwrites what the page set
+    assert db.get(Integration, "wazuh").secret_fields == ["indexer_password", "indexer_user"]
+
+
+def test_add_edit_and_remove_from_a_template(client, login_as, db, kv, monkeypatch):
+    removed: list[str] = []
+    monkeypatch.setattr(router, "delete_kv", removed.append)
+    login_as(["platform_admin"])
+    assert client.post("/api/v1/integrations", headers=H, json={"template": "virustotal"}).status_code == 400  # key
+    r = client.post("/api/v1/integrations", headers=H,
+                    json={"template": "virustotal", "credentials": {"api_key": "vt-Secret-1"}, "values": {"per_day": 400}})
+    assert r.status_code == 201, r.text
+    card = r.json()
+    assert card["name"] == "virustotal" and card["removable"] and card["secrets_set"] == ["api_key"]
+    assert "vt-Secret" not in r.text and kv["connectors/virustotal"] == {"api_key": "vt-Secret-1"}
+    assert card["egress"] == [{"host": "www.virustotal.com", "status": "pending"}]
+    assert card["settings"]["per_day"] == 400 and card["settings"]["per_minute"] == 4 and card["settings"]["lookups"] == 1
+    assert client.post("/api/v1/integrations", headers=H,
+                       json={"template": "virustotal", "credentials": {"api_key": "x"}}).status_code == 409
+    log = db.query(AuditLog).filter(AuditLog.action == "integration.add").one()
+    assert "vt-Secret" not in str(log.details) and log.details["hosts"] == ["www.virustotal.com"]
+    # edit: name and limits
+    r = client.put("/api/v1/integrations/virustotal/settings", headers=H, json={"values": {"label": "VT premium", "per_minute": 500}})
+    assert r.status_code == 200 and r.json()["label"] == "VT premium" and r.json()["settings"]["per_minute"] == 500
+    assert client.put("/api/v1/integrations/wazuh/settings", headers=H, json={"values": {"label": "x"}}).status_code == 400
+    # built-in feeds are editable too
+    r = client.put("/api/v1/integrations/indicator_feeds/settings", headers=H, json={"values": {"interval_minutes": 120}})
+    assert r.status_code == 200 and r.json()["settings"]["interval_minutes"] == 120
+    assert client.delete("/api/v1/integrations/wazuh", headers=H).status_code == 409
+    db.add(Indicator(source="virustotal", kind="ip", value="203.0.113.9", description="x", severity="high",
+                     first_seen=datetime.now(UTC), last_seen=datetime.now(UTC)))
+    db.commit()
+    assert client.delete("/api/v1/integrations/virustotal", headers=H).status_code == 200
+    assert removed == ["connectors/virustotal"] and db.query(Indicator).filter(Indicator.source == "virustotal").count() == 0
+    assert db.query(AuditLog).filter(AuditLog.action == "integration.remove").count() == 1
+
+
+def test_feed_url_is_checked_and_needs_egress_approval(client, login_as, db, monkeypatch, capsys):
+    login_as(["platform_admin"])
+    for bad in ("http://lists.example.org/bad.txt", "https://198.51.100.7/list.txt", "https://u:p@lists.example.org/x",
+                "https://lists.example.org:8443/x"):
+        assert client.post("/api/v1/integrations", headers=H, json={"template": "feed", "values": {"url": bad}}).status_code == 400
+    r = client.post("/api/v1/integrations", headers=H, json={"template": "feed", "label": "Partner list",
+                                                               "values": {"url": "https://lists.example.org/bad.txt"}})
+    assert r.status_code == 201 and r.json()["name"] == "feed-1" and r.json()["label"] == "Partner list"
+    assert client.post("/api/v1/integrations", headers=H,
+                       json={"template": "feed", "values": {"url": "https://lists.example.org/two.txt"}}).json()["name"] == "feed-2"
+    monkeypatch.setattr(providers, "feed_fetch", lambda creds, st: b"# list\n203.0.113.5\n10.1.2.3\nevil.example.com\n" + b"a" * 64 + b"\n")
+    assert sources.run_feed(db, "feed-1") is False                        # not approved yet: nothing is fetched
+    assert "egress approval" in db.get(FeedStatus, "feed-1").last_error
+    assert egress.main(["decide", "lists.example.org", "approved", "root"]) == 0
+    capsys.readouterr()
+    egress.main(["approved"])
+    assert capsys.readouterr().out == "lists.example.org\n"
+    db.expire_all()
+    assert sources.run_feed(db, "feed-1") is True
+    got = {(i.kind, i.value) for i in db.query(Indicator).filter(Indicator.source == "feed-1")}
+    assert got == {("ip", "203.0.113.5"), ("domain", "evil.example.com"), ("sha256", "a" * 64)}   # internal 10.x dropped
+    assert db.query(AuditLog).filter(AuditLog.action == "egress.approved").count() == 1
+
+
+def _alert_incident(db, ip):
+    now = datetime.now(UTC)
+    a = Alert(source="wazuh", external_id=f"x/{ip}", ts=now, severity="high", level=12, rule_id="1", rule_description="r",
+              rule_groups=[], mitre_ids=[], mitre_tactics=[], agent_name="web01", src_ip=ip,
+              raw={"syscheck": {"sha256_after": "b" * 64}, "full_log": "secret log line"})
+    inc = Incident(title="t", severity="high", status="new", rule="high_level", dedup_key=f"k{ip}", summary="",
+                   src_ip=ip, mitre_ids=[], alert_count=1, first_seen=now, last_seen=now)
+    db.add_all([a, inc])
+    db.flush()
+    db.add(IncidentAlert(incident_id=inc.id, alert_id=a.id))
+    db.commit()
+    return inc
+
+
+def test_lookups_send_only_the_indicator_within_limits(client, login_as, db, kv, monkeypatch):
+    login_as(["platform_admin"])
+    client.post("/api/v1/integrations", headers=H, json={"template": "virustotal", "credentials": {"api_key": "k"},
+                                                         "values": {"per_minute": 1, "auto_lookup": 1}})
+    egress.main(["decide", "www.virustotal.com", "approved", "root"])
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_analyst"])
+    inc = _alert_incident(db, "203.0.113.50")
+    assert client.post("/api/v1/intel/lookups", headers=H, json={"value": "10.0.0.5"}).status_code == 400
+    assert client.post("/api/v1/intel/lookups", headers=H, json={"value": "fileserver.local"}).status_code == 400
+    obs = client.get(f"/api/v1/intel/lookups/incident/{inc.id}").json()
+    assert {(i["kind"], i["value"]) for i in obs["indicators"]} == {("ip", "203.0.113.50"), ("sha256", "b" * 64)}
+    assert obs["services"][0]["label"] == "VirusTotal"
+    r = client.post("/api/v1/intel/lookups", headers=H, json={"value": "203.0.113.50", "incident_id": inc.id})
+    assert r.status_code == 202 and r.json()["results"][0]["status"] == "pending"
+    client.post("/api/v1/intel/lookups", headers=H, json={"value": "b" * 64})
+    sent: list[tuple] = []
+
+    def fake(creds, kind, value):
+        sent.append((kind, value))
+        return {"verdict": "malicious", "summary": "5 of 90 vendors", "link": "https://www.virustotal.com/gui/x"}
+    monkeypatch.setitem(providers.LOOKUP, "virustotal", fake)
+    monkeypatch.setattr(vault, "read_kv", lambda path: kv[path])
+    db.expire_all()
+    assert sources.process_lookups(db) == 1                              # 1 per minute: the second one waits
+    assert sent == [("ip", "203.0.113.50")]
+    res = client.get("/api/v1/intel/lookups", params={"value": "203.0.113.50"}).json()["results"][0]
+    assert res["verdict"] == "malicious" and res["status"] == "ok" and res["provider_label"] == "VirusTotal"
+    # cached for 24 hours: asking again queues nothing
+    client.post("/api/v1/intel/lookups", headers=H, json={"value": "203.0.113.50"})
+    assert db.query(Lookup).filter(Lookup.value == "203.0.113.50").count() == 1
+    logs = db.query(AuditLog).filter(AuditLog.action == "intel.lookup").all()
+    assert len(logs) == 2 and "secret log line" not in str([x.details for x in logs])
+    # automatic lookups use the same queue and limits
+    db.query(Lookup).delete()
+    db.commit()
+    assert sources.auto_lookups(db) == 1
+    assert db.query(Lookup).filter(Lookup.trigger == "auto").one().value == "203.0.113.50"
+
+
+def test_lookup_classify():
+    from cybersentinel import lookups
+    assert lookups.classify(" 8.8.8.8 ") == ("ip", "8.8.8.8")
+    assert lookups.classify("Evil.Example.COM.") == ("domain", "evil.example.com")
+    assert lookups.classify("D41D8CD98F00B204E9800998ECF8427E") == ("md5", "d41d8cd98f00b204e9800998ecf8427e")
+    for bad in ("192.168.1.1", "fe80::1", "dc01", "host.corp", "x" * 300, "not an indicator"):
+        with pytest.raises(lookups.NotAllowed):
+            lookups.classify(bad)

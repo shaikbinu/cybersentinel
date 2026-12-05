@@ -380,3 +380,41 @@ class Integration(Base):
     test_result: Mapped[dict | None] = mapped_column(JSONB)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_by: Mapped[str] = mapped_column(String(64), default="system")
+    template: Mapped[str | None] = mapped_column(String(32))     # set for integrations added on the page
+    label: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(String(64))
+
+
+class EgressHost(Base):
+    """An internet destination an integration needs; approved on the server (step 35), never from the console."""
+    __tablename__ = "egress_hosts"
+    __table_args__ = {"schema": "core"}
+
+    host: Mapped[str] = mapped_column(String(253), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    requested_by: Mapped[str] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+
+
+class Lookup(Base):
+    """One indicator looked up at one service (enrichment). Only the indicator value leaves the deployment."""
+    __tablename__ = "lookups"
+    __table_args__ = {"schema": "intel"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16))
+    value: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    trigger: Mapped[str] = mapped_column(String(8), default="user")
+    incident_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("events.incidents.id", ondelete="SET NULL"))
+    requested_by: Mapped[str] = mapped_column(String(64))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verdict: Mapped[str | None] = mapped_column(String(16))
+    summary: Mapped[str | None] = mapped_column(String(300))
+    details: Mapped[dict] = mapped_column(JSONB, default=dict)
+    link: Mapped[str | None] = mapped_column(String(500))

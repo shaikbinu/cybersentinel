@@ -281,7 +281,7 @@ def healthy() -> bool:
         last = db.execute(select(func.max(FeedStatus.last_attempt))).scalar_one_or_none()
     finally:
         db.close()
-    window = timedelta(minutes=max(15, get_settings().feed_interval_minutes) * 2 + 15)
+    window = timedelta(seconds=max(_group_intervals().values(), default=3600) * 2 + 900)
     return last is not None and datetime.now(UTC) - last < window
 
 
@@ -294,20 +294,59 @@ def main(argv: list[str]) -> int:
         for k, v in result.items():
             print(f"{k}: {v}")
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
-    from . import integrations
-    interval = max(15, get_settings().feed_interval_minutes) * 60
-    next_run = 0.0
+    from . import integrations, sources
+    last: dict[str, float] = {}      # monotonic time of each integration's last fetch (failed ones retry sooner)
+    last_auto = 0.0
     while True:
         try:
             answer_tests()
         except Exception as exc:  # noqa: BLE001 (a failed test must not stop the worker)
             log.warning("connection test failed: %s", exc)
-        if time.monotonic() >= next_run:
-            result = run_once()
-            # After a failure (for example the proxy restarting during a deploy) try again in 5 minutes.
-            ok = all(v.startswith("ok") for v in result.values())
-            next_run = time.monotonic() + (interval if ok else min(interval, RETRY_SECONDS))
-        integrations.wait(max(1.0, next_run - time.monotonic()), tuple(GROUPS))
+        now = time.monotonic()
+        for group, interval in _group_intervals().items():
+            if now - last.get(group, -1e12) >= interval:
+                result = run_once(GROUPS[group])
+                ok = all(v.startswith("ok") for v in result.values())
+                # After a failure (for example the proxy restarting during a deploy) try again in 5 minutes.
+                last[group] = now if ok else now - interval + min(interval, RETRY_SECONDS)
+        _added_round(last)
+        if time.monotonic() - last_auto >= 60:
+            last_auto = time.monotonic()
+            _safe(lambda db: sources.auto_lookups(db), "automatic lookups")
+        integrations.wait(30, None, step=2, lookups=True)
+
+
+def _group_intervals() -> dict[str, float]:
+    """Built-in feed groups that are switched on, with their fetch interval (Integrations page, else site.env)."""
+    from . import integrations
+    from .db import _sessionmaker
+    default = max(15, get_settings().feed_interval_minutes)
+    with _sessionmaker()() as db:
+        return {g: max(15, int(integrations.settings(db, g).get("interval_minutes") or default)) * 60
+                for g in GROUPS if integrations.enabled(db, g)}
+
+
+def _safe(fn, what: str):
+    from .db import _sessionmaker
+    with _sessionmaker()() as db:
+        try:
+            return fn(db)
+        except Exception as exc:  # noqa: BLE001 (keep the worker running)
+            db.rollback()
+            log.warning("%s failed: %s", what, exc)
+            return None
+
+
+def _added_round(last: dict[str, float]) -> None:
+    """Integrations added on the page: tests, waiting lookups and scheduled imports."""
+    from . import sources
+    _safe(sources.answer_tests, "tests of added integrations")
+    _safe(sources.process_lookups, "indicator lookups")
+    now = time.monotonic()
+    for name in _safe(lambda db: sources.feeds_due(db, last, now), "feed schedule") or []:
+        ok = _safe(lambda db, n=name: sources.run_feed(db, n), f"feed {name}")
+        interval = _safe(lambda db, n=name: sources.interval(db, n), "feed interval") or RETRY_SECONDS
+        last[name] = now if ok else now - interval + min(interval, RETRY_SECONDS)   # retry a failure in 5 minutes
 
 
 if __name__ == "__main__":

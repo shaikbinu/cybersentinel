@@ -89,3 +89,16 @@ def write_kv(path: str, values: dict, merge: bool = True) -> list[str]:
         return sorted(current)
     finally:
         _revoke(token)
+
+
+def delete_kv(path: str) -> None:
+    """Remove a KV v2 secret with all its versions (an integration removed on the Integrations page)."""
+    token = _login()
+    try:
+        try:
+            _call("DELETE", f"kv/metadata/{path}", token=token)
+        except VaultError as e:
+            if "404" not in str(e):
+                raise
+    finally:
+        _revoke(token)

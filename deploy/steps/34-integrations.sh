@@ -3,9 +3,11 @@
 #  - asks for an OpenBao administrator login (hidden prompt; nothing is echoed or written in clear)
 #  - creates the API's own AppRole "cs-api": it may write and read kv/connectors/* only (credentials entered on the
 #    Integrations page; the console never shows them back), and only from the data network
+#  - creates the intel worker's AppRole "cs-intel": it may read kv/connectors/* except Wazuh (API keys of services
+#    added on the Integrations page, such as VirusTotal), from the data network only
 #  - creates the Wazuh connector's read-only AppRole if it does not exist yet, so Wazuh can be set up from the
 #    console without step 31
-# Run once, then step 30. Re-running is safe; it issues new secret ids.
+# Run once, then step 30. Re-running is safe; it issues new secret ids and updates the policies.
 source "$(dirname "$0")/../lib/common.sh"
 require_root; load_site
 
@@ -26,18 +28,27 @@ approle() { # name policy-file-content
     secret_id_ttl=0 secret_id_bound_cidrs="$CS_NET_DATA" token_bound_cidrs="$CS_NET_DATA" >/dev/null
 }
 
-approle cs-api 'path "kv/data/connectors/*" { capabilities = ["create", "update", "read"] }'
 umask 077
-bn read -field=role_id auth/approle/role/cs-api/role-id > "$CS_SECRETS/api_bao_role_id"
-bn write -f -field=secret_id auth/approle/role/cs-api/secret-id > "$CS_SECRETS/api_bao_secret_id"
-chmod 0444 "$CS_SECRETS/api_bao_role_id" "$CS_SECRETS/api_bao_secret_id"   # protected by the 0700 secrets directory
-ok "AppRole cs-api created (writes and reads kv/connectors/* only, from the data network only)"
+issue() { # name file-prefix: write the role id and a new secret id (0444, inside the 0700 secrets directory)
+  bn read -field=role_id "auth/approle/role/$1/role-id" > "$CS_SECRETS/${2}_role_id"
+  bn write -f -field=secret_id "auth/approle/role/$1/secret-id" > "$CS_SECRETS/${2}_secret_id"
+  chmod 0444 "$CS_SECRETS/${2}_role_id" "$CS_SECRETS/${2}_secret_id"
+}
+
+# Removing an integration on the page deletes its secret with all versions (metadata delete).
+approle cs-api 'path "kv/data/connectors/*" { capabilities = ["create", "update", "read"] }
+path "kv/metadata/connectors/*" { capabilities = ["delete"] }'
+issue cs-api api_bao
+ok "AppRole cs-api ready (writes, reads and removes kv/connectors/* only, from the data network only)"
+
+approle cs-intel 'path "kv/data/connectors/*" { capabilities = ["read"] }
+path "kv/data/connectors/wazuh" { capabilities = ["deny"] }'
+issue cs-intel intel_bao
+ok "AppRole cs-intel ready (reads API keys of added services; never the Wazuh credentials)"
 
 if [[ ! -s $CS_SECRETS/wazuh_role_id || ! -s $CS_SECRETS/wazuh_secret_id ]]; then
   approle cs-wazuh 'path "kv/data/connectors/wazuh" { capabilities = ["read"] }'
-  bn read -field=role_id auth/approle/role/cs-wazuh/role-id > "$CS_SECRETS/wazuh_role_id"
-  bn write -f -field=secret_id auth/approle/role/cs-wazuh/secret-id > "$CS_SECRETS/wazuh_secret_id"
-  chmod 0444 "$CS_SECRETS/wazuh_role_id" "$CS_SECRETS/wazuh_secret_id"
+  issue cs-wazuh wazuh
   ok "AppRole cs-wazuh created (reads kv/connectors/wazuh only)"
 else
   ok "AppRole cs-wazuh already set up (step 31)"

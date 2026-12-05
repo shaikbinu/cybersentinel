@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
+import { IndicatorLookups } from "./IndicatorLookups";
 
 // Incidents are opened automatically only by level 12+ alerts and by the correlation rules; suppressed alerts never
 // open one. Analysts triage them here: status, owner, notes. Every change is written to the audit log.
@@ -160,6 +161,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         )}
 
         <AiSummary id={id} />
+        <IndicatorLookups id={id} />
 
         <h3>Timeline</h3>
         <ol className="timeline">

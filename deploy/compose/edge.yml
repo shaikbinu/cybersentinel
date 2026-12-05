@@ -42,6 +42,7 @@ services:
       - /opt/cybersentinel/config/squid/squid.conf:/etc/squid/squid.conf:ro
       - /opt/cybersentinel/config/squid/allowlist.txt:/etc/squid/allowlist.txt:ro
       - /opt/cybersentinel/config/squid/intel-feeds.txt:/etc/squid/intel-feeds.txt:ro
+      - /opt/cybersentinel/config/squid/integration-egress.txt:/etc/squid/integration-egress.txt:ro
       - /opt/cybersentinel/config/squid/misp-feeds.txt:/etc/squid/misp-feeds.txt:ro
       - /opt/cybersentinel/config/squid/ollama-registry.txt:/etc/squid/ollama-registry.txt:ro
     tmpfs: ["/run/squid:uid=13,gid=13", "/var/spool/squid:uid=13,gid=13"]

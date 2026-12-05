@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 2 Integrations page acceptance checks.
+# Phase 2 Integrations page acceptance checks (switches, credentials, tests, added services, egress approval).
 # Run on VM2 after step 34 and step 30:  sudo deploy/verify/phase2-integrations-checks.sh
 source "$(dirname "$0")/../lib/common.sh"
 require_root; load_site
@@ -23,7 +23,27 @@ except vault.VaultError as e:
 else:
     raise SystemExit('read allowed')"
 
+chk "intel worker AppRole files present"        sh -c "[ -s $CS_SECRETS/intel_bao_role_id ] && [ -s $CS_SECRETS/intel_bao_secret_id ]"
+chk "intel worker cannot read Wazuh credentials" docker exec cs-intel python -c "
+from cybersentinel import vault
+try:
+    vault.read_kv('connectors/wazuh')
+except vault.VaultError as e:
+    assert '403' in str(e), e
+else:
+    raise SystemExit('read allowed')"
+
+echo "== Egress approval"
+chk "proxy has the integration allowlist"      sh -c "docker exec cs-squid grep -q integration_egress /etc/squid/squid.conf && [ -f $CS_CONFIG/squid/integration-egress.txt ]"
+chk "approval list readable on the server"     docker exec cs-api python -m cybersentinel.egress list
+chk "console cannot write the allowlist"       sh -c "! docker exec cs-api test -e /etc/squid/integration-egress.txt"
+
 echo "== Integrations"
+chk "Wazuh credentials shown as set"            py "
+from cybersentinel.db import _sessionmaker
+from cybersentinel.models import Integration
+r = _sessionmaker()().get(Integration, 'wazuh')
+assert r is not None and r.secret_fields, 'not recorded yet'"
 chk "catalogue lists Wazuh and the feeds"       py "
 from cybersentinel import integrations as ig
 assert {'wazuh', 'public_feeds', 'indicator_feeds', 'misp'} <= set(ig.BY_NAME)"
@@ -58,15 +78,16 @@ else:
 
 echo "== Console and API"
 chk "Integrations API needs sign-in (401)"      sh -c "[ \$(curl -s -o /dev/null -w '%{http_code}' --resolve '$CS_FQDN:443:$CS_HOST_IP' $url/api/v1/integrations) = 401 ]"
-chk "console has the Integrations page"         sh -c "grep -rqs 'Trust these certificates' /opt/cybersentinel/console/assets"
+chk "Lookups API needs sign-in (401)"           sh -c "[ \$(curl -s -o /dev/null -w '%{http_code}' --resolve '$CS_FQDN:443:$CS_HOST_IP' $url/api/v1/intel/lookups?value=8.8.8.8) = 401 ]"
+chk "console has the Integrations page"         sh -c "grep -rqs 'Add integration' /opt/cybersentinel/console/assets"
 
 echo
 py "
 from cybersentinel import integrations as ig
 from cybersentinel.db import _sessionmaker
 db = _sessionmaker()()
-for k in ig.CATALOGUE:
-    if k.available: print(f\"{k.label}: {'on' if ig.enabled(db, k.name) else 'off'}\")
+for n, k, r in ig.instances(db):
+    print(f\"{(r.label if r and r.label else k.label)}: {'on' if ig.enabled(db, n) else 'off'}\")
 " 2>/dev/null || true
 echo "Result: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

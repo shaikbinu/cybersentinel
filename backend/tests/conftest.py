@@ -66,7 +66,7 @@ def clean(database):
         c.execute(text("TRUNCATE core.sessions, core.user_roles, core.users, audit.audit_log, intel.feed_items, "
                        "intel.feed_status, intel.indicators, events.incident_notes, events.incident_alerts, "
                        "events.incidents, events.alerts, assets.endpoints, core.connector_status, core.ai_requests, "
-                       "core.integrations, "
+                       "core.integrations, core.egress_hosts, intel.lookups, "
                        "intel.knowledge_docs, intel.knowledge_chunks "
                        "RESTART IDENTITY"))
     eng.dispose()

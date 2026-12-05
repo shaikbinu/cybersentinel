@@ -7,14 +7,16 @@ settings, credentials kept in OpenBao only (kv/connectors/<name>; the console ne
 `enabled()`, `take_test()` and `report_test()`; the API changes the rows (audited).
 """
 
+import re
 import time
+import urllib.parse
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import ConnectorStatus, FeedStatus, Integration
+from .models import ConnectorStatus, EgressHost, FeedStatus, Integration, Lookup
 
 
 @dataclass(frozen=True)
@@ -22,11 +24,18 @@ class Field:
     key: str
     label: str
     secret: bool = False
-    kind: str = "text"          # text | password | int
+    kind: str = "text"          # text | password | int | bool | select | url
     required: bool = True
     help: str = ""
     min: int | None = None
     max: int | None = None
+    vault: bool | None = None   # stored in OpenBao; default: secret fields only
+    default: str | int | None = None
+    options: tuple[str, ...] = ()
+
+    @property
+    def in_vault(self) -> bool:
+        return self.secret if self.vault is None else self.vault
 
 
 @dataclass(frozen=True)
@@ -41,29 +50,101 @@ class Kind:
     worker: str = ""                      # container that answers tests
     planned: str = ""                     # when not available yet
     notes: tuple[str, ...] = field(default=())
+    addable: bool = False                 # a template on "Add integration" (removable), not built in
+    multiple: bool = False                # may be added more than once (generic feeds)
+    hosts: tuple[str, ...] = ()           # fixed internet destinations (egress approval on the server)
+    lookup_kinds: tuple[str, ...] = ()    # indicator kinds this service can look up
+    feed: bool = False                    # can import indicators on a schedule
 
+
+def _interval(default: int, help: str = "") -> Field:
+    return Field("interval_minutes", "Fetch every (minutes)", kind="int", required=False, min=15, max=10080,
+                 default=default, help=help)
+
+
+_LOOKUP_FIELDS = (
+    Field("lookups", "Use for indicator lookups", kind="bool", required=False, default=1,
+          help="Analysts can look up an IP, domain or file hash from an incident. Only the indicator is sent."),
+    Field("auto_lookup", "Look up new incidents automatically", kind="bool", required=False, default=0,
+          help="Public IP addresses of new incidents are looked up without a click, within the limits below."),
+)
+
+
+def _limits(per_minute: int, per_day: int) -> tuple[Field, ...]:
+    return (Field("per_minute", "Lookups per minute", kind="int", required=False, min=1, max=1000, default=per_minute),
+            Field("per_day", "Lookups per day", kind="int", required=False, min=1, max=1000000, default=per_day,
+                  help="Match your plan with the service; the free plan's limits are the default."))
+
+
+_NOT_SENT = "Only the indicator itself is sent (an IP address, domain or file hash): never logs, host names or user names."
 
 CATALOGUE: tuple[Kind, ...] = (
     Kind("wazuh", "Wazuh", "Endpoint and SIEM", "Alerts and agents from the Wazuh indexer and manager API, read-only.",
          True, (
-             Field("indexer_user", "Indexer user (read-only)"),
+             Field("indexer_user", "Indexer user (read-only)", vault=True),
              Field("indexer_password", "Indexer password", secret=True, kind="password"),
-             Field("api_user", "Manager API user (read-only)"),
+             Field("api_user", "Manager API user (read-only)", vault=True),
              Field("api_password", "Manager API password", secret=True, kind="password"),
              Field("min_level", "Lowest alert level copied", kind="int", required=False, min=3, max=15,
                    help="Default 7. Noisy rules are better suppressed on the Alert noise page than cut here."),
          ), worker="cs-wazuh",
          notes=("The Wazuh address is fixed at deployment (the firewall lets only the connector reach it).",
                 "Certificates are pinned: a test shows the certificates Wazuh presents, and an administrator trusts them.")),
-    Kind("misp", "MISP", "Threat intelligence", "IDS-flagged indicators from the MISP on this server, hourly.", True,
-         status_sources=("misp",), worker="cs-intel",
+    Kind("misp", "MISP", "Threat intelligence", "IDS-flagged indicators from the MISP on this server.", True,
+         (_interval(60),), status_sources=("misp",), worker="cs-intel",
          notes=("MISP runs on this server; its API key is created at deployment.",)),
     Kind("indicator_feeds", "Known-bad address lists", "Threat intelligence",
-         "abuse.ch Feodo Tracker and Spamhaus DROP through the egress proxy, hourly.", True,
-         status_sources=("feodo", "spamhaus_drop"), worker="cs-intel"),
+         "abuse.ch Feodo Tracker and Spamhaus DROP through the egress proxy.", True,
+         (_interval(60),), status_sources=("feodo", "spamhaus_drop"), worker="cs-intel"),
     Kind("public_feeds", "Vulnerability feeds", "Threat intelligence",
-         "CISA Known Exploited Vulnerabilities and NVD critical CVEs through the egress proxy, hourly.", True,
-         status_sources=("cisa_kev", "nvd"), worker="cs-intel"),
+         "CISA Known Exploited Vulnerabilities and NVD critical CVEs through the egress proxy.", True,
+         (_interval(60),), status_sources=("cisa_kev", "nvd"), worker="cs-intel"),
+
+    # Templates an administrator adds on the page. Each names its fixed internet destinations.
+    Kind("virustotal", "VirusTotal", "Threat intelligence",
+         "Reputation of IP addresses, domains and file hashes from about 70 security vendors.", True,
+         (Field("api_key", "API key", secret=True, kind="password"), *_LOOKUP_FIELDS, *_limits(4, 500)),
+         worker="cs-intel", addable=True, hosts=("www.virustotal.com",),
+         lookup_kinds=("ip", "domain", "sha256", "md5"), notes=(_NOT_SENT,
+                                                             "The free API key allows 4 lookups a minute and 500 a day; it must not be used for commercial services.")),
+    Kind("otx", "AlienVault OTX", "Threat intelligence",
+         "LevelBlue Open Threat Exchange: community pulses for IPs, domains and hashes, and indicators from the pulses you subscribe to.",
+         True, (Field("api_key", "API key (OTX settings page)", secret=True, kind="password"), *_LOOKUP_FIELDS,
+                Field("feed", "Import indicators from subscribed pulses", kind="bool", required=False, default=1),
+                _interval(60), *_limits(60, 10000)),
+         worker="cs-intel", addable=True, hosts=("otx.alienvault.com",), lookup_kinds=("ip", "domain", "sha256", "md5"),
+         feed=True, notes=(_NOT_SENT,)),
+    Kind("abuseipdb", "AbuseIPDB", "Threat intelligence",
+         "Abuse reports and a confidence score for IP addresses.", True,
+         (Field("api_key", "API key", secret=True, kind="password"), *_LOOKUP_FIELDS,
+          Field("feed", "Import the blocklist (confidence 100)", kind="bool", required=False, default=0,
+                help="The free plan allows 5 blocklist downloads a day."),
+          _interval(1440), *_limits(30, 1000)),
+         worker="cs-intel", addable=True, hosts=("api.abuseipdb.com",), lookup_kinds=("ip",), feed=True,
+         notes=(_NOT_SENT,)),
+    Kind("abusech", "abuse.ch (ThreatFox, MalwareBazaar, URLhaus)", "Threat intelligence",
+         "Malware indicators: ThreatFox IOCs, MalwareBazaar samples and URLhaus malicious hosts.", True,
+         (Field("auth_key", "Auth-Key (abuse.ch account)", secret=True, kind="password"), *_LOOKUP_FIELDS,
+          Field("feed", "Import ThreatFox indicators of the last day", kind="bool", required=False, default=1),
+          _interval(60), *_limits(30, 5000)),
+         worker="cs-intel", addable=True,
+         hosts=("threatfox-api.abuse.ch", "mb-api.abuse.ch", "urlhaus-api.abuse.ch"),
+         lookup_kinds=("ip", "domain", "sha256", "md5"), feed=True, notes=(_NOT_SENT,)),
+    Kind("feed", "Indicator feed (URL)", "Threat intelligence",
+         "Any HTTPS list of IP addresses, networks, domains or file hashes, one per line or in a CSV column.", True,
+         (Field("url", "Feed URL (https)", kind="url"),
+          Field("format", "Format", kind="select", required=False, default="lines", options=("lines", "csv")),
+          Field("column", "CSV column (1 = first)", kind="int", required=False, min=1, max=50, default=1),
+          Field("indicator_type", "Indicators in the feed", kind="select", required=False, default="auto",
+                options=("auto", "ip", "cidr", "domain", "sha256", "md5")),
+          Field("severity", "Severity of a match", kind="select", required=False, default="high",
+                options=("critical", "high", "medium")),
+          _interval(60),
+          Field("header_name", "API key header (optional)", required=False, help="For example X-API-Key"),
+          Field("header_value", "API key (optional)", secret=True, kind="password", required=False)),
+         worker="cs-intel", addable=True, multiple=True, feed=True,
+         notes=("Nothing is sent to the feed except the request for the list (and the API key, if set).",)),
+
     Kind("clear_ndr", "Clear NDR", "Network", "Network detections from Clear NDR Community.", False, planned="module 8"),
     Kind("fortigate", "FortiGate", "Network", "Firewall, VPN and IPS events by syslog over TLS.", False,
          planned="module 8"),
@@ -71,12 +152,40 @@ CATALOGUE: tuple[Kind, ...] = (
          planned="module 8"),
     Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud", "Sign-ins, audit and security alerts.", False,
          planned="module 8"),
-    Kind("syslog", "Other network devices", "Network", "Switches, routers and appliances by syslog.", False,
+    Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",
          "Read-only security assessment of the domain.", False, planned="module 7"),
 )
 BY_NAME = {k.name: k for k in CATALOGUE}
+
+
+HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+
+def kind_of(db: Session, name: str) -> Kind | None:
+    """The catalogue entry behind an integration: built in by name, or the template of one added on the page."""
+    k = BY_NAME.get(name)
+    if k is not None and not k.addable:
+        return k
+    r = db.get(Integration, name)
+    return BY_NAME.get(r.template) if r is not None and r.template else None
+
+
+def instances(db: Session) -> list[tuple[str, Kind, Integration | None]]:
+    """Every integration on the page: built-in ones (always), then the ones added from templates."""
+    rows = {r.name: r for r in db.execute(select(Integration)).scalars()}
+    out = [(k.name, k, rows.get(k.name)) for k in CATALOGUE if k.available and not k.addable]
+    out += [(r.name, BY_NAME[r.template], r) for r in sorted(rows.values(), key=lambda r: r.created_at or r.updated_at)
+            if r.template in BY_NAME]
+    return out
+
+
+def added(db: Session, template: str | None = None) -> list[Integration]:
+    q = select(Integration).where(Integration.template.is_not(None))
+    if template:
+        q = q.where(Integration.template == template)
+    return list(db.execute(q.order_by(Integration.name)).scalars())
 
 
 def row(db: Session, name: str) -> Integration:
@@ -95,8 +204,54 @@ def enabled(db: Session, name: str) -> bool:
 
 
 def settings(db: Session, name: str) -> dict:
+    """Stored settings over the template's defaults (database fields only; secrets live in OpenBao)."""
     r = db.get(Integration, name)
-    return dict(r.settings or {}) if r else {}
+    k = kind_of(db, name)
+    out = {f.key: f.default for f in (k.fields if k else ()) if not f.in_vault and f.default is not None}
+    out.update((r.settings or {}) if r else {})
+    return out
+
+
+def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
+    """Internet destinations an integration needs: fixed per template, or the host of a feed URL."""
+    if kind.name == "feed":
+        host = (urllib.parse.urlsplit(str(values.get("url") or "")).hostname or "").lower()
+        return (host,) if host else ()
+    return kind.hosts
+
+
+def request_egress(db: Session, hosts: tuple[str, ...], by: str) -> None:
+    for h in hosts:
+        if db.get(EgressHost, h) is None:
+            db.add(EgressHost(host=h, status="pending", requested_by=by, requested_at=datetime.now(UTC)))
+    db.flush()
+
+
+def egress_state(db: Session, hosts: tuple[str, ...]) -> dict[str, str]:
+    """approved | pending | rejected for each host (built-in feeds use the reviewed allowlist in the repository)."""
+    rows = {e.host: e.status for e in db.execute(select(EgressHost).where(EgressHost.host.in_(hosts))).scalars()}
+    return {h: rows.get(h, "pending") for h in hosts}
+
+
+def egress_ready(db: Session, name: str) -> tuple[bool, str]:
+    k = kind_of(db, name)
+    if k is None:
+        return False, "Unknown integration"
+    state = egress_state(db, hosts_for(k, settings(db, name)))
+    waiting = [h for h, st in state.items() if st != "approved"]
+    if any(state[h] == "rejected" for h in waiting):
+        return False, "Internet access to " + ", ".join(h for h in waiting if state[h] == "rejected") + " was refused"
+    if waiting:
+        return False, "Waiting for egress approval on the server (deploy step 35): " + ", ".join(waiting)
+    return True, ""
+
+
+def note_stored_fields(db: Session, name: str, present: list[str]) -> None:
+    """Credentials set at deployment (before this page existed): record which fields are set, never their values."""
+    r = row(db, name)
+    if not r.secret_fields:
+        r.secret_fields, r.secret_updated_by = sorted(present), "deployment"
+        db.commit()
 
 
 def take_test(db: Session, name: str) -> Integration | None:
@@ -114,21 +269,42 @@ def report_test(db: Session, r: Integration, ok: bool, message: str, **extra) ->
     db.commit()
 
 
-def wait(seconds: float, names: tuple[str, ...], step: float = 5.0) -> None:
-    """Sleep, but wake early when a test is requested for one of these integrations or a switch changes."""
+def _signature(db: Session, names: tuple[str, ...] | None) -> tuple:
+    rows = db.execute(select(Integration.name, Integration.enabled, Integration.updated_at)).all()
+    if names is not None:
+        rows = [r for r in rows if r[0] in names]
+    return tuple(sorted(rows, key=lambda r: r[0]))
+
+
+def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, lookups: bool = False) -> None:
+    """Sleep, but wake early when a switch or setting changes, a test is requested, or (for the intel worker) an
+    indicator lookup is waiting. names=None watches every integration, including ones added later."""
     from .db import _sessionmaker
     end = time.monotonic() + seconds
     with _sessionmaker()() as db:
-        before = {n: enabled(db, n) for n in names}
+        before = _signature(db, names)
     while time.monotonic() < end:
         time.sleep(min(step, max(0.0, end - time.monotonic())))
         with _sessionmaker()() as db:
-            for n in names:
-                if enabled(db, n) != before[n] or take_test(db, n) is not None:
-                    return
+            if _signature(db, names) != before:
+                return
+            watched = names if names is not None else tuple(n for n, _, _ in instances(db))
+            if any(take_test(db, n) is not None for n in watched):
+                return
+            if lookups and db.execute(select(Lookup.id).where(Lookup.status == "pending").limit(1)).first():
+                return
 
 
-def status(db: Session, kind: Kind) -> dict:
+def status(db: Session, kind: Kind, name: str | None = None) -> dict:
+    name = name or kind.name
+    if kind.addable:
+        f = db.get(FeedStatus, name)
+        day = datetime.now(UTC) - timedelta(days=1)
+        used = db.execute(select(func.count()).select_from(Lookup).where(
+            Lookup.provider == name, Lookup.done_at >= day, Lookup.status.in_(("ok", "error")))).scalar_one()
+        return {"last_success": f.last_success if f else None, "last_attempt": f.last_attempt if f else None,
+                "last_error": f.last_error if f else None, "items": f.items_total if f else 0,
+                "lookups_24h": used}
     if kind.status_sources:
         rows = db.execute(select(FeedStatus).where(FeedStatus.source.in_(kind.status_sources))).scalars().all()
         ok = [r.last_success for r in rows if r.last_success]
@@ -136,7 +312,7 @@ def status(db: Session, kind: Kind) -> dict:
         return {"last_success": max(ok) if ok else None, "last_attempt": max((r.last_attempt for r in rows
                                                                              if r.last_attempt), default=None),
                 "last_error": "; ".join(errors)[:500] or None}
-    c = db.get(ConnectorStatus, kind.name)
+    c = db.get(ConnectorStatus, name)
     if c is None:
         return {"last_success": None, "last_attempt": None, "last_error": None}
     return {"last_success": c.last_success, "last_attempt": c.last_attempt, "last_error": c.last_error,

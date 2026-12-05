@@ -12,12 +12,14 @@ set -a; source "$CS_REPO_DIR/deploy/images.env"; set +a
 cd "$CS_REPO_DIR/deploy/compose" || exit 1
 # The console shows times in the host's time zone (Asia/Dubai on VM2) unless site.env sets CS_DISPLAY_TIMEZONE.
 export CS_DISPLAY_TIMEZONE="${CS_DISPLAY_TIMEZONE:-$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}"
+# Indicator lookups never send names in the organisation's own domain (tsh.ae for cybersentinel.tsh.ae) outside.
+export CS_INTERNAL_DOMAINS="${CS_INTERNAL_DOMAINS:-${CS_FQDN#*.}}"
 
 make_secret api_secret_key 64
 make_secret misp_api_key 40   # used by MISP (step 32) and the cs-intel worker; must exist before compose mounts it
 make_secret ai_gateway_token 48   # API -> AI Gateway (module 5)
 # Integrations page (step 34 fills these); empty files until then, so compose never mounts a directory instead
-for f in api_bao_role_id api_bao_secret_id; do [[ -e $CS_SECRETS/$f ]] || install -m 0444 /dev/null "$CS_SECRETS/$f"; done
+for f in api_bao_role_id api_bao_secret_id intel_bao_role_id intel_bao_secret_id; do [[ -e $CS_SECRETS/$f ]] || install -m 0444 /dev/null "$CS_SECRETS/$f"; done
 
 log "building the SOC console"
 build_dir=$(mktemp -d)

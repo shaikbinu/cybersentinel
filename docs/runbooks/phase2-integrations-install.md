@@ -5,9 +5,10 @@ cd /opt/cybersentinel/src && git fetch origin claude/project-thread-r0hhg7 && gi
   && deploy/steps/34-integrations.sh && deploy/steps/30-app.sh && deploy/verify/phase2-integrations-checks.sh
 ```
 
-- Step 34 asks for an OpenBao administrator login (hidden prompt) and gives the API its own AppRole, allowed to
-  write and read connector credentials only. OpenBao must be unsealed.
-- Step 30: migration 0012 and the new **Integrations** page.
+- Step 34 asks for an OpenBao administrator login (hidden prompt) and gives the API and the intel worker their own
+  AppRoles (connector credentials only; the intel worker can never read the Wazuh credentials). OpenBao must be
+  unsealed. Re-run it when updating from the first version of this page: it updates the policies.
+- Step 30: migrations 0012 and 0013 and the **Integrations** page with "Add integration".
 - The checks ask the Wazuh and feed workers to run a connection test (up to 3 minutes each).
 
 ## Using it
@@ -21,4 +22,25 @@ Administration > Integrations (platform administrators):
 - **Test connection**: the result appears on the card. If Wazuh presents new certificates, compare the fingerprints
   on the Wazuh server before pressing "Trust these certificates".
 
-Every change is in the audit log. No new egress.
+- **Add integration**: VirusTotal, AlienVault OTX, AbuseIPDB, abuse.ch, or any indicator feed by HTTPS URL.
+  Edit, test or remove it on its card. Removing deletes its stored key and the indicators it imported.
+
+## Approving internet access (step 35)
+
+A new service only requests its internet destination. Nothing is sent until you approve it on VM2:
+
+```bash
+sudo /opt/cybersentinel/src/deploy/steps/35-egress.sh            # yes / no for each waiting host
+sudo /opt/cybersentinel/src/deploy/steps/35-egress.sh --list
+sudo /opt/cybersentinel/src/deploy/steps/35-egress.sh --revoke www.virustotal.com
+```
+
+Approved hosts are reachable by the intel worker only. Each decision is in the audit log.
+
+## Indicator lookups
+
+Incidents show an **Indicators** panel (public source addresses and file hashes from the alerts). "Look up" sends
+only the indicator to the services switched on for lookups. Results are kept for 24 hours; each service has
+per-minute and per-day limits on its card. Internal addresses and the organisation's own domains are never sent.
+
+Every change is in the audit log.

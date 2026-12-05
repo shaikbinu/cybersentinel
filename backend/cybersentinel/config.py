@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # Known-bad indicator feeds (abuse.ch Feodo Tracker, Spamhaus DROP). Off until their hosts are on the approved
     # Squid allowlist (deploy/config/squid/intel-feeds.txt).
     feed_indicators: bool = False
+    # Indicator lookups never send names in these domains (comma-separated, e.g. "tsh.ae,corp.example") to a service.
+    internal_domains: str = ""
     # MISP (module 4, step 32): REST API on the internal network; the worker pulls IDS-flagged indicators.
     misp_url: str = ""
     misp_key_file: str = ""
