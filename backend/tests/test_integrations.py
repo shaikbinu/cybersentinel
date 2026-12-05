@@ -352,3 +352,23 @@ def test_advisory_feeds_and_editable_vulnerability_feeds(client, login_as, db, k
     adv = client.get("/api/v1/intel/summary").json()["advisories"]
     fortios = next(a for a in adv if a["title"].startswith("FortiOS heap overflow"))
     assert fortios["source"] == "Fortinet PSIRT" and fortios["url"] == "https://example.org/psirt/1"
+
+
+def test_feed_with_nothing_new_keeps_its_indicators(client, login_as, db, kv, monkeypatch):
+    login_as(["platform_admin"])
+    client.post("/api/v1/integrations", headers=H, json={"template": "otx", "credentials": {"api_key": "k"}})
+    egress.main(["decide", "otx.alienvault.com", "approved", "root"])
+    monkeypatch.setattr(vault, "read_kv", lambda path: kv[path])
+    windows: list[str] = []
+
+    def feed(creds, st, since):
+        windows.append(since)
+        return [("ip", "203.0.113.77", "OTX pulse: x"), ("domain", "bad.example.net", "OTX pulse: y")] if len(windows) == 1 else []
+    monkeypatch.setitem(providers.FEED, "otx", feed)
+    db.expire_all()
+    assert sources.run_feed(db, "otx") is True
+    assert sources.run_feed(db, "otx") is True                         # nothing new: still a success
+    st = db.get(FeedStatus, "otx")
+    assert st.last_error is None and st.items_total == 2
+    assert db.query(Indicator).filter(Indicator.source == "otx").count() == 2
+    assert windows[0] == windows[1] or windows[0][:13] == windows[1][:13]   # always the last 30 days, not since last run

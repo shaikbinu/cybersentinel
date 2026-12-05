@@ -139,7 +139,7 @@ _OTX_TYPES = {"IPv4": "ip", "IPv6": "ip", "domain": "domain", "hostname": "domai
 def otx_feed(creds: dict, settings: dict, since: str) -> list[tuple[str, str, str]]:
     """(kind, value, description) from pulses the account subscribes to, modified since `since` (ISO time)."""
     out = []
-    for page in range(1, 11):
+    for page in range(1, 21):
         q = urllib.parse.urlencode({"modified_since": since, "limit": 50, "page": page})
         status, data = http("GET", f"{OTX}/pulses/subscribed?{q}", {"X-OTX-API-KEY": creds.get("api_key", "")},
                             max_bytes=25 * 1024 * 1024)

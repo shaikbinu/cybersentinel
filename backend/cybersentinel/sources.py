@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from . import audit, intel, lookups, providers
 from . import integrations as ig
 from .feeds import _status, clean
-from .models import FeedStatus, Incident, Lookup
+from .models import Incident, Lookup
 
 log = logging.getLogger("cybersentinel.sources")
 _creds_cache: dict[str, tuple[object, dict]] = {}
@@ -96,15 +96,28 @@ def fetch(db: Session, name: str) -> str:
         severity = st.get("severity") if st.get("severity") in SEVERITIES else "high"
         items = _items(name, providers.parse_list(text, st), severity, label)
     else:
-        last = db.get(FeedStatus, name)
-        since = (last.last_success if last and last.last_success else datetime.now(UTC) - timedelta(days=30))
+        # Always the last 30 days, not "since the last run": every import re-confirms what is still current, so
+        # indicators are only dropped when a service stops listing them for 7 days (intel.STALE), never because an
+        # hourly run found nothing new.
+        since = datetime.now(UTC) - timedelta(days=30)
         items = _items(name, providers.FEED[k.name](c, st, since.strftime("%Y-%m-%dT%H:%M:%S")), "high", label)
     if not items:
-        raise providers.ServiceError("the feed returned no usable indicators")
-    n = intel.store(db, name, items)
+        # Nothing new is not a failure: keep everything already imported, record the check as successful.
+        _status(db, name, success=True, count=_held(db, name))
+        db.commit()
+        return f"no new indicators; {_held(db, name)} kept"
+    intel.store(db, name, items)
+    n = _held(db, name)
     _status(db, name, success=True, count=n)
     db.commit()
     return f"{n} indicators"
+
+
+def _held(db: Session, name: str) -> int:
+    from sqlalchemy import func
+
+    from .models import Indicator
+    return db.execute(select(func.count()).select_from(Indicator).where(Indicator.source == name)).scalar_one()
 
 
 def interval(db: Session, name: str) -> int:
