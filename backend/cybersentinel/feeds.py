@@ -149,11 +149,11 @@ def fetch_kev() -> list[dict]:
     return parse_kev(_get_json(KEV_URL))
 
 
-def fetch_nvd(days: int) -> list[dict]:
+def fetch_nvd(days: int, severities: tuple[str, ...] = ("CRITICAL", "HIGH")) -> list[dict]:
     end = datetime.now(UTC)
     start = end - timedelta(days=days)
     items: list[dict] = []
-    for sev in ("CRITICAL", "HIGH"):
+    for sev in severities:
         q = urllib.parse.urlencode({
             "pubStartDate": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
             "pubEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
@@ -203,19 +203,46 @@ def _store_indicators(db: Session, source: str, items: list[dict]) -> int:
 RETRY_SECONDS = 300
 
 
-def run_once() -> dict[str, str]:
-    from .db import _sessionmaker
+# Integrations page switches owned by this worker, and the feed sources each one covers
+GROUPS = {"public_feeds": ("cisa_kev", "nvd"), "indicator_feeds": ("feodo", "spamhaus_drop"), "misp": ("misp",)}
+
+
+def _jobs() -> list[tuple[str, Any, Any]]:
     s = get_settings()
-    result = {}
-    from . import intel
-    jobs: list[tuple[str, Any, Any]] = [("cisa_kev", fetch_kev, store),
-                                        ("nvd", lambda: fetch_nvd(s.feed_nvd_days), store)]
+    from . import integrations, intel
+    from .db import _sessionmaker
+    with _sessionmaker()() as db:
+        pf = integrations.settings(db, "public_feeds")       # editable on the Integrations page
+    days = int(pf.get("nvd_days") or s.feed_nvd_days)
+    sevs = ("CRITICAL",) if pf.get("nvd_severity") == "critical" else ("CRITICAL", "HIGH")
+    jobs: list[tuple[str, Any, Any]] = []
+    if pf.get("kev", 1):
+        jobs.append(("cisa_kev", fetch_kev, store))
+    if pf.get("nvd", 1):
+        jobs.append(("nvd", lambda: fetch_nvd(days, sevs), store))
     if s.feed_indicators:
         jobs += [("feodo", lambda: intel.parse_feodo(json.loads(_get_text(intel.FEODO_URL))), _store_indicators),
                  ("spamhaus_drop", lambda: intel.parse_drop(_get_text(intel.DROP_URL)), _store_indicators)]
     if intel.misp_available():
         jobs.append(("misp", intel.fetch_misp, _store_indicators))
-    for source, fetch, save in jobs:
+    return jobs
+
+
+def _switched_on() -> set[str]:
+    from . import integrations
+    from .db import _sessionmaker
+    with _sessionmaker()() as db:
+        return {src for g, srcs in GROUPS.items() if integrations.enabled(db, g) for src in srcs}
+
+
+def run_once(only: tuple[str, ...] | None = None) -> dict[str, str]:
+    """Fetch every switched-on feed (or only the given sources, for a connection test)."""
+    from .db import _sessionmaker
+    result = {}
+    on = set(only) if only is not None else _switched_on()
+    for source, fetch, save in _jobs():
+        if source not in on:
+            continue
         db = _sessionmaker()()
         try:
             n = save(db, source, fetch())
@@ -233,16 +260,36 @@ def run_once() -> dict[str, str]:
     return result
 
 
+def answer_tests() -> None:
+    """Run a requested connection test for one of this worker's integrations (fetches that group now)."""
+    from . import integrations
+    from .db import _sessionmaker
+    for group, sources in GROUPS.items():
+        with _sessionmaker()() as db:
+            r = integrations.take_test(db, group)
+            if r is None:
+                continue
+            available = {j[0] for j in _jobs()}
+            if not set(sources) & available:
+                integrations.report_test(db, r, False, "Not set up on this deployment (see its deploy step)")
+                continue
+            result = run_once(tuple(s for s in sources if s in available))
+            ok = all(v.startswith("ok") for v in result.values())
+            integrations.report_test(db, r, ok, "; ".join(f"{k}: {v}" for k, v in result.items()))
+
+
 def healthy() -> bool:
     from sqlalchemy import func, select
 
     from .db import _sessionmaker
+    if not _switched_on():
+        return True   # every feed switched off on purpose
     db = _sessionmaker()()
     try:
         last = db.execute(select(func.max(FeedStatus.last_attempt))).scalar_one_or_none()
     finally:
         db.close()
-    window = timedelta(minutes=max(15, get_settings().feed_interval_minutes) * 2 + 15)
+    window = timedelta(seconds=max(_group_intervals().values(), default=3600) * 2 + 900)
     return last is not None and datetime.now(UTC) - last < window
 
 
@@ -255,12 +302,59 @@ def main(argv: list[str]) -> int:
         for k, v in result.items():
             print(f"{k}: {v}")
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
-    interval = max(15, get_settings().feed_interval_minutes) * 60
+    from . import integrations, sources
+    last: dict[str, float] = {}      # monotonic time of each integration's last fetch (failed ones retry sooner)
+    last_auto = 0.0
     while True:
-        result = run_once()
-        # After a failure (for example the proxy restarting during a deploy) try again in 5 minutes.
-        ok = all(v.startswith("ok") for v in result.values())
-        time.sleep(interval if ok else min(interval, RETRY_SECONDS))
+        try:
+            answer_tests()
+        except Exception as exc:  # noqa: BLE001 (a failed test must not stop the worker)
+            log.warning("connection test failed: %s", exc)
+        now = time.monotonic()
+        for group, interval in _group_intervals().items():
+            if now - last.get(group, -1e12) >= interval:
+                result = run_once(GROUPS[group])
+                ok = all(v.startswith("ok") for v in result.values())
+                # After a failure (for example the proxy restarting during a deploy) try again in 5 minutes.
+                last[group] = now if ok else now - interval + min(interval, RETRY_SECONDS)
+        _added_round(last)
+        if time.monotonic() - last_auto >= 60:
+            last_auto = time.monotonic()
+            _safe(lambda db: sources.auto_lookups(db), "automatic lookups")
+        integrations.wait(30, None, step=2, lookups=True)
+
+
+def _group_intervals() -> dict[str, float]:
+    """Built-in feed groups that are switched on, with their fetch interval (Integrations page, else site.env)."""
+    from . import integrations
+    from .db import _sessionmaker
+    default = max(15, get_settings().feed_interval_minutes)
+    with _sessionmaker()() as db:
+        return {g: max(15, int(integrations.settings(db, g).get("interval_minutes") or default)) * 60
+                for g in GROUPS if integrations.enabled(db, g)}
+
+
+def _safe(fn, what: str):
+    from .db import _sessionmaker
+    with _sessionmaker()() as db:
+        try:
+            return fn(db)
+        except Exception as exc:  # noqa: BLE001 (keep the worker running)
+            db.rollback()
+            log.warning("%s failed: %s", what, exc)
+            return None
+
+
+def _added_round(last: dict[str, float]) -> None:
+    """Integrations added on the page: tests, waiting lookups and scheduled imports."""
+    from . import sources
+    _safe(sources.answer_tests, "tests of added integrations")
+    _safe(sources.process_lookups, "indicator lookups")
+    now = time.monotonic()
+    for name in _safe(lambda db: sources.feeds_due(db, last, now), "feed schedule") or []:
+        ok = _safe(lambda db, n=name: sources.run_feed(db, n), f"feed {name}")
+        interval = _safe(lambda db, n=name: sources.interval(db, n), "feed interval") or RETRY_SECONDS
+        last[name] = now if ok else now - interval + min(interval, RETRY_SECONDS)   # retry a failure in 5 minutes
 
 
 if __name__ == "__main__":

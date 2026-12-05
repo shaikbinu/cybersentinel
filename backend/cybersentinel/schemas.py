@@ -242,3 +242,27 @@ class KnowledgeDocIn(In):
 
 class RunbookDraftIn(In):
     title: str = Field(min_length=5, max_length=200)
+
+
+class IntegrationSwitchIn(In):
+    enabled: bool
+
+
+class IntegrationValuesIn(In):
+    values: dict[str, bool | int | str] = Field(max_length=20)
+
+
+class IntegrationCreateIn(In):
+    template: str = Field(max_length=32)
+    label: str | None = Field(default=None, max_length=80)
+    values: dict[str, bool | int | str] = Field(default_factory=dict, max_length=20)
+    credentials: dict[str, str] = Field(default_factory=dict, max_length=10)
+
+
+class EgressApproveIn(In):
+    code: str = Field(min_length=6, max_length=8)
+
+
+class LookupIn(In):
+    value: str = Field(min_length=3, max_length=253)
+    incident_id: int | None = None

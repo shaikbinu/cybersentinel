@@ -5,6 +5,7 @@ import { ALL_ITEMS, allowed } from "./nav";
 import { Account } from "./pages/Account";
 import { AlertNoise } from "./pages/AlertNoise";
 import { Incidents } from "./pages/Incidents";
+import { Integrations } from "./pages/Integrations";
 import { Intel } from "./pages/Intel";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
 import { Overview, PlatformHealth } from "./pages/Overview";
@@ -20,6 +21,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/incidents": Incidents,
   "/intel": Intel,
   "/ai": AiAnalyst,
+  "/integrations": Integrations,
   "/admin/ai": AiAdmin,
   "/admin/users": Users,
   "/admin/audit": Audit,

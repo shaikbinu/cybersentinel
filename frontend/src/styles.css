@@ -340,3 +340,38 @@ textarea { font-family: inherit; resize: vertical; min-height: 6rem; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Integrations */
+.integration h2 { text-transform: none; letter-spacing: 0; font-size: 1rem; color: var(--text); }
+h2.group { margin-top: 1.25rem; }
+.pill { font-size: 0.72rem; font-weight: 500; border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.55rem; margin-left: 0.4rem; vertical-align: middle; }
+.pill.good { color: var(--good, #3fb68b); border-color: currentColor; }
+.pill.bad { color: var(--bad); border-color: currentColor; }
+.pill.muted { color: var(--muted); }
+.integration .test { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+.integration-row .certs { margin-top: 0.5rem; }
+.pill.warn { color: var(--warn); border-color: currentColor; }
+.plain { list-style: none; padding: 0; margin: 0.25rem 0; }
+.plain > li { margin: 0.35rem 0; }
+button.small { padding: 0.15rem 0.6rem; font-size: 0.8rem; }
+button.danger { color: var(--bad); border-color: var(--bad); }
+.integration-row .egress { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; margin: 0.4rem 0; }
+.integration-row .egress .pill { margin-left: 0; }
+.integration-row fieldset select, .add-integration select { display: block; margin-top: 0.25rem; }
+.add-integration { margin-bottom: 1rem; }
+.add-integration .templates button { min-width: 14rem; text-align: left; }
+.add-integration p.notice { border-left: 3px solid var(--warn); padding-left: 0.6rem; }
+.add-integration .add-form label { display: block; margin: 0.5rem 0; }
+.indicators code { word-break: break-all; }
+.lookup-result .pill { margin-left: 0; }
+.integration-list { padding: 0.25rem 0.75rem; }
+.integration-row { border-bottom: 1px solid var(--line); padding: 0.45rem 0; }
+.integration-row:last-child { border-bottom: 0; }
+.irow { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.irow .iname { font-weight: 600; min-width: 12rem; }
+.irow .pill { margin-left: 0; }
+.irow .ilast { flex: 1; min-width: 8rem; }
+.idetail { padding: 0.5rem 0 0.5rem 0.75rem; border-left: 2px solid var(--line); margin: 0.4rem 0 0.2rem 0.25rem; }
+.integration-row .test { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+.internet-access { margin-bottom: 1rem; }
+.internet-access input { width: 8rem; }

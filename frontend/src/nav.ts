@@ -73,7 +73,7 @@ export const NAV: NavGroup[] = [
   {
     title: "Administration",
     items: [
-      { label: "Integrations", path: "/integrations", icon: "plug", anyOf: ["connectors.manage"], live: false, about: "Connect Wazuh, FortiGate, SentinelOne, Clear NDR, MISP and Microsoft 365" },
+      { label: "Integrations", path: "/integrations", icon: "plug", anyOf: ["connectors.manage"], live: true, about: "Connect Wazuh, FortiGate, SentinelOne, Clear NDR, MISP and Microsoft 365" },
       { label: "Users and roles", path: "/admin/users", icon: "users", anyOf: ["users.manage", "users.manage.customer"], live: true, about: "Accounts, roles and MFA" },
       { label: "AI providers", path: "/admin/ai", icon: "chip", anyOf: ["ai.providers.manage", "detections.manage"], live: true, about: "Local and external AI models, routing and limits" },
       { label: "Audit log", path: "/admin/audit", icon: "log", anyOf: ["audit.read"], live: true, about: "Tamper-evident record of every action" },

@@ -31,6 +31,15 @@ _INTERNAL = [ipaddress.ip_network(n) for n in (
 SOURCE_NAMES = {"feodo": "abuse.ch Feodo Tracker", "spamhaus_drop": "Spamhaus DROP", "misp": "MISP"}
 
 
+def source_names(db: Session) -> dict[str, str]:
+    """Display names of indicator sources, including integrations added on the Integrations page."""
+    from . import integrations as ig
+    names = dict(SOURCE_NAMES)
+    for r in ig.added(db):
+        names[r.name] = r.label or (ig.BY_NAME[r.template].label if r.template in ig.BY_NAME else r.name)
+    return names
+
+
 def _internal(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
     return any(net.version == n.version and net.overlaps(n) for n in _INTERNAL)
 
@@ -156,7 +165,8 @@ def store(db: Session, source: str, items: Iterable[dict]) -> int:
 class Matcher:
     """In-memory lookup of IP and CIDR indicators (a few thousand entries)."""
 
-    def __init__(self, rows: Iterable[Indicator]):
+    def __init__(self, rows: Iterable[Indicator], names: dict[str, str] | None = None):
+        self.names = names or SOURCE_NAMES
         self.ips: dict[str, Indicator] = {}
         self.nets: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Indicator]] = []
         for r in rows:
@@ -170,7 +180,7 @@ class Matcher:
 
     @classmethod
     def load(cls, db: Session) -> "Matcher":
-        return cls(db.execute(select(Indicator).where(Indicator.kind.in_(("ip", "cidr")))).scalars())
+        return cls(db.execute(select(Indicator).where(Indicator.kind.in_(("ip", "cidr")))).scalars(), source_names(db))
 
     def __bool__(self) -> bool:
         return bool(self.ips or self.nets)
@@ -193,6 +203,7 @@ def matched_alerts(db: Session, since: datetime, limit: int = 50) -> list[dict]:
     m = Matcher.load(db)
     if not m:
         return []
+    names = source_names(db)
     rows = db.execute(select(Alert.src_ip, func.count(), func.max(Alert.ts),
                              func.count(func.distinct(Alert.agent_name)), func.max(Alert.level))
                       .where(Alert.ts >= since, Alert.src_ip.is_not(None)).group_by(Alert.src_ip)).all()
@@ -201,12 +212,13 @@ def matched_alerts(db: Session, since: datetime, limit: int = 50) -> list[dict]:
         ind = m.match(ip)
         if ind:
             out.append({"ip": ip, "alerts": n, "hosts": hosts, "last": last, "max_level": level,
-                        "indicator": ind.value, "source": SOURCE_NAMES.get(ind.source, ind.source),
+                        "indicator": ind.value, "source": names.get(ind.source, ind.source),
                         "description": ind.description, "severity": ind.severity})
     out.sort(key=lambda r: (-r["alerts"], r["ip"]))
     return out[:limit]
 
 
 def counts(db: Session) -> dict[str, int]:
-    return {SOURCE_NAMES.get(s, s): n for s, n in
+    names = source_names(db)
+    return {names.get(s, s): n for s, n in
             db.execute(select(Indicator.source, func.count()).group_by(Indicator.source)).all()}
