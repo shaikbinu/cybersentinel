@@ -498,7 +498,7 @@ describe("console", () => {
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read", "assessments.run"] } }),
       "GET /api/v1/ad/summary": () => ({ status: 200, body: {
-        config: { enabled: true, dcs: "172.16.30.20, 172.16.30.40", domain: "corp.example", account_set: true, interval_hours: 24, stale_days: 90, status: null },
+        config: { enabled: true, dcs: "172.16.30.20, 172.16.30.40", domain: "corp.example", protocol: "ldap", encrypted: false, account_set: true, interval_hours: 24, stale_days: 90, status: null },
         latest: done, findings, active, last_run: done, history: [done] } }),
       "POST /api/v1/ad/assessments": () => { active = { ...done, id: 3, status: "requested", trigger: "user", requested_by: "jdoe" }; return { status: 202, body: active }; },
     };
@@ -508,6 +508,7 @@ describe("console", () => {
     expect(document.body.textContent).toContain("62/100");
     expect(screen.getByText(/Kerberoastable/)).toBeInTheDocument();
     expect(screen.getByText("+1 since last run")).toBeInTheDocument();
+    expect(screen.getByText("Not encrypted")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Run assessment now" }));
     expect(await screen.findByText("Assessment queued…")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run assessment now" })).toBeDisabled();
@@ -525,7 +526,7 @@ describe("console", () => {
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
       "GET /api/v1/ad/summary": () => ({ status: 200, body: {
-        config: { enabled: true, dcs: "", domain: "", account_set: false, interval_hours: 24, stale_days: 90, status: null },
+        config: { enabled: true, dcs: "", domain: "", protocol: "ldaps", encrypted: true, account_set: false, interval_hours: 24, stale_days: 90, status: null },
         latest: null, findings: [], active: null, last_run: null, history: [] } }),
     };
     window.history.pushState({}, "", "/ad");

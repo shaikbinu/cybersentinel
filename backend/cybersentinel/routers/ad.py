@@ -44,6 +44,7 @@ def _configured(db: Session) -> dict:
     st = ig.settings(db, NAME)
     secrets = set(r.secret_fields or []) if r else set()
     return {"enabled": r.enabled if r else False, "dcs": st.get("dcs") or "", "domain": st.get("domain") or "",
+            "protocol": st.get("protocol") or "ldaps", "encrypted": (st.get("protocol") or "ldaps") != "ldap",
             "account_set": {"bind_user", "bind_password"} <= secrets,
             "interval_hours": st.get("interval_hours"), "stale_days": st.get("stale_days"),
             "status": ig.status(db, ig.BY_NAME[NAME], NAME)}

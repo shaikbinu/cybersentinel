@@ -302,3 +302,42 @@ def test_schedule(db):
     assert ad.next_assessment(db, cfg) is not None
     assert integrations.BY_NAME["active_directory"].available
     assert db.get(Integration, "active_directory") is None
+
+
+def test_plain_ldap_poc_mode_uses_ntlm_and_never_a_clear_password(client, login_as, db, kv, monkeypatch):
+    import ldap3
+    assert ad._md4(b"abc").hex() == "a448017aaf21d8525fc10ae87aa6729d"
+    user, pw = ad.ntlm_credentials("svc@corp.example", "password")
+    assert user == "corp.example\\svc" and pw.endswith(":8846f7eaee8fb117ad06bdd830b7586c")   # NT hash, not the password
+    made: dict = {}
+
+    class Conn:
+        def __init__(self, server, **kw):
+            made.update(kw, port=server.port, ssl=server.ssl)
+            self.result = {}
+
+        def open(self, read_server_info=True):
+            pass
+
+        def bind(self):
+            made["user"], made["password"] = self.user, self.password
+            self.result = {"result": 8, "description": "strongerAuthRequired"} if made.get("refuse") else {"result": 0}
+            return not made.get("refuse")
+
+        def unbind(self):
+            pass
+    monkeypatch.setattr(ldap3, "Connection", Conn)
+    conn, dc = ad.connect(["172.16.30.20"], "ldap", {"bind_user": "svc@corp.example", "bind_password": "password"})
+    assert made["authentication"] == ldap3.NTLM and made["port"] == 389 and made["ssl"] is False
+    assert made["read_only"] is True and "password" not in made["password"].split(":")
+    made["refuse"] = True
+    with pytest.raises(ad.ADError, match="requires LDAP signing"):
+        ad.connect(["172.16.30.20"], "ldap", {"bind_user": "CORP\\svc", "bind_password": "password"})
+
+    login_as(["platform_admin"])
+    monkeypatch.setattr(ad, "allowed_dcs", lambda: ["172.16.30.20", "172.16.30.40"])
+    r = client.put("/api/v1/integrations/active_directory/settings", headers=H,
+                   json={"values": {"dcs": "172.16.30.20, 172.16.30.40", "domain": "corp.example", "protocol": "ldap"}})
+    assert r.status_code == 200
+    assert db.query(AuditLog).filter(AuditLog.action == "integration.unencrypted_connection").count() == 1
+    assert client.get("/api/v1/ad/summary").json()["config"]["encrypted"] is False

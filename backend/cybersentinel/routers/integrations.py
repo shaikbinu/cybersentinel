@@ -363,6 +363,9 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
             ig.request_egress(db, ig.hosts_for(k, ig.settings(db, name)), p.user.username)
             r.test_requested_at, r.test_requested_by = r.updated_at, p.user.username
         _audit(db, request, p, "integration.settings", name, changes)
+        if k.name == "active_directory" and "protocol" in changes and changes["protocol"][1] == "ldap":
+            _audit(db, request, p, "integration.unencrypted_connection", name,
+                   {"protocol": "ldap", "note": "plain LDAP chosen: directory data is not encrypted"})
     db.commit()
     return _card(db, name, k, r)
 

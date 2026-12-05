@@ -179,8 +179,10 @@ CATALOGUE: tuple[Kind, ...] = (
          (Field("dcs", "Domain controller addresses", help="IP addresses, comma-separated, in the order to try "
                 "(the next one is used when one is down). Each must be allowed by deploy step 36."),
           Field("domain", "Domain name", help="DNS name of the domain, for example corp.example.com"),
-          Field("protocol", "Connection", kind="select", required=False, default="ldaps", options=("ldaps", "starttls"),
-                help="ldaps = LDAPS on port 636; starttls = LDAP on port 389 upgraded to TLS. Unencrypted LDAP is never used."),
+          Field("protocol", "Connection", kind="select", required=False, default="ldaps", options=("ldaps", "starttls", "ldap"),
+                help="ldaps = LDAPS on port 636; starttls = LDAP on port 389 upgraded to TLS (both need a certificate on "
+                     "the DC). ldap = NOT ENCRYPTED, proof of concept only: the account signs in with NTLM (the password "
+                     "is not sent), but directory data crosses the LAN in clear. Use only with a Domain Users account."),
           Field("bind_user", "Service account (read-only)", vault=True,
                 help="For example svc-cybersentinel@corp.example.com. A plain domain user: no administrator rights needed."),
           Field("bind_password", "Service account password", secret=True, kind="password"),

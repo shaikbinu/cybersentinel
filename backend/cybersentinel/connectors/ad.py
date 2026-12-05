@@ -1,9 +1,12 @@
 """Active Directory assessment collector (container cs-ad, module 7). Strictly read-only.
 
 Connects to a domain controller over LDAPS (636) or LDAP with StartTLS (389), checks that the certificate matches
-the one an administrator trusted on the Integrations page (pinning; there is no unencrypted bind), binds with the
+the one an administrator trusted on the Integrations page (pinning), binds with the
 read-only service account from OpenBao (kv/connectors/active_directory) and reads what the checks in ad_checks need:
 users, computers, privileged group membership, the default password policy, trusts and a few domain settings.
+A proof-of-concept mode, plain LDAP on 389 (chosen explicitly on the page, audited, shown as "not encrypted"), is
+for domain controllers without a certificate: the account signs in with NTLM, so the password is never sent, but
+the directory data crosses the LAN unencrypted. A simple bind without TLS is never made.
 The connection is opened with ldap3's read_only flag, so add, modify, delete and rename are refused in the client
 before anything is sent. Never read: password hashes, descriptions, LAPS passwords, BitLocker keys.
 
@@ -190,24 +193,67 @@ def _peer_cert(conn) -> bytes:
     return der
 
 
+def _md4(data: bytes) -> bytes:
+    """MD4 (RFC 1320), for the NT hash only: OpenSSL 3 no longer provides it to hashlib."""
+    def f(x, y, z): return (x & y) | (~x & z)
+    def g(x, y, z): return (x & y) | (x & z) | (y & z)
+    def h(x, y, z): return x ^ y ^ z
+    def rol(v, n): return ((v << n) | (v >> (32 - n))) & 0xFFFFFFFF
+    msg = data + b"\x80" + b"\x00" * ((55 - len(data)) % 64) + struct.pack("<Q", len(data) * 8)
+    a, b, c, d = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476
+    for i in range(0, len(msg), 64):
+        x = struct.unpack("<16I", msg[i:i + 64])
+        aa, bb, cc, dd = a, b, c, d
+        for k in range(16):
+            j, s = k, (3, 7, 11, 19)[k % 4]
+            a, b, c, d = d, rol((a + f(b, c, d) + x[j]) & 0xFFFFFFFF, s), b, c
+        for k in range(16):
+            j, s = (k % 4) * 4 + k // 4, (3, 5, 9, 13)[k % 4]
+            a, b, c, d = d, rol((a + g(b, c, d) + x[j] + 0x5A827999) & 0xFFFFFFFF, s), b, c
+        for k in range(16):
+            j, s = (0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15)[k], (3, 9, 11, 15)[k % 4]
+            a, b, c, d = d, rol((a + h(b, c, d) + x[j] + 0x6ED9EBA1) & 0xFFFFFFFF, s), b, c
+        a, b, c, d = (a + aa) & 0xFFFFFFFF, (b + bb) & 0xFFFFFFFF, (c + cc) & 0xFFFFFFFF, (d + dd) & 0xFFFFFFFF
+    return struct.pack("<4I", a, b, c, d)
+
+
+def ntlm_credentials(user: str, password: str) -> tuple[str, str]:
+    """DOMAIN\\user and the password as LM:NT hash for ldap3's NTLM bind (the password itself is never sent)."""
+    if "\\" not in user and "@" in user:
+        name, domain = user.split("@", 1)
+        user = f"{domain}\\{name}"
+    return user, "aad3b435b51404eeaad3b435b51404ee:" + _md4(password.encode("utf-16-le")).hex()
+
+
 def _open(dc: str, protocol: str, timeout: float):
-    """An encrypted, not yet bound connection to one DC, and the fingerprint of the certificate it presented."""
+    """A not yet bound connection to one DC and the fingerprint of the certificate it presented (None for plain
+    LDAP, the proof-of-concept mode without encryption)."""
     import ldap3
+    plain = protocol == "ldap"
     tls = ldap3.Tls(validate=ssl.CERT_NONE)   # trust comes from the pinned fingerprint, checked before the bind
-    ldaps = protocol != "starttls"
-    server = ldap3.Server(dc, port=636 if ldaps else 389, use_ssl=ldaps, tls=tls, get_info=ldap3.NONE,
-                          connect_timeout=timeout)
-    conn = ldap3.Connection(server, authentication=ldap3.SIMPLE, read_only=True, auto_bind=False, auto_referrals=False,
-                            receive_timeout=max(30, int(timeout) * 3), raise_exceptions=False)
+    ldaps = protocol == "ldaps"
+    server = ldap3.Server(dc, port=636 if ldaps else 389, use_ssl=ldaps, tls=None if plain else tls,
+                          get_info=ldap3.NONE, connect_timeout=timeout)
+    conn = ldap3.Connection(server, authentication=ldap3.NTLM if plain else ldap3.SIMPLE, read_only=True,
+                            auto_bind=False, auto_referrals=False, receive_timeout=max(30, int(timeout) * 3),
+                            raise_exceptions=False)
     conn.open(read_server_info=False)
+    if plain:
+        return conn, None
     if not ldaps and not conn.start_tls(read_server_info=False):
         conn.unbind()
         raise ADError(f"{dc}: StartTLS refused ({conn.result.get('description')})")
     return conn, fingerprint(_peer_cert(conn))
 
 
+SIGNING_HINT = ("the domain controller requires LDAP signing or an encrypted connection, so plain LDAP cannot be "
+                "used: switch the connection to ldaps or starttls (needs a certificate on the DC)")
+
+
 def connect(dcs: list[str], protocol: str, creds: dict, timeout: float = 10) -> tuple[Any, str]:
-    """Bind to the first DC that answers, has the trusted certificate and accepts the account."""
+    """Bind to the first DC that answers, has the trusted certificate and accepts the account. In plain LDAP mode
+    there is no certificate; the account signs in with NTLM, so its password is not sent, but the directory data
+    is not encrypted."""
     errors = []
     for dc in dcs:
         try:
@@ -218,16 +264,23 @@ def connect(dcs: list[str], protocol: str, creds: dict, timeout: float = 10) -> 
         except Exception as e:  # noqa: BLE001  (ldap3 socket errors)
             errors.append(f"{dc}: {type(e).__name__}: {e}")
             continue
-        pin = (creds.get(pin_key(dc)) or "").replace(":", "").lower()
-        if fp != pin:
-            conn.unbind()
-            errors.append(f"{dc}: certificate does not match the trusted one")
-            continue
-        conn.user, conn.password = creds["bind_user"], creds["bind_password"]
+        if protocol != "ldap":
+            pin = (creds.get(pin_key(dc)) or "").replace(":", "").lower()
+            if fp != pin:
+                conn.unbind()
+                errors.append(f"{dc}: certificate does not match the trusted one")
+                continue
+            conn.user, conn.password = creds["bind_user"], creds["bind_password"]
+        else:
+            conn.user, conn.password = ntlm_credentials(creds["bind_user"], creds["bind_password"])
         if not conn.bind():
-            desc = conn.result.get("description") or "refused"
+            result = conn.result or {}
+            desc = result.get("description") or conn.last_error or "refused"
             conn.unbind()
-            errors.append(f"{dc}: sign-in refused ({desc})")
+            if result.get("result") == 8 or "strongerAuthRequired" in str(desc):
+                errors.append(f"{dc}: {SIGNING_HINT}")
+            else:
+                errors.append(f"{dc}: sign-in refused ({desc})")
             continue
         return conn, dc
     raise ADError("; ".join(errors) or "no domain controller configured")
@@ -361,23 +414,25 @@ def connection_test(cfg: dict) -> tuple[bool, str, dict]:
         try:
             conn, fp = _open(dc, cfg["protocol"], 8)
             conn.unbind()
-            presented[pin_key(dc)] = fp
+            if fp is not None:
+                presented[pin_key(dc)] = fp
             reach.append(dc)
         except Exception as e:  # noqa: BLE001
             reach.append(f"{dc} not reachable ({type(e).__name__}: {str(e)[:120]})")
-    if not presented:
+    if not [r for r in reach if " " not in r]:
         return False, "No domain controller answered: " + "; ".join(reach), {}
     try:
         c = read_kv(f"connectors/{NAME}")
     except VaultError as e:
         return False, str(e), {"presented": presented}
     mismatch = [k for k, fp in presented.items() if (c.get(k) or "").replace(":", "").lower() != fp]
-    extra = {"presented": presented, "pinned_match": not mismatch}
+    extra = {"presented": presented, "pinned_match": not mismatch} if presented else {}
     if mismatch:
         return False, ("Compare the certificate fingerprints shown with the domain controllers, then trust them. "
                        "Nothing is sent to a domain controller until its certificate is trusted."), extra
     if not c.get("bind_user") or not c.get("bind_password"):
-        return False, "Certificates trusted. Now enter the service account and save", extra
+        return False, ("Certificates trusted. Now enter the service account and save" if presented else
+                       "Enter the service account and save"), extra
     try:
         conn, dc = connect(cfg["dcs"], cfg["protocol"], c, timeout=8)
     except ADError as e:
@@ -392,7 +447,9 @@ def connection_test(cfg: dict) -> tuple[bool, str, dict]:
         conn.unbind()
     down = [r for r in reach if " " in r]
     tail = f" ({'; '.join(down)})" if down else ""
-    return True, (f"Signed in to {dc} as {who}, read-only. {len(presented)} of {len(cfg['dcs'])} domain "
+    up = len([r for r in reach if " " not in r])
+    mode = " NOT ENCRYPTED (plain LDAP, proof of concept only)." if cfg["protocol"] == "ldap" else ""
+    return True, (f"Signed in to {dc} as {who}, read-only.{mode} {up} of {len(cfg['dcs'])} domain "
                   f"controllers reachable{tail}"), extra
 
 

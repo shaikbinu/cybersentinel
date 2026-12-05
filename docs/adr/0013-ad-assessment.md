@@ -38,3 +38,17 @@ separate, explicitly approved decision.
 Consequences: SB enters everything on the Integrations page after one deploy step. Adding a domain controller
 later means re-running step 36 with the full list. If a DC certificate is renewed, the test shows the new
 fingerprint and the administrator trusts it again; until then that DC is skipped and the next one is used.
+
+## Addendum: plain LDAP for the proof of concept (5 Dec 2026)
+
+The customer's domain controllers have no certificate, and SB decided not to change the DCs for the POC. A third
+connection mode, `ldap` (TCP 389, no TLS), was added on SB's decision:
+- explicit choice on the Integrations page with a confirmation; audited as `integration.unencrypted_connection`;
+  "Not encrypted" shown on the Integrations row and on the Active Directory and Password Audit pages;
+- the account signs in with NTLM (ldap3), so the password itself is never sent; a simple bind without TLS is
+  still never made. The directory data that is read crosses the LAN unencrypted;
+- no certificate pinning in this mode (there is no certificate); same DC allowlist and firewall (TCP 389 was
+  already open);
+- if a DC requires LDAP signing (Windows Server 2025 default, or the "Domain controller: LDAP server signing
+  requirements" policy), the bind is refused and the test says so; then a DC certificate and ldaps are needed.
+ldap3 cannot sign or seal NTLM/Kerberos sessions, so a signed-but-plain mode is not available.

@@ -18,7 +18,7 @@ export interface AdAssessment {
   counts: Record<string, number>; error: string | null;
 }
 export interface AdSummary {
-  config: { enabled: boolean; dcs: string; domain: string; account_set: boolean; interval_hours: number;
+  config: { enabled: boolean; dcs: string; domain: string; protocol: string; encrypted: boolean; account_set: boolean; interval_hours: number;
             stale_days: number; status: { last_error: string | null } | null };
   latest: AdAssessment | null; findings: AdFinding[]; active: AdAssessment | null; last_run: AdAssessment | null;
   history: AdAssessment[];
@@ -118,6 +118,10 @@ export function AdStatusLine({ data, onRun }: { data: AdSummary; onRun?: () => v
         </p>
         {onRun && runnable && <button disabled={!!data.active} onClick={onRun}>Run assessment now</button>}
       </div>
+      {data.config.dcs && !data.config.encrypted && (
+        <p className="error small" role="note"><span className="pill bad">Not encrypted</span> Plain LDAP (proof of concept): directory data
+          crosses the network unencrypted. Switch the connection to ldaps on the Integrations page once the domain controllers have a certificate.</p>
+      )}
       {failed && <p className="error small" role="alert">The last run failed ({fmtDateTime(failed.finished_at ?? failed.requested_at)}): {failed.error}</p>}
     </>
   );

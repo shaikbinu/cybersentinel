@@ -18,6 +18,11 @@ The domain controllers need a certificate for LDAPS (TCP 636; the "Domain Contro
 template from an enterprise CA, or any server certificate). Without one, choose StartTLS on 389, which also needs
 a certificate. Plain LDAP without TLS is never used.
 
+**Proof of concept without a DC certificate:** choose connection `ldap` on the card. Nothing is changed on the DCs.
+The account signs in with NTLM (its password is not sent), but the directory data is not encrypted on the LAN, so
+use it only with the Domain Users account above. If the test says the DC "requires LDAP signing", plain LDAP is not
+possible on that DC and a certificate is needed.
+
 ## 2. Deploy step 36 (one step, on VM2 as root)
 
 ```bash
@@ -35,7 +40,7 @@ Opened by this step, and nothing else: from the collector container 172.31.10.21
 1. Settings: domain controllers `172.16.30.20, 172.16.30.40`, domain name, connection `ldaps`. Save.
 2. Credentials: the service account (`svc-cybersentinel@<domain>`) and its password. Save. They go to OpenBao
    and are never shown again.
-3. Test connection. The first test shows each DC's certificate fingerprint. Compare on each DC (PowerShell):
+3. Test connection (with `ldap` there is no certificate step: it signs in directly). With ldaps, the first test shows each DC's certificate fingerprint. Compare on each DC (PowerShell):
    `Get-ChildItem Cert:\LocalMachine\My | ForEach-Object { $_.Subject; $_.GetCertHashString('SHA256') }`
    then **Trust these certificates**. Test again: it should say "Signed in to ... read-only".
 4. The first assessment starts within a minute. Results: **Active Directory** and **Password Audit** pages.

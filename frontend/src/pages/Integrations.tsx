@@ -118,6 +118,10 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
     const v: Record<string, string | number> = Object.fromEntries(settingFields.filter((f) => values[f.key] !== undefined && values[f.key] !== "")
       .map((f) => [f.key, toValue(f, values[f.key])]));
     if (label && label !== c.label) v.label = label;
+    if (c.template === "active_directory" && v.protocol === "ldap" && c.settings.protocol !== "ldap" &&
+        !window.confirm("Use plain LDAP without encryption? The account signs in with NTLM, so its password is not sent, " +
+          "but everything read from the directory crosses the network unencrypted. Proof of concept only, with a Domain Users " +
+          "account. It may not work if the domain controllers require LDAP signing.")) return;
     if (await call("/settings", "PUT", { values: v }, "Settings saved")) { setValues({}); setLabel(""); }
   };
   const remove = async () => {
@@ -139,6 +143,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       <div className="irow">
         <span className="iname">{c.label}</span>
         <span className={`pill ${pill}`}>{state}</span>
+        {c.template === "active_directory" && c.settings.protocol === "ldap" && <span className="pill bad">Not encrypted (POC)</span>}
         <span className="muted small ilast">{lastData}</span>
         <label className="check">
           <input type="checkbox" role="switch" aria-label={`Collect from ${c.label}`} checked={c.enabled}
