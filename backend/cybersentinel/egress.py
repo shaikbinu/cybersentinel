@@ -3,6 +3,8 @@
     python -m cybersentinel.egress list                     pending and approved hosts, tab-separated
     python -m cybersentinel.egress decide HOST approved|rejected BY
     python -m cybersentinel.egress approved                 approved hosts, one per line (the proxy allowlist)
+    python -m cybersentinel.egress ad-dcs                   AD domain controllers set on the Integrations page
+    python -m cybersentinel.egress ad-applied [IP ...]      the host helper applied these to the firewall
 
 Hosts are approved on the Integrations page (administrator, fresh MFA code, a second administrator when there is
 one) or with step 35 on the server. The host helper copies only valid, approved host names (at most
@@ -32,6 +34,15 @@ def main(argv: list[str]) -> int:
         if argv[:1] == ["approved"]:
             for h in ig.approved_hosts(db):
                 print(h)
+            return 0
+        if argv[:1] == ["ad-dcs"]:
+            from .connectors import ad
+            for d in ad.wanted_dcs(db):
+                print(d)
+            return 0
+        if argv[:1] == ["ad-applied"]:
+            from .connectors import ad
+            ad.record_applied(db, argv[1:])
             return 0
         if len(argv) == 4 and argv[0] == "decide" and argv[2] in ("approved", "rejected", "pending"):
             e = db.get(EgressHost, argv[1])

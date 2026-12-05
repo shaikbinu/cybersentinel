@@ -16,6 +16,7 @@ CS_TLS_DIR=$CS_ROOT/certs   # wildcard.tsh.ae.crt (full chain) + wildcard.tsh.ae
 # Fixed addressing of the Docker zone networks (see docs/adr/0004-ollama-bridge-ip.md)
 CS_NET_EDGE=172.31.10.0/24;    CS_SQUID_IP=172.31.10.10; CS_NGINX_IP=172.31.10.5
 CS_WAZUH_CONN_IP=172.31.10.20   # Wazuh connector (module 2): the only container allowed to reach Wazuh
+CS_AD_CONN_IP=172.31.10.21      # AD collector (module 7): the only container allowed to reach the domain controllers
 CS_MISP_CORE_IP=172.31.20.40   # MISP core (module 4): the only MISP container allowed to use Squid (CIRCL feed)
 CS_NET_APP=172.31.20.0/24
 CS_NET_DATA=172.31.30.0/24
@@ -36,6 +37,32 @@ load_site() {
   # shellcheck disable=SC1090
   source "$CS_SITE_ENV"
   set +a
+}
+
+# Domain controller addresses for the AD collector, one per line on stdin: prints them back if every line is a
+# private (RFC 1918) IPv4 address outside this server's container networks (172.31.0.0/16), at most 4; fails otherwise.
+valid_dc_list() {
+  python3 -c '
+import ipaddress, sys
+nets = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+own = ipaddress.ip_network("172.31.0.0/16")
+out = []
+for line in sys.stdin.read().split():
+    a = ipaddress.ip_address(line)
+    if a.version != 4 or not any(a in n for n in nets) or a in own:
+        sys.exit(1)
+    if str(a) not in out:
+        out.append(str(a))
+if len(out) > 4:
+    sys.exit(1)
+print("\n".join(out))'
+}
+
+# Add or change one setting in site.env (and export it for this run).
+set_site() { # name value comment
+  if grep -q "^$1=" "$CS_SITE_ENV"; then sed -i "s|^$1=.*|$1=$2|" "$CS_SITE_ENV"
+  else printf '\n# %s\n%s=%s\n' "$3" "$1" "$2" >> "$CS_SITE_ENV"; fi
+  export "$1=$2"
 }
 
 require_set() {

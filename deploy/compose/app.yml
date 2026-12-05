@@ -145,6 +145,46 @@ services:
     mem_limit: 768m
     pids_limit: 128
 
+  # Active Directory assessment collector (module 7): strictly read-only LDAP searches. Started by step 30 once
+  # step 36 has created its AppRole. Fixed address on the edge network: the nftables guard (step 14) lets it reach
+  # only the domain controllers set on the Integrations page (set ad_dcs, kept current by cs-firewall-sync), on
+  # TCP 636 and 389. No internet access.
+  ad:
+    <<: *hardening
+    image: cybersentinel/api:local
+    container_name: cs-ad
+    profiles: [ad]
+    depends_on: { api: { condition: service_healthy } }
+    entrypoint: ["python", "-m", "cybersentinel.connectors.ad"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    environment:
+      CS_DB_HOST: postgres
+      CS_DB_PASSWORD_FILE: /run/secrets/postgres_app
+      CS_DB_SSLROOTCERT: /run/cs-tls/ca.crt
+      CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
+      CS_BAO_ROLE_ID_FILE: /run/secrets/ad_bao_role_id
+      CS_BAO_SECRET_ID_FILE: /run/secrets/ad_bao_secret_id
+      TZ: UTC
+    volumes:
+      - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
+      - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/secrets/ad_bao_role_id:/run/secrets/ad_bao_role_id:ro
+      - /opt/cybersentinel/secrets/ad_bao_secret_id:/run/secrets/ad_bao_secret_id:ro
+      - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
+    networks:
+      cs_edge: { ipv4_address: 172.31.10.21 }
+      cs_data: {}
+    healthcheck:
+      test: ["CMD", "python", "-m", "cybersentinel.connectors.ad", "--health"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 2m
+    mem_limit: 1g
+    pids_limit: 128
+
   # Automatic incident summaries (module 5): one at a time through the AI Gateway, never in the way of alert
   # ingestion or incident creation. Does nothing while AI is off (CS_AI_ENABLED / CS_AI_AUTO_SUMMARY=false).
   ai-worker:

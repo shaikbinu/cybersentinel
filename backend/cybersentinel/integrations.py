@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import ConnectorStatus, EgressHost, FeedStatus, Integration, Lookup
+from .models import AdAssessment, ConnectorStatus, EgressHost, FeedStatus, Integration, Lookup
 
 
 @dataclass(frozen=True)
@@ -174,7 +174,26 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",
-         "Read-only security assessment of the domain.", False, planned="module 7"),
+         "Read-only security assessment of the domain: privileged accounts, Kerberos, delegation, passwords and hygiene.",
+         True,
+         (Field("dcs", "Domain controller addresses", help="Private IP addresses, comma-separated, at most 4, in the "
+                "order to try (the next one is used when one is down). Changing them asks for your authentication code; "
+                "the server firewall follows within a minute."),
+          Field("domain", "Domain name", help="DNS name of the domain, for example corp.example.com"),
+          Field("protocol", "Connection", kind="select", required=False, default="ldaps", options=("ldaps", "starttls", "ldap"),
+                help="ldaps = LDAPS on port 636; starttls = LDAP on port 389 upgraded to TLS (both need a certificate on "
+                     "the DC). ldap = NOT ENCRYPTED, proof of concept only: the account signs in with NTLM (the password "
+                     "is not sent), but directory data crosses the LAN in clear. Use only with a Domain Users account."),
+          Field("bind_user", "Service account (read-only)", vault=True,
+                help="For example svc-cybersentinel@corp.example.com. A plain domain user: no administrator rights needed."),
+          Field("bind_password", "Service account password", secret=True, kind="password"),
+          Field("interval_hours", "Assess every (hours)", kind="int", required=False, min=1, max=720, default=24),
+          Field("stale_days", "Inactive after (days)", kind="int", required=False, min=30, max=730, default=90)),
+         worker="cs-ad",
+         notes=("Strictly read-only: the collector can only search the directory, and never reads password hashes, "
+                "descriptions or LAPS passwords.",
+                "Certificates are pinned: a test shows each domain controller's certificate, and an administrator trusts it.",
+                "The firewall lets only the collector reach the domain controllers, on TCP 636 and 389.")),
 )
 BY_NAME = {k.name: k for k in CATALOGUE}
 
@@ -325,9 +344,11 @@ def _signature(db: Session, names: tuple[str, ...] | None) -> tuple:
     return tuple(sorted(rows, key=lambda r: r[0]))
 
 
-def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, lookups: bool = False) -> None:
-    """Sleep, but wake early when a switch or setting changes, a test is requested, or (for the intel worker) an
-    indicator lookup is waiting. names=None watches every integration, including ones added later."""
+def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, lookups: bool = False,
+         assessments: bool = False) -> None:
+    """Sleep, but wake early when a switch or setting changes, a test is requested, (for the intel worker) an
+    indicator lookup is waiting or (for the AD collector) an assessment was requested. names=None watches every
+    integration, including ones added later."""
     from .db import _sessionmaker
     end = time.monotonic() + seconds
     with _sessionmaker()() as db:
@@ -341,6 +362,9 @@ def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, looku
             if any(take_test(db, n) is not None for n in watched):
                 return
             if lookups and db.execute(select(Lookup.id).where(Lookup.status == "pending").limit(1)).first():
+                return
+            if assessments and db.execute(select(AdAssessment.id).where(AdAssessment.status == "requested")
+                                          .limit(1)).first():
                 return
 
 

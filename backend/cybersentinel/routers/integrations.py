@@ -27,6 +27,7 @@ from ..security import decrypt_totp_secret, verify_totp
 from ..vault import VaultError, delete_kv, write_kv
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
+_AD_USER = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,200}|[A-Za-z0-9.-]{1,64}\\[A-Za-z0-9._-]{1,64}")
 PERM = "connectors.manage"
 
 
@@ -61,7 +62,21 @@ def _card(db: Session, name: str, k: ig.Kind, r: ig.Integration | None) -> dict:
         "egress": [{"host": h, "status": s} for h, s in ig.egress_state(db, hosts).items()] if k.addable else [],
         "lookups": list(k.lookup_kinds), "feed": k.feed,
         "created_by": r.created_by if r else None, "created_at": r.created_at if r else None,
+        "firewall": _firewall(r) if k.name == "active_directory" else None,
     }
+
+
+def _firewall(r: ig.Integration | None) -> dict:
+    """What the server firewall currently allows for the AD collector (reported by cs-firewall-sync)."""
+    from ..connectors import ad
+    st = (r.settings or {}) if r else {}
+    try:
+        wanted = ad.parse_dcs(st.get("dcs") or "")
+    except ValueError:
+        wanted = []
+    applied = list(st.get("firewall_dcs") or [])
+    return {"applied": applied, "applied_at": st.get("firewall_at"), "ports": [389, 636],
+            "in_sync": sorted(wanted) == sorted(applied)}
 
 
 def _get(db: Session, name: str) -> tuple[ig.Kind, ig.Integration | None]:
@@ -71,9 +86,11 @@ def _get(db: Session, name: str) -> tuple[ig.Kind, ig.Integration | None]:
     return k, db.get(ig.Integration, name)
 
 
-def _audit(db: Session, request: Request, p: Principal, action: str, name: str, details: dict) -> None:
-    audit.record(db, action, actor_id=p.user.id, actor=p.user.username, object_type="integration", object_id=name,
-                 ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None), details=details)
+def _audit(db: Session, request: Request, p: Principal, action: str, name: str, details: dict,
+           outcome: str = "success") -> None:
+    audit.record(db, action, outcome=outcome, actor_id=p.user.id, actor=p.user.username, object_type="integration",
+                 object_id=name, ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
+                 details=details)
 
 
 def _admins(db: Session) -> list[str]:
@@ -199,8 +216,46 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 v = _url(v)
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
+            if k.name == "active_directory" and f.key == "dcs":
+                v = _dcs(v)
+            if k.name == "active_directory" and f.key == "domain":
+                v = v.lower().strip(".")
+                if not ig.HOST_RE.match(v) and not re.fullmatch(r"[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+", v):
+                    raise Problem(400, "Enter the domain's DNS name, for example corp.example.com")
+            if k.name == "active_directory" and f.key == "bind_user" and not _AD_USER.fullmatch(v):
+                raise Problem(400, "Enter the account as user@domain or DOMAIN\\user")
         out[key] = v
     return out
+
+
+def _dcs(value: str) -> str:
+    """Domain controller addresses: private IPv4 only (RFC 1918), at most four, in failover order."""
+    from ..connectors import ad
+    try:
+        dcs = ad.parse_dcs(value)
+    except ValueError:
+        raise Problem(400, "Enter the domain controllers as IP addresses, separated by commas") from None
+    if not dcs:
+        raise Problem(400, "Enter at least one domain controller address")
+    bad = [d for d in dcs if not ad.dc_allowed(d)]
+    if bad:
+        raise Problem(400, f"Only private network addresses (10.x, 172.16-31.x, 192.168.x) can be domain controllers: "
+                           f"{', '.join(bad)}")
+    if len(dcs) > ad.MAX_DCS:
+        raise Problem(400, f"At most {ad.MAX_DCS} domain controllers")
+    return ", ".join(dcs)
+
+
+def _fresh_mfa(db: Session, request: Request, p: Principal, code: str | None, name: str, action: str) -> None:
+    """A network change needs a fresh MFA code (each code works once)."""
+    u = p.user
+    step = verify_totp(decrypt_totp_secret(u.totp_secret_enc, str(u.id)), code, u.totp_last_step) \
+        if (u.totp_secret_enc and code) else None
+    if step is None:
+        _audit(db, request, p, action, name, {"reason": "invalid or missing MFA code"}, outcome="failure")
+        db.commit()
+        raise Problem(401, "Enter a current authentication code to change network addresses")
+    u.totp_last_step = step
 
 
 def _store_secret(db: Session, name: str, values: dict, by: str) -> None:
@@ -329,6 +384,9 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
     if label is not None and _label(str(label), k.label) != r.label:
         changes["label"] = [r.label, _label(str(label), k.label)]
         r.label = changes["label"][1]
+    if k.name == "active_directory" and "dcs" in changes:
+        # The firewall follows this list (cs-firewall-sync on the server): administrator plus a fresh MFA code.
+        _fresh_mfa(db, request, p, body.code, name, "integration.ad_dcs_changed")
     if changes:
         r.settings = {**(r.settings or {}), **values}
         r.updated_at, r.updated_by = datetime.now(UTC), p.user.username
@@ -336,6 +394,12 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
             ig.request_egress(db, ig.hosts_for(k, ig.settings(db, name)), p.user.username)
             r.test_requested_at, r.test_requested_by = r.updated_at, p.user.username
         _audit(db, request, p, "integration.settings", name, changes)
+        if k.name == "active_directory" and "dcs" in changes:
+            _audit(db, request, p, "integration.ad_dcs_changed", name,
+                   {"from": changes["dcs"][0], "to": changes["dcs"][1], "mfa": True, "ports": [389, 636]})
+        if k.name == "active_directory" and "protocol" in changes and changes["protocol"][1] == "ldap":
+            _audit(db, request, p, "integration.unencrypted_connection", name,
+                   {"protocol": "ldap", "note": "plain LDAP chosen: directory data is not encrypted"})
     db.commit()
     return _card(db, name, k, r)
 
@@ -355,7 +419,8 @@ def test(name: str, request: Request, p: Principal = Depends(require(PERM)), db:
 @router.post("/{name}/trust-certificates")
 def trust_certificates(name: str, request: Request, p: Principal = Depends(require(PERM)),
                        db: Session = Depends(get_db)):
-    """Pin the certificates the last connection test saw (Wazuh). The administrator compares them first."""
+    """Pin the certificates the last connection test saw (Wazuh, domain controllers). The administrator compares
+    them first."""
     k, r = _get(db, name)
     presented = ((r.test_result or {}).get("presented") or {}) if r else {}
     if not presented:
