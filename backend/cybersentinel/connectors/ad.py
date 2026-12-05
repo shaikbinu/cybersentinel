@@ -11,7 +11,8 @@ The connection is opened with ldap3's read_only flag, so add, modify, delete and
 before anything is sent. Never read: password hashes, descriptions, LAPS passwords, BitLocker keys.
 
 If a domain controller is unreachable the next one in the list is tried (failover). The firewall (step 14) lets this
-container reach only the domain controllers given to deploy step 36, on TCP 389 and 636.
+container reach only the domain controllers set on the Integrations page, on TCP 389 and 636: the root host helper
+cs-firewall-sync re-validates that list every minute (private IPv4 only, at most 4) and updates the nftables set.
 
 Run:  python -m cybersentinel.connectors.ad            (loop: tests, scheduled and requested assessments)
       python -m cybersentinel.connectors.ad --once     (one assessment now, for checks)
@@ -36,7 +37,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .. import ad_checks
-from ..config import get_settings
 from ..models import AdAssessment, AdFinding, ConnectorStatus
 from ..vault import VaultError, read_kv
 
@@ -380,12 +380,60 @@ def _creds() -> dict:
     return c
 
 
-def allowed_dcs() -> list[str]:
-    """DC addresses the firewall lets this collector reach (deploy step 36 sets CS_AD_DC_IPS)."""
+MAX_DCS = 4
+_PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def dc_allowed(ip: str) -> bool:
+    """Only private (RFC 1918) IPv4 addresses can be domain controllers: never the internet, loopback or this
+    server's container networks (172.31.0.0/16)."""
     try:
-        return parse_dcs(get_settings().ad_dc_ips)
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return (a.version == 4 and any(a in n for n in _PRIVATE) and a not in ipaddress.ip_network("172.31.0.0/16"))
+
+
+def wanted_dcs(db: Session) -> list[str]:
+    """DC addresses set on the Integrations page, validated: what the host helper should allow in the firewall."""
+    from .. import integrations
+    try:
+        dcs = parse_dcs(integrations.settings(db, NAME).get("dcs") or "")
     except ValueError:
         return []
+    return [d for d in dcs if dc_allowed(d)][:MAX_DCS]
+
+
+def allowed_dcs(db: Session | None = None) -> list[str]:
+    """DC addresses the firewall currently lets this collector reach, as reported by the root host helper
+    (cs-firewall-sync) after it applied them."""
+    from .. import integrations
+    from ..db import _sessionmaker
+    own = db is None
+    db = db or _sessionmaker()()
+    try:
+        r = db.get(integrations.Integration, NAME)
+        return list(((r.settings or {}) if r else {}).get("firewall_dcs") or [])
+    finally:
+        if own:
+            db.close()
+
+
+def record_applied(db: Session, dcs: list[str]) -> bool:
+    """The host helper applied these addresses to the firewall. Returns True when the stored list changed."""
+    from .. import integrations
+    dcs = [d for d in dcs if dc_allowed(d)][:MAX_DCS]
+    r = integrations.row(db, NAME)
+    st = dict(r.settings or {})
+    if st.get("firewall_dcs") == dcs:
+        return False
+    st["firewall_dcs"], st["firewall_at"] = dcs, datetime.now(UTC).isoformat()
+    r.settings = st
+    from .. import audit
+    audit.record(db, "firewall.ad_dcs_applied", actor="cs-firewall-sync", object_type="integration", object_id=NAME,
+                 details={"dcs": dcs, "ports": [389, 636]})
+    db.commit()
+    return True
 
 
 def set_status(db: Session, *, error: str | None = None, detail: dict | None = None) -> None:
@@ -407,8 +455,8 @@ def connection_test(cfg: dict) -> tuple[bool, str, dict]:
         return False, "Enter the domain controller addresses first", {}
     blocked = [dc for dc in cfg["dcs"] if dc not in allowed_dcs()]
     if blocked:
-        return False, (f"The firewall does not allow {', '.join(blocked)} yet: run deploy step 36 with these "
-                       "addresses on the server"), {}
+        return False, (f"The firewall is being updated for {', '.join(blocked)} (within a minute of saving). "
+                       "Test again shortly; if this stays, check that cs-firewall-sync runs on the server"), {}
     presented, reach = {}, []
     for dc in cfg["dcs"]:
         try:

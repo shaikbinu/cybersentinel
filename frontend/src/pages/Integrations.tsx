@@ -24,6 +24,7 @@ interface Card {
   secrets_set: string[]; secret_updated_at: string | null; secret_updated_by: string | null; test_requested_at: string | null;
   test_result: TestResult | null; egress: { host: string; status: "pending" | "approved" | "rejected" }[];
   lookups: string[]; feed: boolean;
+  firewall?: { applied: string[]; applied_at: string | null; ports: number[]; in_sync: boolean } | null;
   status: { last_success: string | null; last_attempt: string | null; last_error: string | null; items?: number; lookups_24h?: number; detail?: Record<string, unknown> } | null;
 }
 interface Template {
@@ -122,7 +123,13 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
         !window.confirm("Use plain LDAP without encryption? The account signs in with NTLM, so its password is not sent, " +
           "but everything read from the directory crosses the network unencrypted. Proof of concept only, with a Domain Users " +
           "account. It may not work if the domain controllers require LDAP signing.")) return;
-    if (await call("/settings", "PUT", { values: v }, "Settings saved")) { setValues({}); setLabel(""); }
+    let code: string | undefined;
+    if (c.template === "active_directory" && v.dcs !== undefined && String(v.dcs).trim() !== String(c.settings.dcs ?? "")) {
+      // The server firewall follows this list, so a change needs a fresh authentication code.
+      code = window.prompt("Changing the domain controller addresses also changes the server firewall. Enter a current code from your authenticator app:")?.trim();
+      if (!code) return;
+    }
+    if (await call("/settings", "PUT", { values: v, ...(code ? { code } : {}) }, "Settings saved")) { setValues({}); setLabel(""); }
   };
   const remove = async () => {
     if (!window.confirm(`Remove ${c.label}? Its stored credentials and the indicators it imported are deleted. Lookup results already shown in incidents stay.`)) return;
@@ -194,6 +201,13 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
             <FieldInput key={f.key} f={f} value={current(f)} placeholder={f.default != null ? `Default ${f.default}` : "Default"}
               onChange={(v) => setValues({ ...values, [f.key]: v })} />
           ))}
+          {c.firewall && (
+            <p className="muted small" role="note">
+              Firewall: {c.firewall.in_sync
+                ? (c.firewall.applied.length ? `the collector may reach ${c.firewall.applied.join(", ")} on TCP ${c.firewall.ports.join(" and ")} only` : "no domain controller allowed yet")
+                : "updating to the addresses above (within a minute)…"}
+            </p>
+          )}
           <button className="ghost" disabled={!settingsChanged} onClick={() => void saveSettings()}>Save settings</button>
         </fieldset>
       )}

@@ -40,8 +40,6 @@ services:
       CS_BAO_ROLE_ID_FILE: /run/secrets/api_bao_role_id
       CS_BAO_SECRET_ID_FILE: /run/secrets/api_bao_secret_id
       CS_INTERNAL_DOMAINS: ${CS_INTERNAL_DOMAINS:-}
-      # Module 7: DC addresses the firewall lets the AD collector reach (step 36); the console accepts only these
-      CS_AD_DC_IPS: ${CS_AD_DC_IPS:-}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
@@ -147,9 +145,10 @@ services:
     mem_limit: 768m
     pids_limit: 128
 
-  # Active Directory assessment collector (module 7): strictly read-only LDAPS/StartTLS searches. Started by step 30
-  # once step 36 has named the domain controllers. Fixed address on the edge network: the nftables guard (step 14)
-  # lets it reach only those domain controllers, on TCP 636 and 389. No internet access.
+  # Active Directory assessment collector (module 7): strictly read-only LDAP searches. Started by step 30 once
+  # step 36 has created its AppRole. Fixed address on the edge network: the nftables guard (step 14) lets it reach
+  # only the domain controllers set on the Integrations page (set ad_dcs, kept current by cs-firewall-sync), on
+  # TCP 636 and 389. No internet access.
   ad:
     <<: *hardening
     image: cybersentinel/api:local
@@ -167,7 +166,6 @@ services:
       CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
       CS_BAO_ROLE_ID_FILE: /run/secrets/ad_bao_role_id
       CS_BAO_SECRET_ID_FILE: /run/secrets/ad_bao_secret_id
-      CS_AD_DC_IPS: ${CS_AD_DC_IPS:-}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro

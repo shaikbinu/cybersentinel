@@ -7,9 +7,8 @@ must never change the directory and must work without domain administrator right
 
 Decision:
 - A dedicated container (cs-ad, 172.31.10.21 on the edge network) runs the collector. The nftables guard (step 14)
-  lets it open TCP 636 (LDAPS) and TCP 389 (LDAP with StartTLS) to the domain controllers named in
-  `CS_AD_DC_IPS` only; no other host, port, UDP or internet. Deploy step 36 sets that list (one host step, because
-  the firewall is root's). The console accepts only addresses on that list, and says to run step 36 otherwise.
+  lets it open TCP 636 (LDAPS) and TCP 389 to the addresses in the nftables set `ad_dcs` only; no other host, port,
+  UDP or internet. See the addendum "DC addresses edited on the dashboard" for how the set is filled.
 - Settings on the Integrations page: domain controller addresses (in failover order), domain DNS name, LDAPS or
   StartTLS (plain LDAP and unencrypted binds are not offered), interval and inactivity threshold. The service
   account and its password go to OpenBao `kv/connectors/active_directory` through the API's AppRole and are
@@ -52,3 +51,21 @@ connection mode, `ldap` (TCP 389, no TLS), was added on SB's decision:
 - if a DC requires LDAP signing (Windows Server 2025 default, or the "Domain controller: LDAP server signing
   requirements" policy), the bind is refused and the test says so; then a DC certificate and ldaps are needed.
 ldap3 cannot sign or seal NTLM/Kerberos sessions, so a signed-but-plain mode is not available.
+
+## Addendum: DC addresses edited on the dashboard (5 Dec 2026)
+
+SB wants the domain controller addresses editable on the dashboard, not fixed by a deploy step. Same pattern as
+the internet-access approvals (ADR 0012):
+- The addresses are a setting of the Active Directory card. Changing them needs `connectors.manage` and a fresh
+  MFA code (each code works once); the change is audited (`integration.ad_dcs_changed`, old and new list).
+- Only private IPv4 addresses (10/8, 172.16/12, 192.168/16), never this server's container networks (172.31/16),
+  at most 4.
+- The root host helper `cs-firewall-sync` (systemd timer, every minute) reads the list from the API container,
+  re-validates it with the same rules, and replaces the elements of the nftables set `inet cs_guard ad_dcs`. The
+  rules around the set are fixed (source 172.31.10.21, TCP 389 and 636, TCP only). It compares with the live set,
+  so it also restores the list after a reboot, keeps it in `/etc/cybersentinel/ad-dcs.txt` for step 14, and
+  reports what it applied (audited `firewall.ad_dcs_applied`); the card shows whether the firewall is in step.
+- Step 36 takes no addresses any more; it runs once to create the collector's AppRole and install the helper.
+
+Later connectors with fixed LAN addresses (Clear NDR, FortiGate, SentinelOne on-premises, and Wazuh if moved)
+should use the same mechanism: one nftables set per connector container, filled by this helper.

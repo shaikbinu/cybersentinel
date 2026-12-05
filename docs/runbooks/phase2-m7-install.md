@@ -23,21 +23,25 @@ The account signs in with NTLM (its password is not sent), but the directory dat
 use it only with the Domain Users account above. If the test says the DC "requires LDAP signing", plain LDAP is not
 possible on that DC and a certificate is needed.
 
-## 2. Deploy step 36 (one step, on VM2 as root)
+## 2. Deploy step 36 (once, on VM2 as root)
 
 ```bash
-cd /opt/cybersentinel/src && git pull && deploy/steps/36-ad.sh 172.16.30.20 172.16.30.40
+cd /opt/cybersentinel/src && git pull && deploy/steps/36-ad.sh
 ```
 
-It records the domain controllers, asks for the OpenBao administrator login (step 34: creates the `cs-ad` AppRole),
-then rebuilds and starts the application with the collector (step 30, which also updates the firewall).
+It asks for the OpenBao administrator login (step 34: creates the `cs-ad` AppRole), then rebuilds and starts the
+application with the collector (step 30). It also installs `cs-firewall-sync`, a root timer that copies the domain
+controller addresses set in the console into the firewall every minute.
 
-Opened by this step, and nothing else: from the collector container 172.31.10.21 to 172.16.30.20 and
-172.16.30.40, TCP 636 and TCP 389. Nothing new reaches VM2, and the collector has no internet access.
+What the firewall allows: from the collector container 172.31.10.21 to the domain controllers set in the console
+(private IPv4 only, at most 4), TCP 636 and TCP 389. No other host or port, no internet, nothing new towards VM2.
+Changing the domain controllers later is done in the console only.
 
 ## 3. Console: Integrations, Active Directory, Edit
 
-1. Settings: domain controllers `172.16.30.20, 172.16.30.40`, domain name, connection `ldaps`. Save.
+1. Settings: domain controllers `172.16.30.20, 172.16.30.40`, domain name, connection. Save: the console asks for
+   your authentication code because the firewall follows this list. Within a minute the card shows
+   "Firewall: the collector may reach ...".
 2. Credentials: the service account (`svc-cybersentinel@<domain>`) and its password. Save. They go to OpenBao
    and are never shown again.
 3. Test connection (with `ldap` there is no certificate step: it signs in directly). With ldaps, the first test shows each DC's certificate fingerprint. Compare on each DC (PowerShell):

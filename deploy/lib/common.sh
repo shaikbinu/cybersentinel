@@ -39,6 +39,25 @@ load_site() {
   set +a
 }
 
+# Domain controller addresses for the AD collector, one per line on stdin: prints them back if every line is a
+# private (RFC 1918) IPv4 address outside this server's container networks (172.31.0.0/16), at most 4; fails otherwise.
+valid_dc_list() {
+  python3 -c '
+import ipaddress, sys
+nets = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+own = ipaddress.ip_network("172.31.0.0/16")
+out = []
+for line in sys.stdin.read().split():
+    a = ipaddress.ip_address(line)
+    if a.version != 4 or not any(a in n for n in nets) or a in own:
+        sys.exit(1)
+    if str(a) not in out:
+        out.append(str(a))
+if len(out) > 4:
+    sys.exit(1)
+print("\n".join(out))'
+}
+
 # Add or change one setting in site.env (and export it for this run).
 set_site() { # name value comment
   if grep -q "^$1=" "$CS_SITE_ENV"; then sed -i "s|^$1=.*|$1=$2|" "$CS_SITE_ENV"

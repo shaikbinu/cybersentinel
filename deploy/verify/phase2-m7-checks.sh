@@ -7,14 +7,15 @@ require_root; load_site
 pass=0; fail=0
 chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "$d"; pass=$((pass + 1)); else printf '  FAIL  %s\n' "$d"; fail=$((fail + 1)); fi; }
 url="https://$CS_FQDN"
-ad_dcs=${CS_AD_DC_IPS:-}; first_dc=${ad_dcs%% *}
+first_dc=$(head -1 /etc/cybersentinel/ad-dcs.txt 2>/dev/null)
 
 echo "== Collector and firewall"
 chk "database migrations at head (0014 AD tables)" sh -c "docker exec cs-api alembic current 2>/dev/null | grep -q '0014 (head)'"
-chk "domain controllers set in site.env"        sh -c "[ -n '${CS_AD_DC_IPS:-}' ]"
+chk "firewall helper timer active"              systemctl is-active --quiet cs-firewall-sync.timer
+chk "firewall helper runs cleanly"              /usr/local/sbin/cs-firewall-sync
 chk "cs-ad collector running and healthy"       sh -c "[ \$(docker inspect -f '{{.State.Health.Status}}' cs-ad) = healthy ]"
 chk "cs-ad has the fixed address $CS_AD_CONN_IP"   sh -c "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' cs-ad | grep -qw $CS_AD_CONN_IP"
-chk "firewall: collector only to the DCs"       sh -c "nft list table inet cs_guard | grep -q 'ip saddr $CS_AD_CONN_IP ip daddr !='"
+chk "firewall: collector only to the DCs"       sh -c "nft list table inet cs_guard | grep -q 'ip saddr $CS_AD_CONN_IP ip daddr != @ad_dcs'"
 chk "firewall: collector only TCP 389 and 636"  sh -c "nft list table inet cs_guard | grep -q 'ip saddr $CS_AD_CONN_IP tcp dport != { 389, 636 }'"
 chk "collector reaches $first_dc on 636 or 389" docker exec cs-ad python -c "
 import socket
@@ -75,11 +76,14 @@ assert 'unicodepwd' in ad.FORBIDDEN and 'ms-mcs-admpwd' in ad.FORBIDDEN"
 echo "== Console and API"
 chk "AD API needs sign-in (401)"                sh -c "[ \$(curl -s -o /dev/null -w '%{http_code}' --resolve '$CS_FQDN:443:$CS_HOST_IP' $url/api/v1/ad/summary) = 401 ]"
 chk "console has the Active Directory page"     sh -c "grep -rqs 'Run assessment now' /opt/cybersentinel/console/assets"
-chk "API accepts the DC addresses"              docker exec cs-api python -c "
+chk "firewall matches the console's DC list"    docker exec cs-api python -c "
 from cybersentinel.connectors import ad
-assert ad.allowed_dcs() == ad.parse_dcs('$CS_AD_DC_IPS')"
+from cybersentinel.db import _sessionmaker
+db = _sessionmaker()()
+assert ad.wanted_dcs(db) and sorted(ad.allowed_dcs(db)) == sorted(ad.wanted_dcs(db))"
 
 echo "== After the console set-up (Integrations, Active Directory)"
+[ -n "$first_dc" ] || echo "  (no domain controller set in the console yet: the reachability checks above fail until then)"
 chk "connection test passed"                    docker exec cs-api python -c "
 from cybersentinel.db import _sessionmaker
 from cybersentinel.models import Integration

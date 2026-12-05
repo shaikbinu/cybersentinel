@@ -96,8 +96,6 @@ class Settings(BaseSettings):
     wazuh_agents_minutes: int = 5
     wazuh_backfill_hours: int = 1
     alert_retention_days: int = 90
-    # Active Directory assessment (cs-ad, module 7): DC addresses the firewall lets the collector reach (step 36).
-    ad_dc_ips: str = ""
 
     def sqlalchemy_url(self) -> str:
         if self.database_url:

@@ -51,9 +51,8 @@ if [[ -s $CS_SECRETS/wazuh_role_id && -s $CS_SECRETS/wazuh_secret_id ]]; then
 else
   warn "Wazuh connector not started: run step 31 (or step 34) first"
 fi
-# AD collector (module 7): once step 36 has named the domain controllers and step 34 issued its AppRole
-ad_dcs=${CS_AD_DC_IPS:-}
-if [[ -n ${ad_dcs// } && -s $CS_SECRETS/ad_bao_role_id && -s $CS_SECRETS/ad_bao_secret_id ]]; then
+# AD collector (module 7): once step 34 (run by step 36) has issued its AppRole
+if [[ -s $CS_SECRETS/ad_bao_role_id && -s $CS_SECRETS/ad_bao_secret_id ]]; then
   profiles+=(ad); containers+=(cs-ad)
 fi
 COMPOSE_PROFILES=$(IFS=,; echo "${profiles[*]}"); export COMPOSE_PROFILES
@@ -84,6 +83,27 @@ OnUnitActiveSec=1min
 WantedBy=timers.target
 UNIT
 systemctl daemon-reload; systemctl enable --now cs-egress-sync.timer >/dev/null
+
+# Host helper: applies the domain controller addresses set on the Integrations page to the firewall (every minute)
+install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-firewall-sync.sh" /usr/local/sbin/cs-firewall-sync
+cat > /etc/systemd/system/cs-firewall-sync.service <<UNIT
+[Unit]
+Description=Cyber Sentinel: apply connector addresses set on the Integrations page to the firewall
+[Service]
+Type=oneshot
+Environment=CS_LAN_IF=$CS_LAN_IF
+ExecStart=/usr/local/sbin/cs-firewall-sync
+UNIT
+cat > /etc/systemd/system/cs-firewall-sync.timer <<'UNIT'
+[Unit]
+Description=Apply connector firewall addresses every minute
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload; systemctl enable --now cs-firewall-sync.timer >/dev/null
 
 log "restarting NGINX and the egress proxy with the new configuration"
 compose -f edge.yml up -d --force-recreate nginx squid

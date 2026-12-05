@@ -427,6 +427,39 @@ describe("console", () => {
     ]);
   });
 
+  it("changes the AD domain controllers with an authentication code and shows the firewall state", async () => {
+    const puts: unknown[] = [];
+    const F = { required: false, help: "", min: null, max: null, default: null, options: [], secret: false, vault: false };
+    const adCard = {
+      name: "active_directory", template: "active_directory", label: "Active Directory", category: "Identity and cloud", about: "AD.",
+      available: true, removable: false, planned: null, notes: [], egress: [], lookups: [], feed: false,
+      fields: [{ ...F, key: "dcs", label: "Domain controller addresses", kind: "text", required: true },
+        { ...F, key: "protocol", label: "Connection", kind: "select", options: ["ldaps", "starttls", "ldap"], default: "ldaps" }],
+      enabled: true, settings: { dcs: "172.16.30.20", protocol: "ldap" }, secrets_set: [], secret_updated_at: null, secret_updated_by: null,
+      test_requested_at: null, test_result: null, status: { last_success: null, last_attempt: null, last_error: null },
+      firewall: { applied: ["172.16.30.20"], applied_at: null, ports: [389, 636], in_sync: true },
+    };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: ["dashboard.read", "connectors.manage"] } }),
+      "GET /api/v1/integrations": () => ({ status: 200, body: { integrations: [adCard], templates: [] } }),
+      "GET /api/v1/integrations/egress": () => ({ status: 200, body: { max: 25, hosts: [] } }),
+      "PUT /api/v1/integrations/active_directory/settings": (init) => { puts.push(JSON.parse(String(init?.body))); return { status: 200, body: {} }; },
+    };
+    vi.spyOn(window, "prompt").mockReturnValue("654321");
+    window.history.pushState({}, "", "/integrations");
+    render(<App />);
+    const card = await screen.findByRole("region", { name: "Active Directory" });
+    expect(card).toHaveTextContent("Not encrypted (POC)");
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
+    expect(card).toHaveTextContent("the collector may reach 172.16.30.20 on TCP 389 and 636 only");
+    const dcs = within(card).getByLabelText("Domain controller addresses");
+    await user.clear(dcs);
+    await user.type(dcs, "172.16.30.20, 172.16.30.40");
+    await user.click(within(card).getByRole("button", { name: "Save settings" }));
+    expect(puts).toEqual([{ values: { dcs: "172.16.30.20, 172.16.30.40" }, code: "654321" }]);
+  });
+
   it("looks up an incident's indicators, sending only the indicator", async () => {
     const posted: unknown[] = [];
     const inc = { id: 7, title: "Brute force", severity: "high", status: "new", rule: "high_level", summary: "", agent_name: "web01",

@@ -234,19 +234,47 @@ def kv(monkeypatch):
     return store
 
 
+def _next_code(db, user):
+    import time
+
+    import pyotp
+
+    from cybersentinel.security import decrypt_totp_secret
+    db.refresh(user)
+    return pyotp.TOTP(decrypt_totp_secret(user.totp_secret_enc, str(user.id))).at(int(time.time()) + 30)
+
+
 def test_integrations_card_test_and_trust(client, login_as, db, kv, monkeypatch):
-    login_as(["platform_admin"])
+    admin = login_as(["platform_admin"])
     card = next(c for c in client.get("/api/v1/integrations").json()["integrations"] if c["name"] == "active_directory")
     assert {f["key"] for f in card["fields"]} >= {"dcs", "domain", "protocol", "bind_user", "bind_password"}
-    put = lambda body: client.put("/api/v1/integrations/active_directory/settings", headers=H, json={"values": body})   # noqa: E731
+    put = lambda body, code=None: client.put("/api/v1/integrations/active_directory/settings", headers=H,   # noqa: E731
+                                             json={"values": body, **({"code": code} if code else {})})
     r = put({"dcs": "172.16.30.20, 172.16.30.40", "domain": "corp.example"})
-    assert r.status_code == 400 and "step 36" in r.json()["detail"]          # firewall not opened yet
-    monkeypatch.setattr(ad, "allowed_dcs", lambda: ["172.16.30.20", "172.16.30.40"])
-    assert put({"dcs": "dc1.corp.example"}).status_code == 400
-    assert put({"dcs": "172.16.30.20, 10.0.0.9"}).status_code == 400
-    r = put({"dcs": "172.16.30.20 172.16.30.40", "domain": "Corp.Example.", "protocol": "ldaps"})
+    assert r.status_code == 401                                              # network change: fresh MFA code
+    assert db.query(AuditLog).filter(AuditLog.action == "integration.ad_dcs_changed",
+                                     AuditLog.outcome == "failure").count() == 1
+    code = _next_code(db, admin)
+    assert put({"dcs": "dc1.corp.example"}, code).status_code == 400
+    assert put({"dcs": "8.8.8.8"}, code).status_code == 400                    # private addresses only
+    assert put({"dcs": "172.31.10.5"}, code).status_code == 400                # never this server's container networks
+    assert put({"dcs": "10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5"}, code).status_code == 400   # at most 4
+    r = put({"dcs": "172.16.30.20 172.16.30.40", "domain": "Corp.Example.", "protocol": "ldaps"}, code)
     assert r.status_code == 200 and r.json()["settings"]["dcs"] == "172.16.30.20, 172.16.30.40"
     assert r.json()["settings"]["domain"] == "corp.example"
+    assert r.json()["firewall"]["in_sync"] is False and r.json()["firewall"]["ports"] == [389, 636]
+    assert put({"dcs": "172.16.30.20"}, code).status_code == 401              # each code works once
+    assert put({"domain": "corp.example", "interval_hours": 12}).status_code == 200   # other settings: no code
+    # the root host helper reads the list, applies it to the firewall and reports back
+    from cybersentinel import egress
+    db.expire_all()
+    assert ad.wanted_dcs(db) == ["172.16.30.20", "172.16.30.40"]
+    assert egress.main(["ad-applied", "172.16.30.20", "172.16.30.40", "8.8.8.8"]) == 0
+    db.expire_all()
+    assert ad.allowed_dcs(db) == ["172.16.30.20", "172.16.30.40"]
+    card = next(c for c in client.get("/api/v1/integrations").json()["integrations"] if c["name"] == "active_directory")
+    assert card["firewall"]["in_sync"] is True and "firewall_dcs" not in card["settings"]
+    assert db.query(AuditLog).filter(AuditLog.action == "integration.ad_dcs_changed", AuditLog.outcome == "success").count() == 1
     creds = lambda body: client.put("/api/v1/integrations/active_directory/credentials", headers=H,   # noqa: E731
                                     json={"values": body})
     assert creds({"bind_user": "svc cybersentinel"}).status_code == 400
@@ -334,10 +362,10 @@ def test_plain_ldap_poc_mode_uses_ntlm_and_never_a_clear_password(client, login_
     with pytest.raises(ad.ADError, match="requires LDAP signing"):
         ad.connect(["172.16.30.20"], "ldap", {"bind_user": "CORP\\svc", "bind_password": "password"})
 
-    login_as(["platform_admin"])
-    monkeypatch.setattr(ad, "allowed_dcs", lambda: ["172.16.30.20", "172.16.30.40"])
+    admin = login_as(["platform_admin"])
     r = client.put("/api/v1/integrations/active_directory/settings", headers=H,
-                   json={"values": {"dcs": "172.16.30.20, 172.16.30.40", "domain": "corp.example", "protocol": "ldap"}})
+                   json={"values": {"dcs": "172.16.30.20, 172.16.30.40", "domain": "corp.example", "protocol": "ldap"},
+                         "code": _next_code(db, admin)})
     assert r.status_code == 200
     assert db.query(AuditLog).filter(AuditLog.action == "integration.unencrypted_connection").count() == 1
     assert client.get("/api/v1/ad/summary").json()["config"]["encrypted"] is False

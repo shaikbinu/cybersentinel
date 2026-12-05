@@ -17,15 +17,14 @@ user_set=$(echo "$CS_USER_NETS" | tr ' ' ',')
 fgt_rule=""
 [[ -n ${CS_FORTIGATE_IPS// } ]] && fgt_rule="iifname \"$CS_LAN_IF\" ct state new ct status dnat ct original proto-dst { 6514, 514 } ip saddr != { $(echo "$CS_FORTIGATE_IPS" | tr ' ' ',') } drop"
 
-# AD collector (module 7, step 36): only to the domain controllers, TCP 636 (LDAPS) and 389 (LDAP + StartTLS)
-ad_rules=""; conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP"
-ad_dcs=${CS_AD_DC_IPS:-}
-if [[ -n ${ad_dcs// } ]]; then
-  dc_set=$(echo "$ad_dcs" | tr ', ' '\n\n' | grep -v '^$' | paste -sd, -)
-  ad_rules="iifname \"cs-edge\" oifname \"$CS_LAN_IF\" ip saddr $CS_AD_CONN_IP ip daddr != { $dc_set } ct state new counter drop
-    iifname \"cs-edge\" oifname \"$CS_LAN_IF\" ip saddr $CS_AD_CONN_IP tcp dport != { 389, 636 } ct state new counter drop
-    iifname \"cs-edge\" oifname \"$CS_LAN_IF\" ip saddr $CS_AD_CONN_IP meta l4proto != tcp ct state new counter drop"
-  conn_set="$conn_set, $CS_AD_CONN_IP"
+# AD collector (module 7): only to the domain controllers set on the Integrations page, TCP 636 (LDAPS) and 389.
+# The addresses live in the nftables set "ad_dcs"; the root helper cs-firewall-sync updates it every minute and keeps
+# the last applied list in /etc/cybersentinel/ad-dcs.txt (re-validated here: private IPv4 only, at most 4).
+conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP"
+ad_elements=""
+if [[ -f /etc/cybersentinel/ad-dcs.txt ]]; then
+  ad_list=$(valid_dc_list < /etc/cybersentinel/ad-dcs.txt) || { warn "ad-dcs.txt invalid; starting with no DC allowed"; ad_list=""; }
+  [[ -n $ad_list ]] && ad_elements="elements = { $(paste -sd, - <<<"$ad_list") }"
 fi
 
 install -d /etc/cybersentinel
@@ -34,6 +33,10 @@ cat > /etc/cybersentinel/cs-guard.nft <<NFT
 table inet cs_guard
 delete table inet cs_guard
 table inet cs_guard {
+  set ad_dcs {
+    type ipv4_addr
+    $ad_elements
+  }
   chain forward {
     # priority -1 runs before Docker's own filter rules; this chain only drops.
     type filter hook forward priority -1; policy accept;
@@ -50,8 +53,10 @@ table inet cs_guard {
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP ip daddr != $CS_WAZUH_IP ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP tcp dport != { 9200, 55000 } ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP meta l4proto != tcp ct state new counter drop
-    # The AD collector, once step 36 has named the domain controllers
-    $ad_rules
+    # The AD collector: only the domain controllers in @ad_dcs, TCP 389 and 636
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_AD_CONN_IP ip daddr != @ad_dcs ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_AD_CONN_IP tcp dport != { 389, 636 } ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_AD_CONN_IP meta l4proto != tcp ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr != { $conn_set } ct state new counter drop
   }
 }
