@@ -42,7 +42,8 @@ def test_fortigate_classification():
     web = {"eventtime": _ns(now), "action": "blocked", "catdesc": "Phishing", "cat": 61, "hostname": "login-micros0ft.example", "srcip": "172.16.30.50"}
     assert fortigate.normalise("utm/webfilter", web, "x")["rule_id"] == "fgt-web-61"
     assert fortigate.normalise("utm/webfilter", {**web, "catdesc": "Advertising"}, "x") is None
-    assert fortigate.normalise("utm/webfilter", {**web, "action": "passthrough"}, "x") is None
+    ok = fortigate.normalise("utm/webfilter", {**web, "action": "passthrough"}, "x")                # let through
+    assert ok["level"] == 10 and "allowed" in ok["rule_groups"] and ok["rule_id"] == "fgt-webok-61"
     vpn = {"date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M:%S"), "tz": "+0000", "action": "ssl-login-fail",
            "user": "alice", "remip": "198.51.100.7", "logid": "0101039426"}
     v = fortigate.normalise("event/vpn", vpn, "x")

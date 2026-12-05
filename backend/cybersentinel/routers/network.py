@@ -3,15 +3,13 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import ColumnElement, func, literal, or_, select
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
-from sqlalchemy.types import Text
 
 from .. import intel, noise
 from ..db import get_db
 from ..deps import Principal, require
-from ..incidents import BLOCKED_ACTIONS
+from ..incidents import blocked_sql
 from ..models import Alert, ConnectorStatus, Integration
 
 router = APIRouter(prefix="/network", tags=["network"])
@@ -19,9 +17,7 @@ SOURCES = {"fortigate": "FortiGate", "clear_ndr": "Clear NDR"}
 
 
 def _blocked() -> ColumnElement[bool]:
-    action = func.lower(func.coalesce(Alert.raw["action"].astext, Alert.raw["alert"]["action"].astext, ""))
-    return or_(Alert.rule_groups.overlap(literal(["blocked"], ARRAY(Text))),
-               action.in_(sorted(BLOCKED_ACTIONS)))
+    return blocked_sql()
 
 
 @router.get("/summary")

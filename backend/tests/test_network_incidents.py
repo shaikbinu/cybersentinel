@@ -176,3 +176,32 @@ def test_detection_events_show_fields_and_vpn_stats(db, client, login_as):
     e = r["events"][0]
     assert e["direction"] == "inbound" and e["src_ip"] == "45.88.186.7" and e["user"] == "postmaster" and e["rule"] == "SSL VPN login failed"
     assert client.get("/api/v1/network/events", params={"source": "wazuh", "rule_id": "x"}).status_code == 422
+
+
+def web(host, src="172.16.101.60", action="blocked", minutes=1):
+    t = datetime.now(UTC) - timedelta(minutes=minutes)
+    return fortigate.normalise("utm/webfilter", {"eventtime": str(int(t.timestamp() * 1e9)), "action": action,
+                                                 "catdesc": "Malicious Websites", "cat": 26, "hostname": host,
+                                                 "srcip": src, "dstip": "203.0.113.80", "policyid": 4,
+                                                 "sessionid": next(_n)}, "ATH-FW-01")
+
+
+def test_malicious_web_sites_per_internal_host(db):
+    lan.store_alerts(db, [web("fr4.speedstream.live", minutes=m) for m in (1, 2)])
+    db.commit()
+    assert incidents.run(db)["opened"] == 0                     # one blocked site: an alert, not an incident
+    from cybersentinel.routers.system import _grouped_alerts
+    found = _grouped_alerts(db, datetime.now(UTC) - timedelta(hours=24))
+    row = next(r for r in found if r["rule_id"] == "fgt-web-26")
+    assert row["agent"] == "172.16.101.60" and row["count"] == 2
+    assert row["rule"] == "172.16.101.60 tried to reach 1 site(s) rated Malicious Websites, all blocked by ATH-FW-01"
+    lan.store_alerts(db, [web("e3.bmtr.org"), web("bad.example")])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).filter(Incident.rule == "web_threat").one()
+    assert inc.severity == "medium" and "3 malicious sites (all blocked)" in inc.title and inc.agent_name == "172.16.101.60"
+    lan.store_alerts(db, [web("e3.bmtr.org", action="passthrough", minutes=0)])
+    db.commit()
+    incidents.run(db)
+    db.refresh(inc)
+    assert inc.severity == "high" and "reached a malicious site" in inc.title

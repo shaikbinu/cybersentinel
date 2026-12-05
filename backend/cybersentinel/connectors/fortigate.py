@@ -6,7 +6,7 @@ disk, memory or the FortiAnalyzer the FortiGate sends to) and keeps the security
 
 - IPS and anomaly (DoS) detections at or above the chosen severity
 - antivirus detections
-- blocked visits to malicious, phishing or spam sites (web filter)
+- visits to malicious, phishing or spam sites (web filter), blocked or let through
 - failed SSL VPN, administrator and firewall-authentication logins (they feed the brute-force rules)
 - a successful SSL VPN login, only from an address that failed to sign in within 24 hours or is on a known-bad list
 
@@ -136,11 +136,16 @@ def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, 
             f"Malware: {name} ({action or 'detected'})", ["fortigate", "malware"]
     if kind == "utm/webfilter":
         cat = str(e.get("catdesc") or "").lower()
-        if not blocked or cat not in MALICIOUS_WEB:
+        if cat not in MALICIOUS_WEB:
             return None
-        return 8, f"fgt-web-{e.get('cat') or cat[:12]}", \
-            f"Blocked {clean(e.get('catdesc'), 40)} site: {clean(e.get('hostname') or e.get('url'), 200)}", \
-            ["fortigate", "web", "malicious_site"]
+        site = clean(e.get("hostname") or e.get("url"), 200)
+        if blocked:
+            return 8, f"fgt-web-{e.get('cat') or cat[:12]}", f"Blocked {clean(e.get('catdesc'), 40)} site: {site}", \
+                ["fortigate", "web", "malicious_site"]
+        # Logged but let through (web filter in monitor mode or an override): an internal host reached the site
+        return 10, f"fgt-webok-{e.get('cat') or cat[:12]}", \
+            f"Allowed visit to {clean(e.get('catdesc'), 40)} site: {site}", \
+            ["fortigate", "web", "malicious_site", "allowed"]
     if kind == "event/vpn":
         # User names stay in the alert's data (raw.user), never in the title: they are attacker-chosen text.
         if action == "ssl-login-fail":

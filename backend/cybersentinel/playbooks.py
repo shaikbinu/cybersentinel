@@ -95,7 +95,7 @@ def for_alerts(alerts: list[Alert]) -> list[dict]:
         out.append(INBOUND_ALLOWED)
     if any(blocked(a) for a in ips):
         out.append(INBOUND_BLOCKED)
-    if any("web" in (a.rule_groups or []) or "malware" in (a.rule_groups or []) for a in fg):
+    if any("malicious_site" in (a.rule_groups or []) or "malware" in (a.rule_groups or []) for a in fg):
         out.append(OUTBOUND_BAD)
     return out
 

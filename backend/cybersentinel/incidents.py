@@ -142,6 +142,15 @@ def blocked(a: Alert) -> bool:
     return str(raw.get("action") or alert.get("action") or "").lower() in BLOCKED_ACTIONS
 
 
+def blocked_sql():
+    """SQL form of blocked() for queries."""
+    from sqlalchemy import literal, or_
+    from sqlalchemy.dialects.postgresql import ARRAY
+    from sqlalchemy.types import Text
+    action = func.lower(func.coalesce(Alert.raw["action"].astext, Alert.raw["alert"]["action"].astext, ""))
+    return or_(Alert.rule_groups.overlap(literal(["blocked"], ARRAY(Text))), action.in_(sorted(BLOCKED_ACTIONS)))
+
+
 def _bad_hit(a: Alert, matcher) -> tuple[str, object, bool] | None:
     """(listed address, indicator, outbound) for an alert that involves a known-bad address, else None. Outbound: an
     internal host connecting to a listed address (destination of a FortiGate or Clear NDR alert)."""
@@ -249,9 +258,44 @@ def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str,
     return title, summary, severity, ip
 
 
+def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
+    """An internal host and malicious web sites (FortiGate web filter), within an hour: any visit that was let through
+    (high), 3 or more different blocked sites (medium, possible phish click or infection), or 20+ blocked requests to
+    one site (medium, repeated beaconing). A few blocked requests stay alerts only."""
+    since = now - timedelta(hours=1)
+    by_host: dict[str, list[Alert]] = defaultdict(list)
+    for a in alerts:
+        if a.source == "fortigate" and "malicious_site" in (a.rule_groups or []) and a.ts >= since and a.src_ip:
+            by_host[a.src_ip].append(a)
+    for host, rows in by_host.items():
+        sites = Counter(str((a.raw or {}).get("hostname") or a.rule_description) for a in rows)
+        allowed = [a for a in rows if "allowed" in (a.rule_groups or [])]
+        beacon = [s for s, c in sites.items() if c >= 20]
+        if not allowed and len(sites) < 3 and not beacon:
+            continue
+        device = rows[0].agent_name or "the FortiGate"
+        top = ", ".join(f"{s} ({c})" for s, c in sites.most_common(5))
+        if allowed:
+            title = f"{host} reached a malicious site through {device}"
+            why = f"{len(allowed)} visit(s) were NOT blocked."
+        elif beacon:
+            title = f"{host} keeps trying to reach {beacon[0]} (blocked)"
+            why = "Repeated requests to one site look like malware calling home (beaconing), even though blocked."
+        else:
+            title = f"{host} tried to reach {len(sites)} malicious sites (all blocked)"
+            why = "Several different bad sites from one host can mean a phishing click or an infected browser."
+        yield Finding(
+            rule="web_threat", key=f"web_threat:{host}", severity="high" if allowed else "medium", src_ip=host,
+            agent_name=host, title=title,
+            summary=f"FortiGate web filter on {device}: {len(rows)} request(s) from {host} to {len(sites)} site(s) "
+                    f"in the last hour: {top}. {why} Check this endpoint.", alerts=rows)
+
+
 CORRELATION_RULES = {
     "known_bad_ip": ("Addresses on a known-bad list (abuse.ch, Spamhaus, MISP, added feeds): one incident per asset, "
                      "low when the firewall blocked them all"),
+    "web_threat": ("An internal host and malicious web sites within an hour: any visit let through, 3+ different "
+                   "blocked sites, or 20+ blocked requests to one site"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",
@@ -262,7 +306,7 @@ def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
     out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
     out += list(_high_level(alerts, s.incident_min_level))
-    for rule in (_password_spray, _attack_chain, _spread):
+    for rule in (_password_spray, _attack_chain, _spread, _web_threat):
         out += list(rule(alerts, now))
     return out
 
@@ -295,8 +339,11 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
                        created_by="system", created_at=now, updated_at=now)
         db.add(inc)
         db.flush()
-    elif SEVERITY_RANK[f.severity] > SEVERITY_RANK[inc.severity]:
-        inc.severity = f.severity
+    else:
+        if SEVERITY_RANK[f.severity] > SEVERITY_RANK[inc.severity]:
+            inc.severity = f.severity
+        if f.rule == "web_threat":      # the verdict can change (a visit let through): keep title and summary current
+            inc.title, inc.summary = f.title[:300], f.summary[:1000]
     db.execute(insert(IncidentAlert).values([{"incident_id": inc.id, "alert_id": a.id} for a in fresh])
                .on_conflict_do_nothing())
     inc.alert_count = db.execute(select(func.count()).select_from(IncidentAlert)

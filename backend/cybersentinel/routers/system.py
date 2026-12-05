@@ -3,10 +3,11 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import and_, case, func, select, text
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy import and_, case, func, literal, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.types import Text
 
 from .. import __version__, ai, incidents, noise
 from ..config import get_settings
@@ -84,20 +85,31 @@ def _hourly(rows: list, now: datetime) -> list[TrendPoint]:
 
 def _grouped_alerts(db: Session, since: datetime, limit: int = 10) -> list[dict]:
     """Current findings: alerts of the last 24 h grouped by rule and endpoint, so one rule repeating on one host
-    is a single row with a count. Ordered by highest level, then most recent."""
+    is a single row with a count. Ordered by highest level, then most recent. FortiGate web filter alerts are grouped
+    by the internal host that made the request (not by the firewall that logged it): "host X tried to reach N
+    malicious sites", because that endpoint is the one to look at."""
+    web = and_(Alert.source == "fortigate", Alert.rule_groups.overlap(literal(["web"], ARRAY(Text))))
+    host = case((web, func.coalesce(Alert.src_ip, Alert.agent_name)), else_=Alert.agent_name)
     latest = func.array_agg(aggregate_order_by(Alert.id, Alert.ts.desc()))[1]
     rows = db.execute(
-        select(Alert.rule_id, Alert.agent_name, func.max(Alert.level), func.count(), func.min(Alert.ts),
-               func.max(Alert.ts), latest)
+        select(Alert.rule_id, host, func.max(Alert.level), func.count(), func.min(Alert.ts),
+               func.max(Alert.ts), latest, func.bool_or(web),
+               func.count(func.distinct(Alert.raw["hostname"].astext)),
+               func.count().filter(incidents.blocked_sql()))
         .where(Alert.ts >= since, Alert.severity != "low", noise.visible())
-        .group_by(Alert.rule_id, Alert.agent_name)
+        .group_by(Alert.rule_id, host)
         .order_by(func.max(Alert.level).desc(), func.max(Alert.ts).desc()).limit(limit)).all()
     by_id = {a.id: a for a in db.execute(select(Alert).where(Alert.id.in_([r[6] for r in rows]))).scalars()}
     out = []
-    for rule_id, agent, level, count, first, last, aid in rows:
+    for rule_id, agent, level, count, first, last, aid, is_web, sites, blocked in rows:
         a = by_id[aid]
+        rule = a.rule_description
+        if is_web:
+            cat = str((a.raw or {}).get("catdesc") or "malicious")
+            rule = (f"{agent} tried to reach {sites or 1} site(s) rated {cat}"
+                    + (f", all blocked by {a.agent_name}" if blocked == count else f", {count - blocked} NOT blocked"))
         out.append({"id": aid, "ts": last, "first_ts": first, "count": count, "severity": severity_for(level),
-                    "level": level, "rule": a.rule_description, "rule_id": rule_id, "agent": agent,
+                    "level": level, "rule": rule, "rule_id": rule_id, "agent": agent,
                     "mitre": a.mitre_ids[:3]})
     return out
 
