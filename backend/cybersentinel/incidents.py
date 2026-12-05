@@ -179,10 +179,16 @@ def _known_bad_ip(alerts: list[Alert], matcher) -> Iterable[Finding]:
 
 
 def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str, str | None]:
-    """Title, summary, severity and (single) address for the known-bad alerts of one asset."""
+    """Title, summary, severity and (single) address for the known-bad alerts of one asset.
+
+    Severity: low when the device blocked every connection; medium when listed addresses only failed to sign in
+    (brute force on a VPN portal: an attempt, not a compromise); high (or the indicator's own severity) when a listed
+    address signed in, got through in some other way, or an internal host connected out to one."""
     counts: Counter = Counter()
     listed: dict[str, object] = {}
-    live: list[tuple[str, bool]] = []          # (address, outbound) for alerts that were not blocked or went out
+    live: list[tuple[str, bool]] = []          # (address, outbound): not blocked and not a failed sign-in
+    fails: Counter = Counter()
+    successes: list[str] = []
     for a in rows:
         h = _bad_hit(a, matcher)
         if not h:
@@ -190,7 +196,13 @@ def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str,
         ip, ind, outbound = h
         counts[ip] += 1
         listed[ip] = ind
-        if outbound or not blocked(a):
+        groups = set(a.rule_groups or [])
+        if "authentication_success" in groups:
+            successes.append(ip)
+            live.append((ip, outbound))
+        elif groups & set(AUTH_GROUPS):
+            fails[ip] += 1
+        elif outbound or not blocked(a):
             live.append((ip, outbound))
     names = getattr(matcher, "names", {})
     where = asset if asset != "network" else "the network"
@@ -199,7 +211,7 @@ def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str,
                        key=lambda x: SEVERITY_RANK.get(x, 3))
         severity = severity if severity in SEVERITY_RANK else "high"
     else:
-        severity = "low"
+        severity = "medium" if fails else "low"
     n = len(counts)
     if n == 1:
         ip = next(iter(counts))
@@ -207,24 +219,33 @@ def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str,
     else:
         ip = None
         title = f"Known malicious addresses seen on {where} ({n} addresses)"
-    if not live:
-        title += ", all blocked"
+    if successes:
+        title += ": successful login"
+    elif not live:
+        title += ": failed logins, none succeeded" if fails else ", all blocked"
     parts = []
     for addr, c in counts.most_common(12):
         ind = listed[addr]
         src = names.get(getattr(ind, "source", ""), getattr(ind, "source", ""))
         parts.append(f"{addr} ({c}, {src}: {getattr(ind, 'description', '')})" if n == 1 else f"{addr} ({c}, {src})")
     more = f" and {n - 12} more" if n > 12 else ""
-    if live:
-        out = sorted({a for a, o in live if o})
-        verdict = (f"{len(live)} alert(s) were NOT blocked" + (f"; internal hosts connected out to {', '.join(out[:5])}"
-                                                               if out else "") + ": check these first.")
-    else:
-        verdict = ("The firewall or sensor blocked every one of these connections (typical internet scanning), so "
-                   "this incident is low severity. It becomes high if a listed address gets through or an internal "
-                   "host connects out to one.")
+    verdict = []
+    if fails or successes:
+        verdict.append(f"{sum(fails.values())} failed sign-in(s) from {len(fails)} listed address(es). "
+                       + (f"SUCCESSFUL LOGIN from {', '.join(sorted(set(successes))[:5])}: treat the account as "
+                          "compromised." if successes else "Successful logins from these addresses: none seen."))
+    other = [x for x in live if x[0] not in successes]
+    if other:
+        out = sorted({a for a, o in other if o})
+        verdict.append(f"{len(other)} other alert(s) were NOT blocked"
+                       + (f"; internal hosts connected out to {', '.join(out[:5])}" if out else "")
+                       + ": check these first.")
+    if not live and not fails:
+        verdict.append("The firewall or sensor blocked every one of these connections (typical internet scanning), "
+                       "so this incident is low severity. It becomes high if a listed address gets through or an "
+                       "internal host connects out to one.")
     summary = (f"Threat intelligence: {sum(counts.values())} alert(s) on {where} involve {n} address(es) on a "
-               f"known-bad list: {'; '.join(parts)}{more}. {verdict}")
+               f"known-bad list: {'; '.join(parts)}{more}. {' '.join(verdict)}")
     return title, summary, severity, ip
 
 
@@ -313,6 +334,10 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
             groups[f"known_bad_ip:{inc.agent_name or 'network'}"].append(inc)
     for key, incs in groups.items():
         if len(incs) == 1 and incs[0].dedup_key == key:
+            # Re-describe now and then, so that a rule change (or a quiet asset) does not leave an old verdict
+            if incs[0].updated_at < now - timedelta(minutes=10):
+                _refresh_bad(db, incs[0], matcher)
+                incs[0].updated_at = now
             continue
         keep, others = incs[0], incs[1:]
         keep.dedup_key = key

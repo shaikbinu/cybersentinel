@@ -160,6 +160,19 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
           </div>
         )}
 
+        {d.playbooks && d.playbooks.length > 0 && (
+          <section aria-label="What to do">
+            <h3>What to do</h3>
+            <p className="muted small">Checked steps for this kind of incident. Advice only: nothing is changed on any device. Apply in a change window and check against your firmware.</p>
+            {d.playbooks.map((pb) => (
+              <details key={pb.id} open={pb === d.playbooks?.[0]}>
+                <summary><strong>{pb.title}</strong></summary>
+                <ol>{pb.steps.map((s, n) => <li key={n}>{s}</li>)}</ol>
+              </details>
+            ))}
+          </section>
+        )}
+
         <AiSummary id={id} />
         <IndicatorLookups id={id} />
 

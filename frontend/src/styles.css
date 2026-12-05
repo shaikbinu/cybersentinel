@@ -408,3 +408,8 @@ button.danger { color: var(--bad); border-color: var(--bad); }
 .score-good { color: var(--good); }
 .score-warn { color: var(--warn); }
 .score-bad { color: var(--bad); }
+.detection-events { padding: 0.25rem 0 0.5rem; }
+section[aria-label="What to do"] details { margin: 0.4rem 0; }
+section[aria-label="What to do"] summary { cursor: pointer; }
+section[aria-label="What to do"] ol { margin: 0.4rem 0 0.6rem; padding-left: 1.4rem; }
+section[aria-label="What to do"] li { margin: 0.25rem 0; }

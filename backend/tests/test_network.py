@@ -47,7 +47,9 @@ def test_fortigate_classification():
            "user": "alice", "remip": "198.51.100.7", "logid": "0101039426"}
     v = fortigate.normalise("event/vpn", vpn, "x")
     assert "authentication_failed" in v["rule_groups"] and v["src_ip"] == "198.51.100.7" and v["level"] == 5
-    assert fortigate.normalise("event/vpn", {**vpn, "action": "tunnel-up"}, "x") is None
+    assert fortigate.normalise("event/vpn", {**vpn, "action": "tunnel-down"}, "x") is None
+    assert "alice" not in v["rule_description"] and v["raw"]["user"] == "alice"                 # user names are data
+    assert fortigate.normalise("event/vpn", {**vpn, "action": "tunnel-up"}, "x")["rule_id"] == fortigate.VPN_OK
     adm = {"eventtime": _ns(now), "logdesc": "Admin login failed", "user": "admin", "srcip": "172.16.30.99"}
     assert fortigate.normalise("event/system", adm, "x")["rule_id"] == "fgt-admin-login-fail"
     assert fortigate.normalise("event/system", {**adm, "logdesc": "Object attribute configured"}, "x") is None

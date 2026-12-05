@@ -145,6 +145,7 @@ export interface IncidentDetail {
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
     src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null }[];
   notes: { id: number; ts: string; author: string; kind: string; text: string }[];
+  playbooks?: { id: string; title: string; steps: string[] }[];
 }
 
 export interface AiStatus { enabled: boolean; available: boolean; models: string[]; embed_model?: string | null; detail: string | null }

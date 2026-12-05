@@ -222,7 +222,8 @@ describe("console", () => {
       "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
       "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: { spread: "Same rule on 3+ hosts" } } }),
       "GET /api/v1/incidents/7": () => ({ status: 200, body: { incident: inc, notes: [{ id: 1, ts: t, author: "system", kind: "system", text: "Opened automatically" }],
-        alerts: [{ id: 1, ts: t, severity: "critical", level: 12, rule_id: "510", rule: "Rootkit", agent: "web-01", src_ip: null, mitre: ["T1014"], tactics: [], location: null }] } }),
+        alerts: [{ id: 1, ts: t, severity: "critical", level: 12, rule_id: "510", rule: "Rootkit", agent: "web-01", src_ip: null, mitre: ["T1014"], tactics: [], location: null }],
+        playbooks: [{ id: "fgt_sslvpn_bruteforce", title: "SSL VPN brute force: harden the VPN portal on the FortiGate", steps: ["set login-attempt-limit 3"] }] } }),
       "PATCH /api/v1/incidents/7": (init) => { patches.push(JSON.parse(String(init?.body))); return { status: 200, body: inc }; },
     };
     window.history.pushState({}, "", "/incidents");
@@ -234,6 +235,7 @@ describe("console", () => {
     expect(screen.queryByRole("table", { name: "Incidents" })).not.toBeInTheDocument();   // its own view
     expect(screen.getByRole("button", { name: "← All incidents" })).toBeInTheDocument();
     expect(detail).toHaveTextContent("Opened automatically");
+    expect(screen.getByRole("region", { name: "What to do" })).toHaveTextContent("set login-attempt-limit 3");
     await userEvent.click(screen.getByRole("button", { name: "Assign to me" }));
     await userEvent.selectOptions(screen.getByLabelText("Status"), "false_positive");
     expect(screen.getByRole("button", { name: "Update status" })).toBeDisabled();
@@ -271,6 +273,17 @@ describe("console", () => {
     expect(screen.getByRole("table", { name: "Source addresses" })).toHaveTextContent("Spamhaus DROP");
     expect(screen.getByRole("table", { name: "Latest network events" })).toHaveTextContent("Blocked");
     expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
+    routes["GET /api/v1/network/events"] = () => ({ status: 200, body: {
+      total: 11, distinct_sources: 4, top_sources: [{ value: "45.88.186.7", count: 4 }], top_countries: [{ value: "Netherlands", count: 11 }],
+      top_users: [{ value: "postmaster", count: 6 }], top_destinations: [], directions: [{ value: "inbound", count: 11 }],
+      events: [{ id: 1, ts: t, severity: "medium", rule: "IPS: Port.Scan (dropped)", direction: "inbound", src_ip: "45.88.186.7",
+        src_country: "Netherlands", user: null, dst_ip: "172.16.101.10", dst_port: 443, category: null, action: "dropped", policy: 12 }],
+    } });
+    await userEvent.click(screen.getByRole("button", { name: /IPS: Port.Scan/ }));
+    const det = await screen.findByLabelText("Detection details");
+    expect(det).toHaveTextContent("11 from 4 source address(es)");
+    expect(det).toHaveTextContent("Netherlands (11)");
+    expect(screen.getByRole("table", { name: "Latest events of this detection" })).toHaveTextContent("172.16.101.10:443");
   });
 
   it("asks the local model for an incident summary, labelled as AI", async () => {

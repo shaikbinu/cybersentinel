@@ -110,3 +110,69 @@ def test_network_security_summary(db, client, login_as):
     assert top["ip"] == "45.88.186.7" and top["count"] == 2 and top["listed_by"] == "Spamhaus DROP"
     assert {d["source"] for d in s["devices"]} == {"fortigate", "clear_ndr"}
     assert len(s["recent"]) == 3 and sum(x["blocked"] for x in s["recent"]) == 2
+
+
+def vpn(src, action="ssl-login-fail", user="postmaster", minutes=1):
+    t = datetime.now(UTC) - timedelta(minutes=minutes)
+    return fortigate.normalise("event/vpn", {"eventtime": str(int(t.timestamp() * 1e9)), "logid": "0101039426",
+                                             "devname": "ATH-FW-01", "action": action, "user": user, "remip": src,
+                                             "srccountry": "Netherlands", "tunneltype": "ssl-web",
+                                             "sessionid": next(_n)}, "ATH-FW-01")
+
+
+def test_vpn_brute_force_from_listed_addresses_is_medium_until_a_login_succeeds(db):
+    _seed(db)
+    lan.store_alerts(db, [vpn("45.88.186.7", minutes=m) for m in (5, 4, 3)] + [vpn("147.90.219.36", user="oracle")])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).one()
+    assert inc.severity == "medium" and "none succeeded" in inc.title
+    assert "4 failed sign-in(s) from 2 listed address(es)" in inc.summary and "Successful logins from these addresses: none seen" in inc.summary
+    assert "postmaster" not in inc.title + inc.summary
+    # The same address signs in: kept as a level 12 alert (failures before it), and the incident turns high
+    ok = fortigate.keep_successes(db, [vpn("45.88.186.7", action="tunnel-up", minutes=0)])
+    assert len(ok) == 1 and "after 3 failed login(s)" in ok[0]["rule_description"]
+    assert fortigate.keep_successes(db, [vpn("198.51.100.9", action="tunnel-up")]) == []      # routine login: not kept
+    lan.store_alerts(db, ok)
+    db.commit()
+    incidents.run(db)
+    db.refresh(inc)
+    assert inc.severity == "high" and "successful login" in inc.title and "SUCCESSFUL LOGIN from 45.88.186.7" in inc.summary
+
+
+def test_incident_shows_fortigate_steps_and_gives_them_to_the_ai(db, client, login_as):
+    from cybersentinel import ai
+    _seed(db)
+    lan.store_alerts(db, [vpn("45.88.186.7"), ips("147.90.219.4")])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).one()
+    login_as(["soc_analyst"])
+    d = client.get(f"/api/v1/incidents/{inc.id}").json()
+    ids = [p["id"] for p in d["playbooks"]]
+    assert ids == ["fgt_sslvpn_bruteforce", "fgt_inbound_known_bad"]
+    assert any("login-attempt-limit" in s for s in d["playbooks"][0]["steps"])
+    prompt, _ = ai.incident_prompt(db, inc)
+    assert "recommended_steps" in prompt and "login-attempt-limit" in prompt
+
+
+def test_kev_context_only_when_vendor_is_in_the_incident():
+    from cybersentinel import ai
+    from cybersentinel.knowledge import Hit
+    fortios = Hit("kev", "CVE-2024-21762", "CVE-2024-21762 · Fortinet FortiOS Out-of-Bound Write Vulnerability", "Fortinet FortiOS. ...", 0.6)
+    other = Hit("kev", "CVE-2026-1", "CVE-2026-1 · Acme Widgetserver Command Injection", "Acme Widgetserver. ...", 0.6)
+    text = "known malicious addresses seen on ath-fw-01 ssl vpn login failed fortigate"
+    assert ai._kev_applies(fortios, text) and not ai._kev_applies(other, text)
+
+
+def test_detection_events_show_fields_and_vpn_stats(db, client, login_as):
+    lan.store_alerts(db, [vpn("45.88.186.7"), vpn("45.88.186.7", user="oracle", minutes=2), vpn("147.90.219.36", user="沈从诫", minutes=3)])
+    db.commit()
+    login_as(["soc_analyst"])
+    r = client.get("/api/v1/network/events", params={"source": "fortigate", "rule_id": "fgt-vpn-login-fail"}).json()
+    assert r["total"] == 3 and r["distinct_sources"] == 2 and r["successes"] == 0
+    assert r["top_countries"] == [{"value": "Netherlands", "count": 3}]
+    assert {u["value"] for u in r["top_users"]} == {"postmaster", "oracle", "沈从诫"}
+    e = r["events"][0]
+    assert e["direction"] == "inbound" and e["src_ip"] == "45.88.186.7" and e["user"] == "postmaster" and e["rule"] == "SSL VPN login failed"
+    assert client.get("/api/v1/network/events", params={"source": "wazuh", "rule_id": "x"}).status_code == 422

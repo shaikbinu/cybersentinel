@@ -8,6 +8,7 @@ disk, memory or the FortiAnalyzer the FortiGate sends to) and keeps the security
 - antivirus detections
 - blocked visits to malicious, phishing or spam sites (web filter)
 - failed SSL VPN, administrator and firewall-authentication logins (they feed the brute-force rules)
+- a successful SSL VPN login, only from an address that failed to sign in within 24 hours or is on a known-bad list
 
 Everything else (traffic logs, allowed web visits, routine events) stays on the FortiGate. Device status (model,
 firmware, serial) is shown on the Integrations page. Nothing is ever changed on the FortiGate.
@@ -23,10 +24,11 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..feeds import clean
-from ..models import ConnectorStatus
+from ..models import Alert, ConnectorStatus
 from . import lan
 from .wazuh import PinError, PinnedClient
 
@@ -87,6 +89,34 @@ def _raw(entry: dict) -> dict:
     return raw
 
 
+VPN_OK = "fgt-vpn-login-ok"
+VPN_SUCCESS = {"tunnel-up", "ssl-login-success"}     # SSL VPN "tunnel up" event: the user signed in
+
+
+def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
+    """Successful SSL VPN logins are routine; keep one as an alert (level 12, opens an incident) only when its address
+    failed to sign in within the previous 24 hours or is on a known-bad list. Failures must be stored first."""
+    from ..intel import Matcher
+    out, m = [], None
+    for r in rows:
+        if r["rule_id"] != VPN_OK:
+            out.append(r)
+            continue
+        ip = r["src_ip"]
+        fails = db.execute(select(func.count()).select_from(Alert).where(
+            Alert.source == NAME, Alert.rule_id == "fgt-vpn-login-fail", Alert.src_ip == ip,
+            Alert.ts <= r["ts"], Alert.ts >= r["ts"] - timedelta(hours=24))).scalar_one() if ip else 0
+        m = m or Matcher.load(db)
+        listed = m.match(ip) if ip else None
+        if not fails and not listed:
+            continue
+        why = (f"after {fails} failed login(s) from the same address in 24 hours" if fails else "") + \
+              (" and " if fails and listed else "") + ("from an address on a known-bad list" if listed else "")
+        r["rule_description"] = clean(f"SSL VPN login succeeded from {ip} {why}", 300)
+        out.append(r)
+    return out
+
+
 def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, list[str]] | None:
     """(level, rule id, description, groups) for a log entry worth an alert, else None. Pure function."""
     action = str(e.get("action") or "").lower()
@@ -112,24 +142,27 @@ def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, 
             f"Blocked {clean(e.get('catdesc'), 40)} site: {clean(e.get('hostname') or e.get('url'), 200)}", \
             ["fortigate", "web", "malicious_site"]
     if kind == "event/vpn":
-        if action != "ssl-login-fail":
-            return None
-        return 5, "fgt-vpn-login-fail", f"SSL VPN login failed for {clean(e.get('user'), 64) or 'unknown user'}", \
-            ["fortigate", "vpn", "authentication_failed"]
+        # User names stay in the alert's data (raw.user), never in the title: they are attacker-chosen text.
+        if action == "ssl-login-fail":
+            return 5, "fgt-vpn-login-fail", "SSL VPN login failed", ["fortigate", "vpn", "authentication_failed"]
+        if action in VPN_SUCCESS:
+            # Kept only from an address with recent failed logins or on a known-bad list (see keep_successes)
+            return 12, VPN_OK, "SSL VPN login succeeded", ["fortigate", "vpn", "authentication_success"]
+        return None
     if kind == "event/system":
         desc = str(e.get("logdesc") or "").lower()
         if desc == "admin login disabled":
-            return 10, "fgt-admin-locked", f"FortiGate administrator locked out: {clean(e.get('user'), 64)}", \
+            return 10, "fgt-admin-locked", "FortiGate administrator account locked out", \
                 ["fortigate", "admin", "authentication_failures"]
         if desc != "admin login failed":
             return None
-        return 7, "fgt-admin-login-fail", f"FortiGate administrator login failed for {clean(e.get('user'), 64)}", \
+        return 7, "fgt-admin-login-fail", "FortiGate administrator login failed", \
             ["fortigate", "admin", "authentication_failed"]
     if kind == "event/user":
         status = str(e.get("status") or "").lower()
         if status not in ("failure", "failed") or "auth" not in action:
             return None
-        return 5, "fgt-auth-fail", f"Firewall authentication failed for {clean(e.get('user'), 64) or 'unknown user'}", \
+        return 5, "fgt-auth-fail", "Firewall user authentication failed", \
             ["fortigate", "authentication_failed"]
     return None
 
@@ -265,8 +298,13 @@ def poll(db: Session, creds: dict) -> dict:
             continue
         read += len(entries)
         rows = [r for r in (normalise(kind, e, dev["hostname"], cfg["min_ips"]) for e in entries) if r]
-        new += lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
+        rows = list({r["external_id"]: r for r in rows}.values())
+        ok = [r for r in rows if r["rule_id"] == VPN_OK]
+        new += lan.store_alerts(db, [r for r in rows if r["rule_id"] != VPN_OK])
         db.commit()
+        if ok:                         # after the failures of this batch are stored
+            new += lan.store_alerts(db, keep_successes(db, ok))
+            db.commit()
         stamps = [m for m in (_ms(e) for e in entries) if m]
         if stamps:
             cursors[kind] = max(stamps)

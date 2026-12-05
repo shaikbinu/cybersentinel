@@ -71,3 +71,63 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
                                      .order_by(Alert.ts.desc()).limit(50)).all()]
     return {"hours": hours, "devices": devices, "totals": totals, "rules": rules, "talkers": talkers,
             "recent": recent}
+
+
+def _direction(src: str | None, dst: str | None) -> str | None:
+    from ..incidents import _private
+    if not src or not dst:
+        return None
+    s, d = _private(src), _private(dst)
+    return {(True, False): "outbound", (False, True): "inbound", (True, True): "internal"}.get((s, d), "external")
+
+
+def _fields(a: Alert) -> dict:
+    """The fields an analyst needs from one FortiGate or Clear NDR event (user names are data here, never titles)."""
+    r = a.raw or {}
+    if a.source == "clear_ndr":
+        al = r.get("alert") if isinstance(r.get("alert"), dict) else {}
+        http = r.get("http") if isinstance(r.get("http"), dict) else {}
+        src, dst = r.get("src_ip"), r.get("dest_ip")
+        return {"src_ip": src, "src_port": r.get("src_port"), "dst_ip": dst, "dst_port": r.get("dest_port"),
+                "direction": _direction(src, dst), "protocol": r.get("app_proto") or r.get("proto"),
+                "host": http.get("hostname"), "url": http.get("url"), "category": al.get("category"),
+                "action": al.get("action") or "allowed", "signature": al.get("signature")}
+    src = r.get("remip") or r.get("srcip")
+    dst = r.get("dstip") or r.get("locip")
+    url = (str(r.get("hostname") or "") + str(r.get("url") or "")) or None
+    return {"src_ip": src, "src_port": r.get("srcport"), "src_name": r.get("srcname"),
+            "src_country": r.get("srccountry"), "user": r.get("user") or r.get("unauthuser"),
+            "dst_ip": dst, "dst_port": r.get("dstport"), "dst_country": r.get("dstcountry"),
+            "direction": "inbound" if a.rule_id.startswith("fgt-vpn") else _direction(src, dst),
+            "service": r.get("service"), "host": r.get("hostname"), "url": url, "category": r.get("catdesc"),
+            "action": r.get("action"), "policy": r.get("policyid"), "reason": r.get("reason") or r.get("msg"),
+            "interface": r.get("srcintf"), "tunnel": r.get("tunneltype")}
+
+
+def _top(values, n: int = 8) -> list[dict]:
+    from collections import Counter
+    return [{"value": str(v), "count": c} for v, c in Counter(v for v in values if v not in (None, "")).most_common(n)]
+
+
+@router.get("/events")
+def events(source: str = Query(..., pattern="^(fortigate|clear_ndr)$"), rule_id: str = Query(..., max_length=32),
+           hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require("incidents.read")),
+           db: Session = Depends(get_db)):
+    """The latest events of one detection with their fields, and who and where they came from."""
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    rows = db.execute(select(Alert).where(Alert.source == source, Alert.rule_id == rule_id, Alert.ts >= since,
+                                          noise.visible()).order_by(Alert.ts.desc()).limit(2000)).scalars().all()
+    fields = [_fields(a) for a in rows]
+    out = {"total": len(rows), "distinct_sources": len({f["src_ip"] for f in fields if f.get("src_ip")}),
+           "top_sources": _top(f.get("src_ip") for f in fields), "top_countries": _top(f.get("src_country")
+                                                                                      for f in fields),
+           "top_users": _top(f.get("user") for f in fields), "top_destinations": _top(
+               f.get("url") or f.get("dst_ip") for f in fields),
+           "directions": _top(f.get("direction") for f in fields),
+           "events": [{"id": a.id, "ts": a.ts, "severity": a.severity, "rule": a.rule_description, **f}
+                      for a, f in zip(rows[:25], fields[:25], strict=True)]}
+    if rule_id == "fgt-vpn-login-fail":
+        from ..connectors.fortigate import VPN_OK
+        out["successes"] = db.execute(select(func.count()).select_from(Alert).where(
+            Alert.source == "fortigate", Alert.rule_id == VPN_OK, Alert.ts >= since)).scalar_one()
+    return out
