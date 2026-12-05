@@ -43,6 +43,7 @@ services:
       - /opt/cybersentinel/config/squid/allowlist.txt:/etc/squid/allowlist.txt:ro
       - /opt/cybersentinel/config/squid/intel-feeds.txt:/etc/squid/intel-feeds.txt:ro
       - /opt/cybersentinel/config/squid/misp-feeds.txt:/etc/squid/misp-feeds.txt:ro
+      - /opt/cybersentinel/config/squid/ollama-registry.txt:/etc/squid/ollama-registry.txt:ro
     tmpfs: ["/run/squid:uid=13,gid=13", "/var/spool/squid:uid=13,gid=13"]
     networks:
       cs_edge: { ipv4_address: 172.31.10.10 }

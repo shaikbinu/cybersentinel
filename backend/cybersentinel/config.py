@@ -57,6 +57,14 @@ class Settings(BaseSettings):
     # MISP (module 4, step 32): REST API on the internal network; the worker pulls IDS-flagged indicators.
     misp_url: str = ""
     misp_key_file: str = ""
+    # AI (module 5). The API reaches models only through the AI Gateway; the SOC works with AI off.
+    ai_enabled: bool = False
+    ai_gateway_url: str = ""
+    ai_gateway_token_file: str = ""
+    ai_models: str = ""            # comma-separated allowlist for the gateway; empty = every installed model
+    ai_timeout_seconds: int = 300  # CPU inference can be slow
+    ollama_url: str = "http://172.31.40.1:11434"
+    ai_auto_summary: bool = True     # cs-ai-worker summarises new and growing open incidents
 
     # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.
     bao_addr: str = "https://openbao:8200"

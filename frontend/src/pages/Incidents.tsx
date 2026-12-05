@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type Incident, type IncidentDetail, type IncidentStatus } from "../api";
+import { api, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 
@@ -16,6 +16,65 @@ const RULE: Record<string, string> = {
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
 
 interface Rules { min_level: number; correlation: Record<string, string> }
+
+// Local AI summary (module 5). Shown only when AI is switched on; the SOC works the same without it. The answer is
+// labelled as AI-generated and is never acted on automatically: the analyst verifies it against the alerts below.
+function AiSummary({ id }: { id: number }) {
+  const { me } = useAuth();
+  const [status, setStatus] = useState<AiStatus | null>(null);
+  const [req, setReq] = useState<AiRequestRow | null>(null);
+  const [error, setError] = useState("");
+
+  const loadLatest = useCallback(async () => {
+    try { setReq(await api<AiRequestRow | null>(`/incidents/${id}/ai-summary`)); } catch { /* AI is optional */ }
+  }, [id]);
+  useEffect(() => {
+    api<AiStatus>("/ai/status").then(setStatus).catch(() => undefined);
+    void loadLatest();
+  }, [loadLatest]);
+  const running = req?.status === "running";
+  useEffect(() => {
+    if (!running) return;
+    const t = window.setInterval(() => void loadLatest(), 4000);
+    return () => window.clearInterval(t);
+  }, [running, loadLatest]);
+
+  if (!status?.enabled) return null;
+  const ask = async () => {
+    setError("");
+    try {
+      setReq(await api<AiRequestRow>(`/incidents/${id}/ai-summary`, { method: "POST" }));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <section className="ai-summary" aria-label="AI summary">
+      <div className="row-between">
+        <h3>AI summary <span className="ai-badge">Local model · verify before acting</span></h3>
+        {can(me, "ai.investigate") && status.available && (
+          <button className="ghost" disabled={running} onClick={() => void ask()}>
+            {running ? "Summarising…" : req ? "Summarise again" : "Summarise with local AI"}
+          </button>
+        )}
+      </div>
+      {!status.available && <p className="muted small">Local AI is not available: {status.detail}</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {running && <p className="muted small">The local model is reading the incident. On this server that can take a minute or two.</p>}
+      {!req && status.available && <p className="muted small">A summary is written automatically for new incidents within a few minutes.</p>}
+      {req?.status === "error" && <p role="alert" className="error">AI summary failed: {req.error}</p>}
+      {req?.status === "ok" && (
+        <>
+          <div className="ai-text">{req.response}</div>
+          <p className="muted small">
+            {req.model} · {req.trigger === "auto" ? "automatic" : `asked by ${req.username}`} · {fmtDateTime(req.finished_at ?? req.created_at)}
+            {req.duration_ms ? ` · ${Math.round(req.duration_ms / 1000)} s` : ""} · AI-generated from this incident's alerts and notes
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
 
 function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const { me } = useAuth();
@@ -75,7 +134,8 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
           <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
           <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
           <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
-          <dt>Asset</dt><dd>{i.agent_name ?? i.src_ip ?? ""}</dd>
+          <dt>{i.agent_name || i.src_ip ? "Asset" : "Hosts"}</dt>
+          <dd>{i.agent_name ?? i.src_ip ?? ([...new Set(d.alerts.map((a) => a.agent).filter(Boolean))].join(", ") || "Unknown")}</dd>
           <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
           {i.mitre_ids.length > 0 && (<><dt>ATT&amp;CK</dt><dd className="mono">{i.mitre_ids.join(", ")}</dd></>)}
         </dl>
@@ -95,6 +155,8 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
             {i.assignee !== me?.username && <button className="ghost" onClick={() => void patch({ assignee: me?.username })}>Assign to me</button>}
           </div>
         )}
+
+        <AiSummary id={id} />
 
         <h3>Timeline</h3>
         <ol className="timeline">
@@ -178,7 +240,7 @@ export function Incidents() {
                 <tr key={i.id} className={i.id === selected ? "selected" : undefined}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
                   <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button></td>
-                  <td>{i.agent_name ?? i.src_ip ?? ""}</td>
+                  <td>{i.agent_name ?? i.src_ip ?? (i.rule === "spread" ? "Several hosts" : "")}</td>
                   <td>{i.alert_count}</td>
                   <td>{STATUS[i.status]}</td>
                   <td>{i.assignee ?? ""}</td>

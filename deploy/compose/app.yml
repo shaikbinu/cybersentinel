@@ -31,10 +31,16 @@ services:
       CS_INCIDENT_MIN_LEVEL: ${CS_INCIDENT_MIN_LEVEL:-12}
       CS_SITE_LAT: ${CS_SITE_LAT:-}
       CS_SITE_LON: ${CS_SITE_LON:-}
+      # Module 5: local AI through the AI Gateway only. CS_AI_ENABLED=false in site.env switches it off.
+      CS_AI_ENABLED: ${CS_AI_ENABLED:-true}
+      CS_AI_GATEWAY_URL: http://ai-gateway:8100
+      CS_AI_GATEWAY_TOKEN_FILE: /run/secrets/ai_gateway_token
+      CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
       - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/secrets/ai_gateway_token:/run/secrets/ai_gateway_token:ro
       - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
     networks:
       cs_app: { aliases: [api] }
@@ -126,7 +132,77 @@ services:
     mem_limit: 768m
     pids_limit: 128
 
+  # Automatic incident summaries (module 5): one at a time through the AI Gateway, never in the way of alert
+  # ingestion or incident creation. Does nothing while AI is off (CS_AI_ENABLED / CS_AI_AUTO_SUMMARY=false).
+  ai-worker:
+    <<: *hardening
+    image: cybersentinel/api:local
+    container_name: cs-ai-worker
+    depends_on: { api: { condition: service_healthy } }
+    entrypoint: ["python", "-m", "cybersentinel.ai_worker"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    environment:
+      CS_DB_HOST: postgres
+      CS_DB_PASSWORD_FILE: /run/secrets/postgres_app
+      CS_DB_SSLROOTCERT: /run/cs-tls/ca.crt
+      CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
+      CS_AI_ENABLED: ${CS_AI_ENABLED:-true}
+      CS_AI_AUTO_SUMMARY: ${CS_AI_AUTO_SUMMARY:-true}
+      CS_AI_GATEWAY_URL: http://ai-gateway:8100
+      CS_AI_GATEWAY_TOKEN_FILE: /run/secrets/ai_gateway_token
+      CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}
+      TZ: UTC
+    volumes:
+      - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
+      - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/secrets/ai_gateway_token:/run/secrets/ai_gateway_token:ro
+      - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
+    networks:
+      cs_app: {}
+      cs_data: {}
+    healthcheck:
+      test: ["CMD", "python", "-m", "cybersentinel.ai_worker", "--health"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 2m
+    mem_limit: 384m
+    pids_limit: 64
+
+  # AI Gateway (module 5): the only component that talks to a model. Same image as the API, no database access.
+  # Fixed address 172.31.40.10 on the internal cs_ai network: the only address UFW lets reach the production
+  # Ollama (172.31.40.1:11434, no internet). The API reaches it on cs_app with a shared token.
+  ai-gateway:
+    <<: *hardening
+    image: cybersentinel/api:local
+    container_name: cs-ai-gateway
+    entrypoint: ["uvicorn", "cybersentinel.ai_gateway:app", "--host", "0.0.0.0", "--port", "8100", "--no-server-header"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    environment:
+      CS_AI_GATEWAY_TOKEN_FILE: /run/secrets/ai_gateway_token
+      CS_AI_MODELS: ${CS_AI_MODEL:-qwen3:30b}
+      CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}
+      CS_OLLAMA_URL: http://172.31.40.1:11434
+      TZ: UTC
+    volumes:
+      - /opt/cybersentinel/secrets/ai_gateway_token:/run/secrets/ai_gateway_token:ro
+    networks:
+      cs_ai: { ipv4_address: 172.31.40.10 }
+      cs_app: { aliases: [ai-gateway] }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    mem_limit: 256m
+    pids_limit: 64
+
 networks:
   cs_edge: { external: true }
   cs_app: { external: true }
   cs_data: { external: true }
+  cs_ai: { external: true }

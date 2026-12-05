@@ -1,0 +1,137 @@
+"""Automatic incident summaries (module 5), run as its own container (cs-ai-worker).
+
+Every 30 seconds it picks at most one open incident that needs a summary and asks the local model, one request at a
+time (CPU inference takes 30-60 s and Ollama answers one request at a time anyway). It never touches incident
+creation or alert ingestion: those run in other containers and never wait for it. When AI is off or unreachable it
+does nothing and tries again on the next round. Every request is in the AI audit trail as username "system",
+trigger "auto".
+
+Which incident:
+- open, active in the last 3 days, highest severity first, then most recent;
+- never summarised, or grown to at least twice the alerts (and 10 more) since the last summary;
+- at least 1 hour since its last summary (cooldown), at most 6 automatic summaries per incident per day;
+- after a failed automatic attempt, wait 15 minutes before trying that incident again.
+
+Run: python -m cybersentinel.ai_worker  (--once: one round; --health: container health check)
+"""
+
+import logging
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import case, func, select, text
+from sqlalchemy.orm import Session
+
+from . import ai, audit, incidents
+from .config import get_settings
+from .db import _sessionmaker
+from .models import AiRequest, Incident
+
+log = logging.getLogger("cybersentinel.ai_worker")
+
+INTERVAL = 30
+ACTIVE_WINDOW = timedelta(days=3)
+COOLDOWN = timedelta(hours=1)
+ERROR_RETRY = timedelta(minutes=15)
+MAX_AUTO_PER_DAY = 6
+GROWTH_FACTOR, GROWTH_MIN = 2, 10
+HEARTBEAT = Path("/tmp/ai-worker.heartbeat")  # noqa: S108 (container tmpfs)
+_LOCK = 0x43_53_41_49  # "CSAI": one worker at a time, even if two containers run
+
+
+def _needs_summary(inc: Incident, history: list[AiRequest], now: datetime) -> bool:
+    if any(r.status == "running" for r in history):
+        return False
+    last = history[0] if history else None
+    if last is None:
+        return True
+    if last.trigger == "auto" and last.status == "error" and now - last.created_at < ERROR_RETRY:
+        return False
+    auto_today = sum(1 for r in history if r.trigger == "auto" and now - r.created_at < timedelta(days=1))
+    if auto_today >= MAX_AUTO_PER_DAY:
+        return False
+    ok = next((r for r in history if r.status == "ok"), None)
+    if ok is None:  # every attempt failed so far
+        return last.status == "error"
+    if now - ok.created_at < COOLDOWN:
+        return False
+    before = ok.alert_count or 0
+    return inc.alert_count >= max(before * GROWTH_FACTOR, before + GROWTH_MIN)
+
+
+def pick(db: Session, now: datetime | None = None) -> Incident | None:
+    now = now or datetime.now(UTC)
+    rank = case(incidents.SEVERITY_RANK, value=Incident.severity, else_=0)
+    rows = db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
+                                             Incident.last_seen >= now - ACTIVE_WINDOW)
+                      .order_by(rank.desc(), Incident.last_seen.desc()).limit(200)).scalars().all()
+    for inc in rows:
+        history = db.execute(select(AiRequest).where(
+            AiRequest.object_type == "incident", AiRequest.object_id == str(inc.id),
+            AiRequest.purpose == ai.PURPOSE_INCIDENT_SUMMARY).order_by(AiRequest.id.desc()).limit(20)).scalars().all()
+        if _needs_summary(inc, history, now):
+            return inc
+    return None
+
+
+def run_once() -> str:
+    """One round: summarise at most one incident. Returns what happened, for logs and tests."""
+    s = get_settings()
+    if not (s.ai_enabled and s.ai_auto_summary):
+        return "off"
+    db = _sessionmaker()()
+    try:
+        if ai.fail_stale(db, s.ai_timeout_seconds + 120):
+            db.commit()
+        # transaction-level lock: released by the commit below, so it can never be left behind
+        if not db.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": _LOCK}).scalar_one():
+            return "busy"
+        if db.execute(select(func.count()).select_from(AiRequest).where(AiRequest.status == "running")).scalar_one():
+            return "busy"   # an analyst's request is running: the model answers one at a time
+        inc = pick(db)
+        if inc is None:
+            return "idle"
+        if not ai.status()["available"]:
+            return "unavailable"
+        row = ai.start(db, user_id=None, username="system", purpose=ai.PURPOSE_INCIDENT_SUMMARY,
+                       object_type="incident", object_id=str(inc.id), prompt=ai.incident_prompt(db, inc),
+                       trigger="auto", alert_count=inc.alert_count)
+        audit.record(db, "ai.request", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"ai_request_id": row.id, "purpose": row.purpose, "trigger": "auto",
+                              "prompt_sha256": row.prompt_sha256, "prompt_chars": len(row.prompt),
+                              "alert_count": inc.alert_count})
+        db.commit()
+        rid, iid = row.id, inc.id
+    finally:
+        db.close()   # rolls back (and releases the lock) on every early return
+    ai.run(rid)
+    return f"summarised incident {iid}"
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if "--health" in argv:
+        try:
+            return 0 if time.time() - HEARTBEAT.stat().st_mtime < 900 else 1
+        except OSError:
+            return 1
+    if "--once" in argv:
+        print(run_once())
+        return 0
+    log.info("automatic incident summaries: every %s s, one at a time", INTERVAL)
+    while True:
+        HEARTBEAT.touch()
+        try:
+            result = run_once()
+            if result.startswith("summarised"):
+                log.info(result)
+        except Exception:  # keep running; the next round retries
+            log.exception("AI worker round failed")
+        HEARTBEAT.touch()
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

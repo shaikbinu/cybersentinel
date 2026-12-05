@@ -1,0 +1,5 @@
+# Hosts the staging Ollama (172.31.41.20) may reach to download models, approved by SB 4 Dec 2026 (module 5).
+# The production Ollama has no internet access at all. The registry redirects model files to Ollama's
+# Cloudflare R2 bucket; only that bucket's host is listed, not every R2 host.
+registry.ollama.ai
+dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com

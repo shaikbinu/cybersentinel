@@ -1,0 +1,25 @@
+# Module 5: staging Ollama. Downloads models from the Ollama registry through the Squid egress proxy (allowlisted
+# for this container's fixed address only, deploy/config/squid/ollama-registry.txt). It is started only while
+# deploy/steps/33-ai-models.sh fetches a model, and stopped afterwards. Models reach the production Ollama (no
+# internet) only by checksum-verified copy; see docs/adr/0010-local-ai-gateway.md.
+services:
+  ollama-stage:
+    image: ollama/ollama:${CS_OLLAMA_VERSION}
+    container_name: cs-ollama-stage
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    logging: { driver: json-file, options: { max-size: "20m", max-file: "3" } }
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434     # only the CLI inside this container talks to it
+      HTTPS_PROXY: http://172.31.41.10:3128
+      NO_PROXY: localhost,127.0.0.1
+      OLLAMA_MODELS: /models
+    volumes:
+      - /data/ollama/stage/models:/models
+    networks:
+      cs_ai_stage: { ipv4_address: 172.31.41.20 }
+    mem_limit: 8g
+    pids_limit: 256
+
+networks:
+  cs_ai_stage: { external: true }
