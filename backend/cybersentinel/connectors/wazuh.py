@@ -189,6 +189,86 @@ def store_alerts(db: Session, rows: list[dict]) -> int:
     return len(res.all())
 
 
+def min_level(db: Session) -> int:
+    """Lowest Wazuh level copied: the Integrations page setting, else CS_WAZUH_MIN_LEVEL."""
+    from .. import integrations
+    return int(integrations.settings(db, NAME).get("min_level") or get_settings().wazuh_min_level)
+
+
+def presented_fingerprint(url: str, timeout: float = 10) -> str:
+    u = urllib.parse.urlsplit(url)
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # only read the certificate, send nothing
+    conn = http.client.HTTPSConnection(u.hostname or "", u.port or 443, timeout=timeout, context=ctx)
+    try:
+        conn.connect()
+        return fingerprint(conn.sock.getpeercert(binary_form=True))
+    finally:
+        conn.close()
+
+
+def connection_test() -> tuple[bool, str, dict]:
+    """Test from the connector: certificates (pinned vs presented), indexer and API accounts. Nothing is stored."""
+    s = get_settings()
+    try:
+        presented = {"indexer_fingerprint": presented_fingerprint(s.wazuh_indexer_url),
+                     "api_fingerprint": presented_fingerprint(s.wazuh_api_url)}
+    except OSError as e:
+        return False, f"Wazuh not reachable: {e}", {}
+    try:
+        c = read_kv("connectors/wazuh")
+    except VaultError as e:
+        return False, str(e), {"presented": presented}
+    pinned = {k: (c.get(k) or "").replace(":", "").lower() for k in presented}
+    mismatch = [k for k in presented if pinned[k] != presented[k]]
+    extra = {"presented": presented, "pinned_match": not mismatch}
+    if mismatch:
+        what = " and ".join("indexer" if k.startswith("indexer") else "API" for k in mismatch)
+        return False, (f"The {what} certificate differs from the trusted one. Compare the fingerprint shown with the "
+                       "Wazuh server, then trust it."), extra
+    missing = [k for k in ("indexer_user", "indexer_password", "api_user", "api_password") if not c.get(k)]
+    if missing:
+        return False, "Credentials missing: " + ", ".join(missing), extra
+    try:
+        idx = PinnedClient(s.wazuh_indexer_url, presented["indexer_fingerprint"], timeout=15)
+        today = daily_indices(datetime.now(UTC))
+        status, body = idx.request("GET", f"/{urllib.parse.quote(today, safe='*,-.')}/_count?ignore_unavailable=true",
+                                   {"Authorization": _basic(c["indexer_user"], c["indexer_password"])})
+        if status != 200:
+            return False, f"Indexer refused {c['indexer_user']} (HTTP {status})", extra
+        api = PinnedClient(s.wazuh_api_url, presented["api_fingerprint"], timeout=15)
+        status, _ = api.request("POST", "/security/user/authenticate",
+                                {"Authorization": _basic(c["api_user"], c["api_password"])})
+        if status != 200:
+            return False, f"Manager API refused {c['api_user']} (HTTP {status})", extra
+    except (OSError, ValueError, PinError) as e:
+        return False, f"{type(e).__name__}: {e}", extra
+    return True, f"Both accounts accepted; {body.get('count', 0)} alerts in today's index so far", extra
+
+
+def _control(state: dict) -> bool:
+    """Answer a pending connection test, notice new credentials, and return whether collection is switched on."""
+    from .. import integrations
+    from ..db import _sessionmaker
+    with _sessionmaker()() as db:
+        r = integrations.take_test(db, NAME)
+        if r is not None:
+            ok, msg, extra = connection_test()
+            integrations.report_test(db, r, ok, msg, **extra)
+            log.info("wazuh: connection test %s: %s", "passed" if ok else "failed", msg)
+        row = db.get(integrations.Integration, NAME)
+        version = row.secret_updated_at if row else None
+        if version != state.get("secret_version"):
+            state["secret_version"], state["creds"] = version, None   # re-read from OpenBao
+        on = integrations.enabled(db, NAME)
+        if not on and not state.get("off"):
+            stmt = insert(ConnectorStatus).values(name=NAME, detail={"disabled": True})
+            db.execute(stmt.on_conflict_do_update(index_elements=["name"], set_={"detail": {"disabled": True}}))
+            db.commit()
+        state["off"] = not on
+        return on
+
+
 def pull_alerts(db: Session, client: PinnedClient, auth: str) -> int:
     s = get_settings()
     since = _checkpoint(db, timedelta(hours=s.wazuh_backfill_hours))
@@ -196,7 +276,7 @@ def pull_alerts(db: Session, client: PinnedClient, auth: str) -> int:
     for _ in range(MAX_PAGES):
         index = urllib.parse.quote(daily_indices(since), safe="*,-.")
         status, body = client.request("POST", f"/{index}/_search?ignore_unavailable=true", {"Authorization": auth},
-                                      alert_query(since, s.wazuh_min_level, offset))
+                                      alert_query(since, min_level(db), offset))
         if status in (401, 403):
             raise PermissionError(f"Wazuh indexer refused the read-only account ({status})")
         if status != 200:
@@ -306,9 +386,12 @@ def run_once(creds: dict, agents: bool = True) -> dict:
 
 
 def healthy() -> bool:
+    from .. import integrations
     from ..db import _sessionmaker
     db = _sessionmaker()()
     try:
+        if not integrations.enabled(db, NAME):
+            return True   # switched off on purpose
         last = db.execute(select(ConnectorStatus.last_success).where(ConnectorStatus.name == NAME)).scalar_one_or_none()
     finally:
         db.close()
@@ -359,15 +442,18 @@ def main(argv: list[str]) -> int:
         except Exception as exc:  # noqa: BLE001 (printed for the operator)
             print(f"failed: {type(exc).__name__}: {exc}")
             return 1
-    creds: dict | None = None
+    state: dict = {"creds": None}
     last_agents = 0.0
     last_prune = 0.0
     while True:
         try:
-            if creds is None:
-                creds = _creds()   # kept in memory only; re-read after an authentication failure
+            if not _control(state):
+                integrations_wait(60)   # switched off on the Integrations page: no collection, data kept
+                continue
+            if state["creds"] is None:
+                state["creds"] = _creds()   # kept in memory only; re-read after a failure or a credential change
             due = time.monotonic() - last_agents >= s.wazuh_agents_minutes * 60
-            detail = run_once(creds, agents=due)
+            detail = run_once(state["creds"], agents=due)
             if due:
                 last_agents = time.monotonic()
             if time.monotonic() - last_prune > 86400:
@@ -379,14 +465,19 @@ def main(argv: list[str]) -> int:
                 log.info("wazuh: %s", detail)
         except (PermissionError, VaultError, PinError) as exc:
             log.warning("wazuh: %s", exc)
-            creds = None
+            state["creds"] = None
             if not isinstance(exc, VaultError):
                 with_status(f"{type(exc).__name__}: {exc}")
-            time.sleep(60)
+            integrations_wait(60)
             continue
         except Exception as exc:  # noqa: BLE001 (keep the connector running; status shows the error)
             log.warning("wazuh pass failed: %s", exc)
-        time.sleep(s.wazuh_poll_seconds)
+        integrations_wait(s.wazuh_poll_seconds)
+
+
+def integrations_wait(seconds: float) -> None:
+    from .. import integrations
+    integrations.wait(seconds, (NAME,))
 
 
 def with_status(error: str) -> None:

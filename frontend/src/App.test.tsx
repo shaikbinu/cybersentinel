@@ -29,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const ME = {
@@ -335,6 +336,51 @@ describe("console", () => {
     expect(approved).toEqual([4]);
     await userEvent.click(screen.getByRole("button", { name: "Add runbook" }));
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("manages integrations: switch, credentials never shown back, test connection", async () => {
+    const puts: { url: string; body: unknown }[] = [];
+    const wazuh = {
+      name: "wazuh", label: "Wazuh", category: "Endpoint and logs", about: "Alerts from Wazuh.", available: true, planned: null, notes: [],
+      fields: [
+        { key: "indexer_user", label: "Indexer user", secret: false, kind: "text", required: true, help: "", min: null, max: null },
+        { key: "indexer_password", label: "Indexer password", secret: true, kind: "password", required: true, help: "", min: null, max: null },
+        { key: "min_level", label: "Minimum rule level", secret: false, kind: "int", required: false, help: "", min: 3, max: 15 },
+      ],
+      enabled: true, settings: { min_level: 5 }, secrets_set: ["indexer_password", "indexer_user"],
+      secret_updated_at: new Date(now).toISOString(), secret_updated_by: "admin", test_requested_at: null,
+      test_result: { ok: true, message: "Indexer and API reachable", at: new Date(now).toISOString(), requested_at: new Date(now).toISOString() },
+      status: { last_success: new Date(now).toISOString(), last_attempt: null, last_error: null },
+    };
+    const fortigate = { ...wazuh, name: "fortigate", label: "FortiGate", category: "Network", available: false, planned: "later", fields: [], status: null, test_result: null };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: ["dashboard.read", "connectors.manage"] } }),
+      "GET /api/v1/integrations": () => ({ status: 200, body: [wazuh, fortigate] }),
+      "PUT /api/v1/integrations/wazuh/enabled": (init) => { puts.push({ url: "enabled", body: JSON.parse(String(init?.body)) }); return { status: 200, body: {} }; },
+      "PUT /api/v1/integrations/wazuh/credentials": (init) => { puts.push({ url: "credentials", body: JSON.parse(String(init?.body)) }); return { status: 200, body: {} }; },
+      "POST /api/v1/integrations/wazuh/test": () => { puts.push({ url: "test", body: null }); return { status: 202, body: {} }; },
+    };
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    window.history.pushState({}, "", "/integrations");
+    render(<App />);
+    const card = await screen.findByRole("region", { name: "Wazuh" });
+    expect(card).toHaveTextContent("Connected");
+    expect(card).toHaveTextContent("Test passed");
+    expect(screen.getByRole("region", { name: "FortiGate" })).toHaveTextContent("Coming soon");
+    expect(screen.queryByRole("switch", { name: "Collect from FortiGate" })).toBeNull();
+    const pw = screen.getByLabelText("Indexer password");
+    expect(pw).toHaveValue("");
+    expect(pw).toHaveAttribute("placeholder", "Set. Leave blank to keep it");
+    const user = userEvent.setup();
+    await user.type(pw, "n3w-pass");
+    await user.click(screen.getByRole("button", { name: "Save credentials" }));
+    await user.click(screen.getByRole("switch", { name: "Collect from Wazuh" }));
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(puts).toEqual([
+      { url: "credentials", body: { values: { indexer_password: "n3w-pass" } } },
+      { url: "enabled", body: { enabled: false } },
+      { url: "test", body: null },
+    ]);
   });
 
   it("shows threat intelligence matches and looks up an indicator", async () => {

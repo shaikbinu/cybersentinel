@@ -16,6 +16,8 @@ export CS_DISPLAY_TIMEZONE="${CS_DISPLAY_TIMEZONE:-$(timedatectl show -p Timezon
 make_secret api_secret_key 64
 make_secret misp_api_key 40   # used by MISP (step 32) and the cs-intel worker; must exist before compose mounts it
 make_secret ai_gateway_token 48   # API -> AI Gateway (module 5)
+# Integrations page (step 34 fills these); empty files until then, so compose never mounts a directory instead
+for f in api_bao_role_id api_bao_secret_id; do [[ -e $CS_SECRETS/$f ]] || install -m 0444 /dev/null "$CS_SECRETS/$f"; done
 
 log "building the SOC console"
 build_dir=$(mktemp -d)

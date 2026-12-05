@@ -44,8 +44,7 @@ def _call(method: str, path: str, token: str | None = None, body: dict | None = 
         raise VaultError(f"OpenBao not reachable: {e.reason}") from None
 
 
-def read_kv(path: str) -> dict:
-    """Log in with the worker's AppRole and read one KV v2 secret (path below the kv/ mount)."""
+def _login() -> str:
     s = get_settings()
     try:
         role_id = _read_secret(s.bao_role_id_file)
@@ -55,11 +54,38 @@ def read_kv(path: str) -> dict:
     if not role_id or not secret_id:
         raise VaultError("AppRole credentials missing: run the connector's credential step first")
     login = _call("POST", "auth/approle/login", body={"role_id": role_id, "secret_id": secret_id})
-    token = login["auth"]["client_token"]
+    return login["auth"]["client_token"]
+
+
+def _revoke(token: str) -> None:
+    try:
+        _call("POST", "auth/token/revoke-self", token=token)
+    except VaultError:
+        pass
+
+
+def read_kv(path: str) -> dict:
+    """Log in with the worker's AppRole and read one KV v2 secret (path below the kv/ mount)."""
+    token = _login()
     try:
         return _call("GET", f"kv/data/{path}", token=token)["data"]["data"]
     finally:
-        try:
-            _call("POST", "auth/token/revoke-self", token=token)
-        except VaultError:
-            pass
+        _revoke(token)
+
+
+def write_kv(path: str, values: dict, merge: bool = True) -> list[str]:
+    """Write a KV v2 secret, keeping fields not given (merge). Returns the field names now stored, never values."""
+    token = _login()
+    try:
+        current: dict = {}
+        if merge:
+            try:
+                current = _call("GET", f"kv/data/{path}", token=token)["data"]["data"] or {}
+            except VaultError as e:
+                if "404" not in str(e):
+                    raise
+        current.update({k: v for k, v in values.items() if v not in (None, "")})
+        _call("POST", f"kv/data/{path}", token=token, body={"data": current})
+        return sorted(current)
+    finally:
+        _revoke(token)

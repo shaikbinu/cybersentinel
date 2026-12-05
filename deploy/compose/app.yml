@@ -36,11 +36,16 @@ services:
       CS_AI_GATEWAY_URL: http://ai-gateway:8100
       CS_AI_GATEWAY_TOKEN_FILE: /run/secrets/ai_gateway_token
       CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}
+      # Integrations page: the API's own AppRole writes connector credentials to OpenBao (step 34)
+      CS_BAO_ROLE_ID_FILE: /run/secrets/api_bao_role_id
+      CS_BAO_SECRET_ID_FILE: /run/secrets/api_bao_secret_id
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
       - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
       - /opt/cybersentinel/secrets/ai_gateway_token:/run/secrets/ai_gateway_token:ro
+      - /opt/cybersentinel/secrets/api_bao_role_id:/run/secrets/api_bao_role_id:ro
+      - /opt/cybersentinel/secrets/api_bao_secret_id:/run/secrets/api_bao_secret_id:ro
       - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
     networks:
       cs_app: { aliases: [api] }

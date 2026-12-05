@@ -242,3 +242,11 @@ class KnowledgeDocIn(In):
 
 class RunbookDraftIn(In):
     title: str = Field(min_length=5, max_length=200)
+
+
+class IntegrationSwitchIn(In):
+    enabled: bool
+
+
+class IntegrationValuesIn(In):
+    values: dict[str, str | int] = Field(max_length=20)

@@ -62,6 +62,6 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M6 Knowledge search (RAG): closed incidents, CISA KEV, team runbooks; local embedding model qwen3-embedding:0.6b via the AI Gateway; indexed by cs-ai-worker | implemented | `test_knowledge.py`, ADR 0011 |
 | M6 AI Analyst page (questions answered from the knowledge, with sources) and AI providers page (status, knowledge, runbooks, usage; external providers off) | implemented | console tests, `test_knowledge.py` |
 | M6 AI-drafted runbooks from resolved incidents of the same pattern (worker) and "Draft with AI"; drafts unused until approved by a SOC lead or AI administrator, approval audited | implemented | `test_knowledge.py` (3), console tests |
-| Integrations page: per-integration on/off, credentials into OpenBao, test connection, status (all connectors) | planned | Next PR, before module 7 (AD) |
+| Integrations page: per-integration on/off (Wazuh, MISP, indicator feeds, public feeds), credentials into OpenBao via the API's AppRole, test connection run by the owning worker, certificate trust, status; admin only, audited; later connectors listed as coming soon | implemented | `test_integrations.py`, console tests, ADR 0012, `phase2-integrations-checks.sh` |
 | OpenBao administrator recovery (step 18c, 3 custodians, one-time root token) | tested | Used on VM2 4 Dec 2026 |
 | API service credentials from OpenBao (AppRole) | partial | Wazuh connector uses its own AppRole (module 2); the API still reads the PostgreSQL password from the secrets directory |

@@ -362,3 +362,21 @@ class KnowledgeChunk(Base):
     model: Mapped[str] = mapped_column(String(128))
     embedding: Mapped[list[float]] = mapped_column(ARRAY(REAL))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Integration(Base):
+    """On/off switch, settings and credential metadata for one integration (secrets live in OpenBao)."""
+    __tablename__ = "integrations"
+    __table_args__ = {"schema": "core"}
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    settings: Mapped[dict] = mapped_column(JSONB, default=dict)
+    secret_fields: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    secret_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    secret_updated_by: Mapped[str | None] = mapped_column(String(64))
+    test_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    test_requested_by: Mapped[str | None] = mapped_column(String(64))
+    test_result: Mapped[dict | None] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_by: Mapped[str] = mapped_column(String(64), default="system")

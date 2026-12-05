@@ -340,3 +340,13 @@ textarea { font-family: inherit; resize: vertical; min-height: 6rem; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Integrations */
+.integration h2 { text-transform: none; letter-spacing: 0; font-size: 1rem; color: var(--text); }
+h2.group { margin-top: 1.25rem; }
+.pill { font-size: 0.72rem; font-weight: 500; border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.55rem; margin-left: 0.4rem; vertical-align: middle; }
+.pill.good { color: var(--good, #3fb68b); border-color: currentColor; }
+.pill.bad { color: var(--bad); border-color: currentColor; }
+.pill.muted { color: var(--muted); }
+.integration .test { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+.integration .certs { margin-top: 0.5rem; }
