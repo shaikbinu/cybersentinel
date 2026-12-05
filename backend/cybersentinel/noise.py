@@ -23,6 +23,15 @@ from .config import get_settings
 from .models import Alert
 from .models import AlertSuppression as S
 
+# Messages in which an agent reports on itself (its file integrity database is full), whatever rule group they carry.
+# They are host and agent health for the administrators, never a security event, so the protected groups (syscheck)
+# do not keep them in the SOC stream. Matched on the description, which is the same on every Wazuh version.
+HEALTH_MESSAGES = r"^The maximum limit of (files|registry keys|registry values) monitored has been reached"
+
+
+def health_message() -> ColumnElement[bool]:
+    return Alert.rule_description.op("~*")(HEALTH_MESSAGES)
+
 
 def _matches(category: str | None = None) -> ColumnElement[bool]:
     cond = and_(
@@ -47,7 +56,7 @@ def protected() -> ColumnElement[bool]:
 
 
 def suppressed() -> ColumnElement[bool]:
-    return and_(_matches(), ~protected())
+    return or_(and_(_matches(), ~protected()), health_message())
 
 
 def visible() -> ColumnElement[bool]:
@@ -55,7 +64,8 @@ def visible() -> ColumnElement[bool]:
 
 
 def in_category(category: str) -> ColumnElement[bool]:
-    return and_(_matches(category), ~protected())
+    cond = and_(_matches(category), ~protected())
+    return or_(cond, health_message()) if category == "agent_health" else cond
 
 
 def agent_health() -> ColumnElement[bool]:

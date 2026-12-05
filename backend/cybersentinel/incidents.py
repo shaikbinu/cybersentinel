@@ -10,13 +10,14 @@ it is safe to run repeatedly: an alert joins at most one incident, and repeats o
 incident with the same key (same rule and host) instead of opening a new one, for up to 24 hours.
 """
 
+import ipaddress
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -119,32 +120,117 @@ def _spread(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                 alerts=rows)
 
 
+# Firewall and NDR actions that mean the traffic did not get through (FortiGate log "action", Clear NDR alert action).
+BLOCKED_ACTIONS = {"dropped", "blocked", "reset", "reset_client", "reset_server", "drop_session", "clear_session",
+                   "block", "deny", "denied", "quarantined", "pass_session_blocked", "drop"}
+_PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def _private(ip: str | None) -> bool:
+    try:
+        return any(ipaddress.ip_address(str(ip)) in n for n in _PRIVATE)
+    except ValueError:
+        return False
+
+
+def blocked(a: Alert) -> bool:
+    """True when the sensor says it stopped the traffic (FortiGate deny/drop, Clear NDR blocked)."""
+    if "blocked" in (a.rule_groups or []):
+        return True
+    raw = a.raw or {}
+    alert = raw.get("alert") if isinstance(raw.get("alert"), dict) else {}
+    return str(raw.get("action") or alert.get("action") or "").lower() in BLOCKED_ACTIONS
+
+
+def _bad_hit(a: Alert, matcher) -> tuple[str, object, bool] | None:
+    """(listed address, indicator, outbound) for an alert that involves a known-bad address, else None. Outbound: an
+    internal host connecting to a listed address (destination of a FortiGate or Clear NDR alert)."""
+    ind = matcher.match(a.src_ip)
+    if ind:
+        return a.src_ip, ind, False
+    raw = a.raw or {}
+    dst = raw.get("dstip") or raw.get("dest_ip")
+    if isinstance(dst, str) and _private(a.src_ip):
+        ind = matcher.match(dst)
+        if ind:
+            return dst, ind, True
+    return None
+
+
+def _asset(a: Alert) -> str:
+    return a.agent_name or "network"
+
+
 def _known_bad_ip(alerts: list[Alert], matcher) -> Iterable[Finding]:
-    """An alert whose source address is on a known-bad indicator list (any level that was copied, 7+)."""
+    """Alerts involving an address on a known-bad indicator list: ONE incident per asset (agent, firewall or sensor)
+    listing every address, not one per address. Internet scanners that the firewall blocked keep the incident at low
+    severity; traffic that was allowed, or an internal host connecting out to a listed address, makes it high (or
+    the indicator's own severity)."""
     if not matcher:
         return
-    by_ip: dict[str, list[Alert]] = defaultdict(list)
-    hits = {}
+    by_asset: dict[str, list[Alert]] = defaultdict(list)
     for a in alerts:
-        ind = matcher.match(a.src_ip)
-        if ind:
-            by_ip[a.src_ip].append(a)
-            hits[a.src_ip] = ind
-    for ip, rows in by_ip.items():
-        ind = hits[ip]
-        hosts = sorted({a.agent_name for a in rows if a.agent_name})
-        names = getattr(matcher, "names", {})
-        yield Finding(
-            rule="known_bad_ip", key=f"known_bad_ip:{ip}", severity=ind.severity, src_ip=ip,
-            agent_name=hosts[0] if len(hosts) == 1 else None,
-            title=f"Known malicious address {ip} seen on {', '.join(hosts[:3]) or 'the network'}",
-            summary=f"Threat intelligence: {ip} is listed by {names.get(ind.source, ind.source)} "
-                    f"({ind.description}). {len(rows)} alert(s) on {len(hosts)} host(s).",
-            alerts=rows)
+        if _bad_hit(a, matcher):
+            by_asset[_asset(a)].append(a)
+    for asset, rows in by_asset.items():
+        title, summary, severity, ip = describe_bad(rows, matcher, asset)
+        yield Finding(rule="known_bad_ip", key=f"known_bad_ip:{asset}", severity=severity, src_ip=ip,
+                      agent_name=None if asset == "network" else asset, title=title, summary=summary, alerts=rows)
+
+
+def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str, str | None]:
+    """Title, summary, severity and (single) address for the known-bad alerts of one asset."""
+    counts: Counter = Counter()
+    listed: dict[str, object] = {}
+    live: list[tuple[str, bool]] = []          # (address, outbound) for alerts that were not blocked or went out
+    for a in rows:
+        h = _bad_hit(a, matcher)
+        if not h:
+            continue
+        ip, ind, outbound = h
+        counts[ip] += 1
+        listed[ip] = ind
+        if outbound or not blocked(a):
+            live.append((ip, outbound))
+    names = getattr(matcher, "names", {})
+    where = asset if asset != "network" else "the network"
+    if live:
+        severity = max((getattr(listed[ip], "severity", "high") for ip, _ in live),
+                       key=lambda x: SEVERITY_RANK.get(x, 3))
+        severity = severity if severity in SEVERITY_RANK else "high"
+    else:
+        severity = "low"
+    n = len(counts)
+    if n == 1:
+        ip = next(iter(counts))
+        title = f"Known malicious address {ip} seen on {where}"
+    else:
+        ip = None
+        title = f"Known malicious addresses seen on {where} ({n} addresses)"
+    if not live:
+        title += ", all blocked"
+    parts = []
+    for addr, c in counts.most_common(12):
+        ind = listed[addr]
+        src = names.get(getattr(ind, "source", ""), getattr(ind, "source", ""))
+        parts.append(f"{addr} ({c}, {src}: {getattr(ind, 'description', '')})" if n == 1 else f"{addr} ({c}, {src})")
+    more = f" and {n - 12} more" if n > 12 else ""
+    if live:
+        out = sorted({a for a, o in live if o})
+        verdict = (f"{len(live)} alert(s) were NOT blocked" + (f"; internal hosts connected out to {', '.join(out[:5])}"
+                                                               if out else "") + ": check these first.")
+    else:
+        verdict = ("The firewall or sensor blocked every one of these connections (typical internet scanning), so "
+                   "this incident is low severity. It becomes high if a listed address gets through or an internal "
+                   "host connects out to one.")
+    summary = (f"Threat intelligence: {sum(counts.values())} alert(s) on {where} involve {n} address(es) on a "
+               f"known-bad list: {'; '.join(parts)}{more}. {verdict}")
+    return title, summary, severity, ip
 
 
 CORRELATION_RULES = {
-    "known_bad_ip": "An alert from an address on a known-bad list (abuse.ch, Spamhaus, MISP, added feeds)",
+    "known_bad_ip": ("Addresses on a known-bad list (abuse.ch, Spamhaus, MISP, added feeds): one incident per asset, "
+                     "low when the firewall blocked them all"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",
@@ -153,14 +239,25 @@ CORRELATION_RULES = {
 
 def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
-    out = list(_known_bad_ip(alerts, matcher))  # first, so a listed address gets its own incident
+    out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
     out += list(_high_level(alerts, s.incident_min_level))
     for rule in (_password_spray, _attack_chain, _spread):
         out += list(rule(alerts, now))
     return out
 
 
-def _apply(db: Session, f: Finding, now: datetime) -> tuple[Incident | None, bool]:
+def _linked(db: Session, incident_id: int) -> list[Alert]:
+    return list(db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
+                           .where(IncidentAlert.incident_id == incident_id)).scalars())
+
+
+def _refresh_bad(db: Session, inc: Incident, matcher) -> None:
+    """Re-describe a known-bad-address incident from all of its alerts (addresses, counts, blocked or not)."""
+    title, summary, severity, ip = describe_bad(_linked(db, inc.id), matcher, inc.dedup_key.split(":", 1)[1])
+    inc.title, inc.summary, inc.severity, inc.src_ip = title[:300], summary[:1000], severity, ip
+
+
+def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incident | None, bool]:
     ids = [a.id for a in f.alerts]
     linked = set(db.execute(select(IncidentAlert.alert_id).where(IncidentAlert.alert_id.in_(ids))).scalars())
     fresh = [a for a in f.alerts if a.id not in linked]
@@ -187,12 +284,73 @@ def _apply(db: Session, f: Finding, now: datetime) -> tuple[Incident | None, boo
     inc.last_seen = max(inc.last_seen, *(a.ts for a in fresh))
     inc.mitre_ids = sorted(set(inc.mitre_ids or []) | {m for a in fresh for m in a.mitre_ids})[:20]
     inc.updated_at = now
+    if f.rule == "known_bad_ip" and matcher:
+        _refresh_bad(db, inc, matcher)
     if created:
         db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now,
                             text=f"Opened automatically: {f.summary}"[:4000]))
         audit.record(db, "incident.create", actor="system", object_type="incident", object_id=str(inc.id),
                      details={"rule": f.rule, "severity": f.severity, "alerts": len(fresh)})
     return inc, created
+
+
+def consolidate(db: Session, matcher, now: datetime) -> dict:
+    """Clean-up of incidents opened under earlier rules, safe to run every pass (does nothing once done):
+
+    - known-bad-address incidents opened one per address are merged into one incident per asset; the merged ones are
+      closed as resolved with a note pointing at the incident that now holds their alerts;
+    - untouched (status new) incidents whose every alert is now hidden by the noise policy (for example agent health
+      messages) are closed as resolved.
+    Every change is written to the audit log."""
+    merged = closed = 0
+    rows = list(db.execute(select(Incident).where(Incident.rule == "known_bad_ip", Incident.status.in_(OPEN),
+                                                  Incident.created_by == "system").order_by(Incident.id)).scalars())
+    groups: dict[str, list[Incident]] = defaultdict(list)
+    for inc in rows:
+        if inc.dedup_key.split(":", 1)[1] == (inc.agent_name or "network"):
+            groups[inc.dedup_key].insert(0, inc)        # already per asset: keep it
+        else:
+            groups[f"known_bad_ip:{inc.agent_name or 'network'}"].append(inc)
+    for key, incs in groups.items():
+        if len(incs) == 1 and incs[0].dedup_key == key:
+            continue
+        keep, others = incs[0], incs[1:]
+        keep.dedup_key = key
+        for o in others:
+            db.execute(insert(IncidentAlert).from_select(
+                ["incident_id", "alert_id"],
+                select(literal(keep.id), IncidentAlert.alert_id).where(IncidentAlert.incident_id == o.id))
+                .on_conflict_do_nothing())
+            db.execute(delete(IncidentAlert).where(IncidentAlert.incident_id == o.id))
+            keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
+            o.status, o.closed_at, o.updated_at, o.alert_count = "resolved", now, now, 0
+            o.resolution = f"Merged into #{keep.id}: known-bad addresses now make one incident per asset"
+            db.add(IncidentNote(incident_id=o.id, author="system", kind="system", ts=now,
+                                text=f"Closed automatically: {o.resolution}. Its alerts moved to #{keep.id}."))
+        keep.alert_count = db.execute(select(func.count()).select_from(IncidentAlert)
+                                      .where(IncidentAlert.incident_id == keep.id)).scalar_one()
+        keep.updated_at = now
+        _refresh_bad(db, keep, matcher)
+        if others:
+            db.add(IncidentNote(incident_id=keep.id, author="system", kind="system", ts=now,
+                                text=f"Merged {len(others)} incident(s) for single addresses into this one: "
+                                     + ", ".join(f"#{o.id}" for o in others[:60])))
+        audit.record(db, "incident.merge", actor="system", object_type="incident", object_id=str(keep.id),
+                     details={"merged": [o.id for o in others], "severity": keep.severity,
+                              "reason": "known-bad addresses: one incident per asset"})
+        merged += len(others)
+    has_visible = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
+                   .where(noise.visible()))
+    for inc in db.execute(select(Incident).where(Incident.status == "new", Incident.created_by == "system",
+                                                 Incident.alert_count > 0, Incident.id.not_in(has_visible))).scalars():
+        inc.status, inc.closed_at, inc.updated_at = "resolved", now, now
+        inc.resolution = ("Closed automatically: every alert is now classed as host or agent health or noise (see "
+                          "Alert noise), not a security incident")
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now, text=inc.resolution))
+        audit.record(db, "incident.auto_close", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"reason": "all alerts hidden by the noise policy", "rule": inc.rule})
+        closed += 1
+    return {k: v for k, v in (("merged", merged), ("closed", closed)) if v}
 
 
 def run(db: Session, now: datetime | None = None) -> dict:
@@ -203,15 +361,17 @@ def run(db: Session, now: datetime | None = None) -> dict:
                              .order_by(Alert.ts)).scalars())
     opened = extended = 0
     from .intel import Matcher
-    for f in findings(alerts, now, Matcher.load(db)):
-        inc, created = _apply(db, f, now)
+    matcher = Matcher.load(db)
+    cleaned = consolidate(db, matcher, now)
+    for f in findings(alerts, now, matcher):
+        inc, created = _apply(db, f, now, matcher)
         if inc is not None:
             opened += created
             extended += not created
     db.commit()
-    if opened or extended:
-        log.info("incidents: %d opened, %d extended", opened, extended)
-    return {"opened": opened, "extended": extended, "alerts_checked": len(alerts)}
+    if opened or extended or cleaned:
+        log.info("incidents: %d opened, %d extended %s", opened, extended, cleaned)
+    return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned}
 
 
 def open_count(db: Session) -> int:

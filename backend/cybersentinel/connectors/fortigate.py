@@ -140,6 +140,8 @@ def normalise(kind: str, e: dict, device: str, min_ips: str = "high") -> dict | 
     if c is None or ms is None:
         return None
     level, rule_id, desc, groups = c
+    if str(e.get("action") or "").lower() in BLOCKED:
+        groups = [*groups, "blocked"]
     src = e.get("remip") if kind == "event/vpn" else e.get("srcip")
     dst = e.get("dstip")
     port = e.get("dstport")

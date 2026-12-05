@@ -12,7 +12,7 @@ const STATUS: Record<IncidentStatus, string> = {
   new: "New", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive",
 };
 const RULE: Record<string, string> = {
-  high_level: "Level 12+ alert", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
+  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
 };
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
 
@@ -216,6 +216,17 @@ export function Incidents() {
   }, [state]);
   useEffect(() => void load(), [load]);
   useEffect(() => { api<Rules>("/incidents/rules").then(setRules).catch(() => undefined); }, []);
+  useEffect(() => { if (selected) window.scrollTo({ top: 0 }); }, [selected]);
+
+  // An incident opens on its own view (the list's filter is kept in the address for the way back).
+  if (selected) {
+    return (
+      <>
+        <p><button className="linklike" onClick={() => setParams({})}>← All incidents</button></p>
+        <Detail key={selected} id={selected} onChange={() => void load()} />
+      </>
+    );
+  }
 
   return (
     <>
@@ -242,7 +253,7 @@ export function Incidents() {
             <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
             <tbody>
               {rows?.map((i) => (
-                <tr key={i.id} className={i.id === selected ? "selected" : undefined}>
+                <tr key={i.id}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
                   <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button></td>
                   <td>{i.agent_name ?? i.src_ip ?? (i.rule === "spread" ? "Several hosts" : "")}</td>
@@ -256,7 +267,6 @@ export function Incidents() {
           </table>
         </div>
       )}
-      {selected && <Detail key={selected} id={selected} onChange={() => void load()} />}
     </>
   );
 }

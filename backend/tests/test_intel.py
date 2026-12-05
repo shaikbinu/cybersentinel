@@ -45,10 +45,10 @@ def test_matcher_handles_ips_networks_and_junk(db):
 def test_known_bad_ip_opens_an_incident_even_below_level_12(db):
     seed_indicators(db)
     wazuh.store_alerts(db, [hit(1, "192.0.2.9"), hit(2, "192.0.2.9", "web-02"), hit(3, "8.8.8.8")])
-    assert incidents.run(db)["opened"] == 1
-    inc = db.query(Incident).one()
-    assert inc.rule == "known_bad_ip" and inc.src_ip == "192.0.2.9" and inc.alert_count == 2 and inc.severity == "high"
-    assert "Spamhaus DROP" in inc.summary
+    assert incidents.run(db)["opened"] == 2                              # one per asset
+    inc = db.query(Incident).filter(Incident.agent_name == "web-01").one()
+    assert inc.rule == "known_bad_ip" and inc.src_ip == "192.0.2.9" and inc.alert_count == 1 and inc.severity == "high"
+    assert "Spamhaus DROP" in inc.summary and inc.dedup_key == "known_bad_ip:web-01"
 
 
 def test_intel_summary_and_lookup(db, client, login_as):
