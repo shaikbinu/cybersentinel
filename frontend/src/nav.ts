@@ -32,7 +32,7 @@ export const NAV: NavGroup[] = [
       { label: "SOC Operations", path: "/soc", icon: "pulse", anyOf: SOC, live: false, about: "Live alert queue, triage and analyst workload" },
       { label: "Alert noise", path: "/soc/noise", icon: "log", anyOf: SOC, live: true, about: "Noisiest rules and agents, agent health and the audited suppression list" },
       { label: "Incidents", path: "/incidents", icon: "incident", anyOf: SOC, live: true, about: "Correlated incidents with timelines, evidence and ownership" },
-      { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: false, about: "AI-assisted investigations using local models first, with every step audited" },
+      { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: true, about: "AI-assisted investigations using local models first, with every step audited" },
       { label: "Threat Hunting", path: "/hunting", icon: "hunt", anyOf: ["hunts.run"], live: false, about: "Hypothesis-driven searches across normalised events" },
       { label: "Response", path: "/response", icon: "response", anyOf: ["response.request", "response.approve"], live: false, about: "Containment actions with human approval" },
     ],
@@ -75,7 +75,7 @@ export const NAV: NavGroup[] = [
     items: [
       { label: "Integrations", path: "/integrations", icon: "plug", anyOf: ["connectors.manage"], live: false, about: "Connect Wazuh, FortiGate, SentinelOne, Clear NDR, MISP and Microsoft 365" },
       { label: "Users and roles", path: "/admin/users", icon: "users", anyOf: ["users.manage", "users.manage.customer"], live: true, about: "Accounts, roles and MFA" },
-      { label: "AI providers", path: "/admin/ai", icon: "chip", anyOf: ["ai.providers.manage"], live: false, about: "Local and external AI models, routing and limits" },
+      { label: "AI providers", path: "/admin/ai", icon: "chip", anyOf: ["ai.providers.manage", "detections.manage"], live: true, about: "Local and external AI models, routing and limits" },
       { label: "Audit log", path: "/admin/audit", icon: "log", anyOf: ["audit.read"], live: true, about: "Tamper-evident record of every action" },
       { label: "Platform health", path: "/admin/health", icon: "health", anyOf: ["dashboard.read"], live: true, about: "Service status" },
       { label: "Settings", path: "/admin/settings", icon: "settings", anyOf: ["settings.manage"], live: false, about: "Platform settings" },

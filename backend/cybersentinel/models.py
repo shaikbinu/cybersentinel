@@ -15,7 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, REAL, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from .ids import uuid7
@@ -325,3 +325,40 @@ class AiRequest(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     trigger: Mapped[str] = mapped_column(String(8), default="user")   # user | auto
     alert_count: Mapped[int | None] = mapped_column(Integer)          # incident size when summarised
+    refs: Mapped[list] = mapped_column(JSONB, default=list)            # knowledge used: [{source, ref, title}]
+
+
+class KnowledgeDoc(Base):
+    """A runbook or note written by the team for the AI knowledge search (module 6)."""
+    __tablename__ = "knowledge_docs"
+    __table_args__ = {"schema": "intel"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(String(16), default="approved")   # approved | draft | rejected
+    origin: Mapped[str] = mapped_column(String(8), default="human")       # human | ai
+    pattern: Mapped[str | None] = mapped_column(String(128))              # incident pattern an AI draft covers
+    source_incidents: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), default=list)
+    approved_by: Mapped[str | None] = mapped_column(String(64))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_request_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (UniqueConstraint("source", "ref", "chunk_no"), {"schema": "intel"})
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(16))
+    ref: Mapped[str] = mapped_column(String(64))
+    chunk_no: Mapped[int] = mapped_column(Integer, default=0)
+    title: Mapped[str] = mapped_column(String(300))
+    text: Mapped[str] = mapped_column(Text)
+    content_sha: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(128))
+    embedding: Mapped[list[float]] = mapped_column(ARRAY(REAL))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

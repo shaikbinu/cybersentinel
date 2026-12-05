@@ -66,6 +66,9 @@ function AiSummary({ id }: { id: number }) {
       {req?.status === "ok" && (
         <>
           <div className="ai-text">{req.response}</div>
+          {req.refs && req.refs.length > 0 && (
+            <p className="muted small">Context given to the model: {req.refs.map((r) => r.label).join("; ")}</p>
+          )}
           <p className="muted small">
             {req.model} · {req.trigger === "auto" ? "automatic" : `asked by ${req.username}`} · {fmtDateTime(req.finished_at ?? req.created_at)}
             {req.duration_ms ? ` · ${Math.round(req.duration_ms / 1000)} s` : ""} · AI-generated from this incident's alerts and notes

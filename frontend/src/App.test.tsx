@@ -284,6 +284,59 @@ describe("console", () => {
     expect(screen.queryByRole("region", { name: "AI summary" })).toBeNull();
   });
 
+  it("asks the AI analyst a question and shows its sources", async () => {
+    const t = new Date(now).toISOString();
+    let rows: unknown[] = [];
+    const posted: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: true, available: true, models: ["qwen3:30b"], embed_model: "qwen3-embedding:0.6b", detail: null } }),
+      "GET /api/v1/ai/ask": () => ({ status: 200, body: rows }),
+      "POST /api/v1/ai/ask": (init) => {
+        posted.push(JSON.parse(String(init?.body)));
+        rows = [{ id: 3, created_at: t, finished_at: t, username: "jdoe", purpose: "knowledge_question", object_type: null, object_id: null,
+          status: "ok", model: "qwen3:30b", response: "We blocked the range on the FortiGate.\n\nSources: incident #1", error: null,
+          prompt_tokens: 1, completion_tokens: 1, duration_ms: 1, question: "Password spraying before?", refs: [{ source: "incident", ref: "1", title: "x", label: "incident #1", score: 0.8 }] }];
+        return { status: 202, body: rows[0] };
+      },
+    };
+    window.history.pushState({}, "", "/ai");
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText("Question"), "Password spraying before?");
+    await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(posted).toEqual([{ question: "Password spraying before?" }]);
+    const list = await screen.findByRole("list", { name: "Questions" });
+    expect(list).toHaveTextContent("blocked the range");
+    expect(list).toHaveTextContent("material given: incident #1");
+  });
+
+  it("shows the AI administration page with external providers off", async () => {
+    const approved: number[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "ai.providers.manage"] } }),
+      "GET /api/v1/ai/admin": () => ({ status: 200, body: {
+        status: { enabled: true, available: true, models: ["qwen3:30b"], embed_model: "qwen3-embedding:0.6b", detail: null },
+        settings: { chat_model: "qwen3:30b", embed_model: "qwen3-embedding:0.6b", auto_summary: true, timeout_seconds: 300, external_providers: "off" },
+        knowledge: { incident: { label: "Past incident", documents: 4, chunks: 4, updated: null }, kev: { label: "Known exploited vulnerability", documents: 900, chunks: 900, updated: null }, runbook: { label: "Runbook", documents: 0, chunks: 0, updated: null } },
+        usage_24h: [{ purpose: "incident_summary", trigger: "auto", status: "ok", count: 7, avg_seconds: 41.2 }] } }),
+      "GET /api/v1/ai/knowledge/docs": () => ({ status: 200, body: { drafting: 0, docs: [{ id: 4, title: "Rootkit on web servers (AI draft)", body: "When to use\nRootkit alerts.",
+        created_by: "system", updated_at: new Date(now).toISOString(), status: "draft", origin: "ai", source_incidents: [3, 5, 9], approved_by: null, approved_at: null }] } }),
+      "POST /api/v1/ai/knowledge/docs/4/approve": () => { approved.push(4); return { status: 200, body: {} }; },
+    };
+    window.history.pushState({}, "", "/admin/ai");
+    render(<App />);
+    expect(await screen.findByRole("region", { name: "External providers" })).toHaveTextContent("No data leaves this deployment");
+    expect(await screen.findByRole("table", { name: "Knowledge sources" })).toHaveTextContent("Known exploited vulnerability");
+    expect(screen.getByRole("table", { name: "AI usage" })).toHaveTextContent("41.2 s");
+    const list = screen.getByRole("list", { name: "Runbook list" });
+    expect(list).toHaveTextContent("AI-generated, unverified");
+    expect(list).toHaveTextContent("From incidents #3, #5, #9");
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(approved).toEqual([4]);
+    await userEvent.click(screen.getByRole("button", { name: "Add runbook" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("shows threat intelligence matches and looks up an indicator", async () => {
     const t = new Date(now).toISOString();
     routes = {

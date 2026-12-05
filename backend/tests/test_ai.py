@@ -2,6 +2,7 @@
 """Module 5: AI Gateway and the audited incident summary. A fake Ollama stands in for the model server; the real
 gateway app runs in-process behind the API's client."""
 
+import hashlib
 import json
 import secrets
 import urllib.error
@@ -25,10 +26,20 @@ class FakeOllama:
             "what_happened": "SSH brute force against web-01.", "hosts": ["web-01"], "why_it_matters": "Account takeover.",
             "could_be_benign": "Unlikely.", "next_checks": ["Check auth.log", "Block the source"]})):
         self.models, self.answer, self.calls, self.reject_think = list(models), answer, [], False
+        self.embeds = []
 
     def __call__(self, method, path, body=None, timeout=10):
         if path == "/api/tags":
             return {"models": [{"name": m} for m in self.models]}
+        if path == "/api/embed":  # bag of words hashed into 64 dimensions: similar words, similar vectors
+            self.embeds.append(body["input"])
+            out = []
+            for t in body["input"]:
+                v = [0.0] * 64
+                for w in "".join(c.lower() if c.isalnum() else " " for c in t).split():
+                    v[int(hashlib.md5(w.encode()).hexdigest(), 16) % 64] += 1.0  # noqa: S324 (test hashing)
+                out.append(v)
+            return {"embeddings": out}
         assert path == "/api/chat" and body["stream"] is False
         self.calls.append(dict(body))
         if self.reject_think and "think" in body:
@@ -42,7 +53,7 @@ def gateway(monkeypatch, tmp_path):
     tok.write_text(TOKEN)
     s = get_settings()
     for k, v in {"ai_enabled": True, "ai_gateway_url": "http://ai-gateway:8100", "ai_gateway_token_file": str(tok),
-                 "ai_models": ""}.items():
+                 "ai_models": "", "ai_embed_model": ""}.items():
         monkeypatch.setattr(s, k, v)
     fake = FakeOllama()
     monkeypatch.setattr(ai_gateway, "_ollama", fake)
@@ -68,7 +79,7 @@ def test_gateway_requires_its_token_and_allowlists_models(gateway, monkeypatch):
     fake, gw = gateway
     assert gw.get("/v1/models").status_code == 401
     assert gw.get("/v1/models", headers={"X-Gateway-Token": "wrong"}).status_code == 401
-    assert gw.get("/v1/models", headers={"X-Gateway-Token": TOKEN}).json() == {"models": ["qwen3:30b"]}
+    assert gw.get("/v1/models", headers={"X-Gateway-Token": TOKEN}).json() == {"models": ["qwen3:30b"], "embed_model": None}
     monkeypatch.setattr(get_settings(), "ai_models", "llama3.1:8b")
     r = gw.post("/v1/generate", headers={"X-Gateway-Token": TOKEN},
                 json={"purpose": "x", "messages": [{"role": "user", "content": "hi"}]})
