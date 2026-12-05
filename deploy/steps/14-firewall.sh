@@ -20,12 +20,23 @@ fgt_rule=""
 # AD collector (module 7): only to the domain controllers set on the Integrations page, TCP 636 (LDAPS) and 389.
 # The addresses live in the nftables set "ad_dcs"; the root helper cs-firewall-sync updates it every minute and keeps
 # the last applied list in /etc/cybersentinel/ad-dcs.txt (re-validated here: private IPv4 only, at most 4).
-conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP"
+conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP, $CS_FGT_CONN_IP, $CS_NDR_CONN_IP"
 ad_elements=""
 if [[ -f /etc/cybersentinel/ad-dcs.txt ]]; then
   ad_list=$(valid_dc_list < /etc/cybersentinel/ad-dcs.txt) || { warn "ad-dcs.txt invalid; starting with no DC allowed"; ad_list=""; }
   [[ -n $ad_list ]] && ad_elements="elements = { $(paste -sd, - <<<"$ad_list") }"
 fi
+
+# FortiGate and Clear NDR connectors (module 8): only to the address and port pairs set on the Integrations page,
+# TCP only. Same helper and state files as the AD list (/etc/cybersentinel/<set>.txt, "IP . PORT" per line).
+lan_elements() { # set-name max
+  local f=/etc/cybersentinel/$1.txt list
+  [[ -f $f ]] || return 0
+  list=$(sed 's/ \. / /' "$f" | valid_target_list "$2") || { warn "$f invalid; starting with no address allowed"; return 0; }
+  [[ -n $list ]] && echo "elements = { $(paste -sd, - <<<"$list") }"
+}
+fgt_elements=$(lan_elements fgt_targets 2)
+ndr_elements=$(lan_elements ndr_targets 1)
 
 install -d /etc/cybersentinel
 cat > /etc/cybersentinel/cs-guard.nft <<NFT
@@ -36,6 +47,14 @@ table inet cs_guard {
   set ad_dcs {
     type ipv4_addr
     $ad_elements
+  }
+  set fgt_targets {
+    type ipv4_addr . inet_service
+    $fgt_elements
+  }
+  set ndr_targets {
+    type ipv4_addr . inet_service
+    $ndr_elements
   }
   chain forward {
     # priority -1 runs before Docker's own filter rules; this chain only drops.
@@ -57,6 +76,11 @@ table inet cs_guard {
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_AD_CONN_IP ip daddr != @ad_dcs ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_AD_CONN_IP tcp dport != { 389, 636 } ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_AD_CONN_IP meta l4proto != tcp ct state new counter drop
+    # FortiGate and Clear NDR connectors: only the address and port pairs in their set, TCP only
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_FGT_CONN_IP meta l4proto != tcp ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_FGT_CONN_IP ip daddr . tcp dport != @fgt_targets ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_NDR_CONN_IP meta l4proto != tcp ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_NDR_CONN_IP ip daddr . tcp dport != @ndr_targets ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr != { $conn_set } ct state new counter drop
   }
 }

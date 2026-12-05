@@ -70,10 +70,11 @@ def top_rules(db: Session, since: datetime, limit: int = 15) -> list[dict]:
     is_sup = suppressed().label("suppressed")
     rows = db.execute(
         select(Alert.rule_id, func.max(Alert.rule_description), func.max(Alert.level), is_sup,
-               func.count().label("n"), func.count(func.distinct(Alert.agent_name)))
-        .where(Alert.ts >= since).group_by(Alert.rule_id, is_sup).order_by(func.count().desc()).limit(limit)).all()
+               func.count().label("n"), func.count(func.distinct(Alert.agent_name)), Alert.source)
+        .where(Alert.ts >= since).group_by(Alert.source, Alert.rule_id, is_sup).order_by(func.count().desc())
+        .limit(limit)).all()
     return [{"rule_id": r[0], "description": r[1], "level": r[2], "suppressed": bool(r[3]), "count": r[4],
-             "agents": r[5]} for r in rows]
+             "agents": r[5], "source": r[6]} for r in rows]
 
 
 def top_agents(db: Session, since: datetime, limit: int = 15) -> list[dict]:

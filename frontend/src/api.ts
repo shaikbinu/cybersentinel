@@ -120,7 +120,7 @@ export interface FeedEntry {
   url?: string | null;
 }
 
-export interface NoiseRule { rule_id: string; description: string | null; level: number; suppressed: boolean; count: number; agents: number }
+export interface NoiseRule { source?: string; rule_id: string; description: string | null; level: number; suppressed: boolean; count: number; agents: number }
 export interface NoiseAgent { agent: string; count: number; suppressed: number; rules: number }
 export interface AgentHealthIssue { agent: string | null; rule_id: string; description: string | null; count: number; last: string }
 export interface Noise {

@@ -1,0 +1,189 @@
+"""Clear NDR connector (container cs-ndr, module 8). Read-only: GET requests with the API token of a Clear NDR
+user (Scirius REST API, "Authorization: Token ...").
+
+Every minute it reads new Suricata alerts (/rest/rules/es/alerts_tail/, oldest first from the last one seen) and
+keeps those at or above the chosen severity as alerts: Suricata severity 1 is high, 2 medium, 3 low. Everything else
+(flows, protocol events, lower-severity alerts) stays in Clear NDR. Nothing is ever changed in Clear NDR.
+
+Run:  python -m cybersentinel.connectors.clear_ndr            (loop)
+      python -m cybersentinel.connectors.clear_ndr --health   (exit 0 if the loop is alive)
+"""
+
+import json
+import logging
+import sys
+import urllib.parse
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from ..feeds import clean
+from ..models import ConnectorStatus
+from . import lan
+from .wazuh import PinError, PinnedClient
+
+log = logging.getLogger("cybersentinel.connectors.clear_ndr")
+NAME = "clear_ndr"
+PAGE = 100
+MAX_PAGES = 20            # per pass (2,000 alerts a minute); the next pass continues from the last one
+MAX_RAW = 16 * 1024
+BACKFILL = timedelta(hours=1)
+PATH = "/rest/rules/es/alerts_tail/"
+
+
+def _ts(doc: dict) -> datetime | None:
+    v = doc.get("@timestamp") or doc.get("timestamp")
+    try:
+        dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def _list(v: Any) -> list[str]:
+    if not isinstance(v, list):
+        v = [v] if v else []
+    return [clean(x, 64) for x in v[:10] if x]
+
+
+def level_for(severity: int, blocked: bool) -> int:
+    base = {1: 10, 2: 7, 3: 4}.get(severity, 3)
+    return base - 2 if blocked else base
+
+
+def normalise(doc: dict, max_severity: int = 2) -> dict | None:
+    """One alert document (EVE JSON) as an alert row, or None when below the chosen severity. Pure function."""
+    al = doc.get("alert") or {}
+    if doc.get("event_type", "alert") != "alert" or not isinstance(al, dict):
+        return None
+    try:
+        sev = int(al.get("severity") or 3)
+    except (TypeError, ValueError):
+        sev = 3
+    ts = _ts(doc)
+    if sev > max_severity or ts is None:
+        return None
+    blocked = str(al.get("action") or "").lower() == "blocked"
+    level = level_for(sev, blocked)
+    meta = al.get("metadata") if isinstance(al.get("metadata"), dict) else {}
+    src, dst = doc.get("src_ip"), doc.get("dest_ip")
+    sp, dp = doc.get("src_port"), doc.get("dest_port")
+    proto = "/".join(x for x in (str(doc.get("proto") or ""), str(doc.get("app_proto") or "")) if x and x != "failed")
+    where = f"{src}{':' + str(sp) if sp else ''} -> {dst}{':' + str(dp) if dp else ''}{' ' + proto if proto else ''}"
+    raw = {k: v for k, v in doc.items() if k not in ("payload", "packet", "payload_printable", "_id")}
+    if len(json.dumps(raw, default=str)) > MAX_RAW:
+        raw = {k: raw.get(k) for k in ("timestamp", "src_ip", "src_port", "dest_ip", "dest_port", "proto", "app_proto",
+                                        "alert", "host", "in_iface", "flow_id", "community_id") if k in raw}
+    host = doc.get("host")
+    if isinstance(host, dict):
+        host = host.get("name")
+    return {
+        "source": NAME,
+        "external_id": clean(doc.get("_id"), 200) or lan.external_id(doc.get("flow_id"), al.get("signature_id"), ts),
+        "ts": ts,
+        "severity": "critical" if level >= 12 else "high" if level >= 8 else "medium" if level >= 5 else "low",
+        "level": level,
+        "rule_id": clean(f"sid-{al.get('signature_id') or '?'}", 32),
+        "rule_description": clean(al.get("signature"), 300) or "Clear NDR alert",
+        "rule_groups": ["clear_ndr", *([clean(al.get("category"), 64)] if al.get("category") else [])],
+        "mitre_ids": _list(meta.get("mitre_technique_id")),
+        "mitre_tactics": _list(meta.get("mitre_tactic_name")),
+        "agent_id": None,
+        "agent_name": clean(host, 128) or None,
+        "agent_ip": None,
+        "src_ip": clean(src, 64) or None,
+        "location": clean(where, 300) or None,
+        "raw": raw,
+    }
+
+
+def _get(c: PinnedClient, token: str, params: dict) -> dict:
+    status, body = c.request("GET", f"{PATH}?{urllib.parse.urlencode(params)}", {"Authorization": f"Token {token}"})
+    if status in (401, 403):
+        raise PermissionError(f"Clear NDR refused the API token ({status}): check the token and that its user may "
+                              "view events")
+    if status == 404:
+        raise RuntimeError("this Clear NDR has no alert API at /rest/rules/es/alerts_tail/")
+    if status != 200 or not isinstance(body, dict):
+        raise RuntimeError(f"Clear NDR answered {status}")
+    return body
+
+
+def read_alerts(c: PinnedClient, token: str, since_ms: int) -> tuple[list[dict], int]:
+    """Alerts from since_ms, oldest first. Returns (documents, total in the window)."""
+    out: list[dict] = []
+    total = 0
+    for page in range(1, MAX_PAGES + 1):
+        body = _get(c, token, {"from_date": since_ms, "page_size": PAGE, "page": page, "ordering": "@timestamp"})
+        total = int(body.get("count") or 0)
+        rows = [r for r in body.get("results") or [] if isinstance(r, dict)]
+        out += rows
+        if not body.get("next") or len(rows) < PAGE or page * PAGE >= 10000:
+            break
+    return out, total
+
+
+def _max_severity(db: Session) -> int:
+    from .. import integrations
+    v = str(integrations.settings(db, NAME).get("min_severity") or "2 (medium)")
+    return int(v[0]) if v[:1].isdigit() else 2
+
+
+def poll(db: Session, creds: dict) -> dict:
+    targets = [x for x in lan.wanted(db, NAME) if x in lan.applied(db, NAME)]
+    if not targets:
+        raise RuntimeError("the firewall does not allow the Clear NDR address yet")
+    token = creds.get("api_token") or ""
+    if not token:
+        raise PermissionError("API token missing")
+    ip, port = targets[0]
+    c = lan.client(ip, port, creds)
+    prev = db.get(ConnectorStatus, NAME)
+    cursor = ((prev.detail or {}).get("cursor") if prev else None) or \
+        int((datetime.now(UTC) - BACKFILL).timestamp() * 1000)
+    docs, total = read_alerts(c, token, int(cursor))
+    sev = _max_severity(db)
+    rows = [r for r in (normalise(d, sev) for d in docs) if r]
+    new = lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
+    db.commit()
+    stamps = [t for t in (_ts(d) for d in docs) if t]
+    if stamps:
+        cursor = int(max(stamps).timestamp() * 1000)   # alerts at that very millisecond are read again, then ignored
+    lan.incidents_after(db, new)
+    return {"new_alerts": new, "alerts_read": len(docs), "alerts_in_window": total, "cursor": cursor,
+            "address": f"{ip}:{port}"}
+
+
+def connection_test(db: Session) -> tuple[bool, str, dict]:
+    from ..vault import VaultError, read_kv
+    try:
+        creds = read_kv(f"connectors/{NAME}")
+    except VaultError:
+        creds = {}
+    ok, msg, extra, targets = lan.precheck(db, NAME, creds)
+    if not ok:
+        return False, msg, extra
+    if not creds.get("api_token"):
+        return False, "Certificate trusted. Now enter the API token and save", extra
+    ip, port = targets[0]
+    c = lan.client(ip, port, creds, timeout=15)
+    since = int((datetime.now(UTC) - timedelta(hours=24)).timestamp() * 1000)
+    try:
+        body = _get(c, creds["api_token"], {"from_date": since, "page_size": 1, "page": 1})
+    except (OSError, PinError, PermissionError, RuntimeError, ValueError) as e:
+        return False, str(e)[:480], extra
+    return True, (f"Connected to Clear NDR at {ip}:{port} read-only; {int(body.get('count') or 0):,} alerts in the "
+                  "last 24 hours (all severities)."), extra
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if "--health" in argv:
+        return 0 if lan.healthy(NAME) else 1
+    lan.loop(NAME, poll, connection_test, poll_seconds=60)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

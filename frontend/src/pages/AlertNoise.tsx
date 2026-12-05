@@ -6,6 +6,7 @@ import { ago, fmtDateTime } from "../time";
 // Alert noise control. Suppressed alerts are still stored and counted; they are only hidden from the SOC
 // stream and from incident creation. Every change to the list is recorded in the audit log.
 
+const SOURCES: Record<string, string> = { wazuh: "Wazuh", fortigate: "FortiGate", clear_ndr: "Clear NDR" };
 const CATEGORY: Record<string, string> = { noise: "Noise", agent_health: "Host and agent health", operational: "Operational event" };
 
 function IssueTable({ label, rows }: { label: string; rows: AgentHealthIssue[] }) {
@@ -42,7 +43,7 @@ export function AlertNoise() {
   const [noise, setNoise] = useState<Noise | null>(null);
   const [list, setList] = useState<Suppression[]>([]);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ rule_id: "", agent_name: "", rule_group: "", reason: "", category: "noise" });
+  const [form, setForm] = useState({ source: "wazuh", rule_id: "", agent_name: "", rule_group: "", reason: "", category: "noise" });
 
   const load = useCallback(async () => {
     try {
@@ -58,11 +59,11 @@ export function AlertNoise() {
 
   const add = async (e: FormEvent) => {
     e.preventDefault();
-    const body: Record<string, string> = { reason: form.reason, category: form.category };
+    const body: Record<string, string> = { source: form.source, reason: form.reason, category: form.category };
     for (const k of ["rule_id", "agent_name", "rule_group"] as const) if (form[k].trim()) body[k] = form[k].trim();
     try {
       await api("/alerts/suppressions", { method: "POST", body });
-      setForm({ rule_id: "", agent_name: "", rule_group: "", reason: "", category: "noise" });
+      setForm({ source: "wazuh", rule_id: "", agent_name: "", rule_group: "", reason: "", category: "noise" });
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -79,7 +80,7 @@ export function AlertNoise() {
     }
   };
 
-  const prefill = (rule_id: string, agent_name = "") => setForm((f) => ({ ...f, rule_id, agent_name }));
+  const prefill = (rule_id: string, agent_name = "", source = "wazuh") => setForm((f) => ({ ...f, rule_id, agent_name, source }));
 
   return (
     <>
@@ -97,7 +98,7 @@ export function AlertNoise() {
       </p>
       {noise?.protected_groups && (
         <p className="small">
-          <strong>Never suppressed:</strong> alerts tagged with a MITRE ATT&amp;CK technique, and alerts in these Wazuh rule
+          <strong>Never suppressed:</strong> alerts tagged with a MITRE ATT&amp;CK technique, and alerts in these rule
           groups: <span className="mono">{noise.protected_groups.join(", ")}</span>.
         </p>
       )}
@@ -111,17 +112,18 @@ export function AlertNoise() {
       <h2>Top rules</h2>
       <div className="table-wrap">
         <table aria-label="Top rules">
-          <thead><tr><th>Rule</th><th>Level</th><th>Description</th><th>Alerts</th><th>Agents</th><th>State</th>{manage && <th />}</tr></thead>
+          <thead><tr><th>Source</th><th>Rule</th><th>Level</th><th>Description</th><th>Alerts</th><th>Agents</th><th>State</th>{manage && <th />}</tr></thead>
           <tbody>
             {noise?.top_rules.map((r) => (
-              <tr key={`${r.rule_id}-${r.suppressed}`}>
+              <tr key={`${r.source}-${r.rule_id}-${r.suppressed}`}>
+                <td>{SOURCES[r.source ?? "wazuh"] ?? r.source}</td>
                 <td className="mono">{r.rule_id}</td>
                 <td>{r.level}</td>
                 <td>{r.description ?? ""}</td>
                 <td>{r.count}</td>
                 <td>{r.agents}</td>
                 <td><span className={`chip ${r.suppressed ? "idle" : "good"}`}>{r.suppressed ? "suppressed" : "shown"}</span></td>
-                {manage && <td>{!r.suppressed && <button className="ghost small" onClick={() => prefill(r.rule_id)}>Suppress…</button>}</td>}
+                {manage && <td>{!r.suppressed && <button className="ghost small" onClick={() => prefill(r.rule_id, "", r.source ?? "wazuh")}>Suppress…</button>}</td>}
               </tr>
             ))}
           </tbody>
@@ -169,6 +171,11 @@ export function AlertNoise() {
 
       {manage && (
         <form className="row filters" onSubmit={(e) => void add(e)} aria-label="Add suppression">
+          <label>Source
+            <select value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })}>
+              {Object.entries(SOURCES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
           <label>Rule id<input value={form.rule_id} onChange={(e) => setForm({ ...form, rule_id: e.target.value })} placeholder="61110" /></label>
           <label>Agent<input value={form.agent_name} onChange={(e) => setForm({ ...form, agent_name: e.target.value })} placeholder="any" /></label>
           <label>Rule group<input value={form.rule_group} onChange={(e) => setForm({ ...form, rule_group: e.target.value })} placeholder="any" /></label>

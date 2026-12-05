@@ -13,8 +13,12 @@ interface FieldDef {
   default: string | number | null; options: string[];
 }
 // "indexer_fingerprint" -> "indexer"; "cert_172_16_30_20" -> "DC 172.16.30.20"
-function certLabel(k: string): string {
-  return k.startsWith("cert_") ? `DC ${k.slice(5).replace(/_/g, ".")}` : k.replace("_fingerprint", "");
+const LAN = ["fortigate", "clear_ndr"];   // devices on the LAN: the server firewall follows their address
+
+function certLabel(k: string, template = "active_directory"): string {
+  if (!k.startsWith("cert_")) return k.replace("_fingerprint", "");
+  const parts = k.slice(5).split("_");
+  return LAN.includes(template) ? `${parts.slice(0, 4).join(".")}:${parts[4] ?? "443"}` : `DC ${parts.join(".")}`;
 }
 
 interface TestResult { ok: boolean; message: string; at: string; requested_at: string | null; presented?: Record<string, string>; pinned_match?: boolean }
@@ -129,6 +133,10 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       code = window.prompt("Changing the domain controller addresses also changes the server firewall. Enter a current code from your authenticator app:")?.trim();
       if (!code) return;
     }
+    if (LAN.includes(c.template) && v.address !== undefined && String(v.address).trim() !== String(c.settings.address ?? "")) {
+      code = window.prompt(`Changing the ${c.label} address also changes the server firewall. Enter a current code from your authenticator app:`)?.trim();
+      if (!code) return;
+    }
     if (await call("/settings", "PUT", { values: v, ...(code ? { code } : {}) }, "Settings saved")) { setValues({}); setLabel(""); }
   };
   const remove = async () => {
@@ -204,7 +212,10 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
           {c.firewall && (
             <p className="muted small" role="note">
               Firewall: {c.firewall.in_sync
-                ? (c.firewall.applied.length ? `the collector may reach ${c.firewall.applied.join(", ")} on TCP ${c.firewall.ports.join(" and ")} only` : "no domain controller allowed yet")
+                ? (c.firewall.applied.length
+                  ? (c.firewall.ports.length ? `the collector may reach ${c.firewall.applied.join(", ")} on TCP ${c.firewall.ports.join(" and ")} only`
+                    : `the connector may reach ${c.firewall.applied.join(", ")} (TCP) only`)
+                  : LAN.includes(c.template) ? "no address allowed yet" : "no domain controller allowed yet")
                 : "updating to the addresses above (within a minute)…"}
             </p>
           )}
@@ -223,7 +234,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
               <div className="certs">
                 <p className="muted small">Certificates presented now (SHA-256). Compare them {c.template === "active_directory" ? "with each domain controller's certificate" : `on the ${c.label} server`} before trusting them.</p>
                 <dl className="kv mono small">
-                  {Object.entries(c.test_result.presented).map(([k, v]) => (<Fragment key={k}><dt>{certLabel(k)}</dt><dd>{v}</dd></Fragment>))}
+                  {Object.entries(c.test_result.presented).map(([k, v]) => (<Fragment key={k}><dt>{certLabel(k, c.template)}</dt><dd>{v}</dd></Fragment>))}
                 </dl>
                 <button onClick={() => { if (window.confirm(`Trust these certificates? Only if they match ${c.template === "active_directory" ? "the domain controllers" : `the ${c.label} server`}.`)) void call("/trust-certificates", "POST"); }}>Trust these certificates</button>
               </div>

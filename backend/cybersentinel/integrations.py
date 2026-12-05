@@ -164,9 +164,44 @@ CATALOGUE: tuple[Kind, ...] = (
          worker="cs-intel", addable=True, multiple=True, feed=True,
          notes=("Advisories appear on the Threat Intelligence page. Nothing is sent to the feed except the request.",)),
 
-    Kind("clear_ndr", "Clear NDR", "Network", "Network detections from Clear NDR Community.", False, planned="module 8"),
-    Kind("fortigate", "FortiGate", "Network", "Firewall, VPN and IPS events by syslog over TLS.", False,
-         planned="module 8"),
+    Kind("clear_ndr", "Clear NDR", "Network",
+         "Suricata network detections from Clear NDR, read-only through its API.", True,
+         (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
+                "not 443, for example 172.16.30.169. Changing it asks for your authentication code; the server firewall "
+                "follows within a minute."),
+          Field("api_token", "API token", secret=True, kind="password",
+                help="In Clear NDR: account menu (top right), Account settings, Edit token, Regenerate. Use a user that "
+                     "can only view events."),
+          Field("min_severity", "Lowest alert severity copied", kind="select", required=False, default="2 (medium)",
+                options=("1 (high)", "2 (medium)", "3 (low)"),
+                help="Suricata severity: 1 is the most serious. Lower-severity alerts stay in Clear NDR.")),
+         worker="cs-ndr",
+         notes=("Read-only: the connector only reads alerts; it never changes rules or settings in Clear NDR.",
+                "The certificate is pinned: a test shows the certificate Clear NDR presents, and an administrator trusts it.",
+                "The firewall lets only this connector reach the Clear NDR address, over TCP to that port only.")),
+    Kind("fortigate", "FortiGate", "Network",
+         "IPS, antivirus, malicious web and failed login events from the FortiGate's own logs, read-only through its REST API.",
+         True,
+         (Field("address", "FortiGate management address", help="Private IP address of the FortiGate's HTTPS "
+                "administration, with :port if not 443 (for example 172.16.30.1:8443). Add the HA partner's address "
+                "after a comma if it has its own. Changing it asks for your authentication code; the server firewall "
+                "follows within a minute."),
+          Field("api_token", "REST API token", secret=True, kind="password",
+                help="System, Administrators, Create New, REST API Admin, with a read-only administrator profile and "
+                     "this server's address as the only trusted host. The token is shown once on the FortiGate."),
+          Field("vdom", "VDOM", required=False, default="root"),
+          Field("log_source", "Read logs from", kind="select", required=False, default="disk",
+                options=("disk", "memory", "fortianalyzer"),
+                help="Where the FortiGate keeps its logs (Log & Report, Log Settings). fortianalyzer = the FortiGate "
+                     "asks its FortiAnalyzer."),
+          Field("ips_min_severity", "Lowest IPS severity copied", kind="select", required=False, default="high",
+                options=("critical", "high", "medium"))),
+         worker="cs-fortigate",
+         notes=("Read-only: the token's profile needs read access only (Log & Report, System); nothing is changed on the FortiGate.",
+                "Kept as alerts: IPS and DoS detections, antivirus, blocked malicious, phishing and spam sites, and failed "
+                "VPN, administrator and firewall logins. Traffic logs stay on the FortiGate.",
+                "The certificate is pinned: a test shows the certificate the FortiGate presents, and an administrator trusts it.",
+                "The firewall lets only this connector reach the FortiGate address, over TCP to that port only.")),
     Kind("sentinelone", "SentinelOne", "Endpoint and SIEM", "EDR threats and agent status through the API.", False,
          planned="module 8"),
     Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud", "Sign-ins, audit and security alerts.", False,

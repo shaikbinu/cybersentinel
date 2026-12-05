@@ -17,6 +17,8 @@ CS_TLS_DIR=$CS_ROOT/certs   # wildcard.tsh.ae.crt (full chain) + wildcard.tsh.ae
 CS_NET_EDGE=172.31.10.0/24;    CS_SQUID_IP=172.31.10.10; CS_NGINX_IP=172.31.10.5
 CS_WAZUH_CONN_IP=172.31.10.20   # Wazuh connector (module 2): the only container allowed to reach Wazuh
 CS_AD_CONN_IP=172.31.10.21      # AD collector (module 7): the only container allowed to reach the domain controllers
+CS_FGT_CONN_IP=172.31.10.22     # FortiGate connector (module 8): only to the FortiGate address(es) set in the console
+CS_NDR_CONN_IP=172.31.10.23     # Clear NDR connector (module 8): only to the Clear NDR address set in the console
 CS_MISP_CORE_IP=172.31.20.40   # MISP core (module 4): the only MISP container allowed to use Squid (CIRCL feed)
 CS_NET_APP=172.31.20.0/24
 CS_NET_DATA=172.31.30.0/24
@@ -56,6 +58,28 @@ for line in sys.stdin.read().split():
 if len(out) > 4:
     sys.exit(1)
 print("\n".join(out))'
+}
+
+# "IP PORT" lines (FortiGate, Clear NDR addresses from the console) -> validated "IP . PORT" lines for nftables.
+# Private IPv4 only, never 172.31/16, ports 1-65535, at most $1 pairs. Exit 1 on anything else.
+valid_target_list() { # max
+  python3 -c '
+import ipaddress, sys
+nets = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+own = ipaddress.ip_network("172.31.0.0/16")
+out = []
+for line in sys.stdin.read().splitlines():
+    if not line.strip():
+        continue
+    ip, port = line.split()
+    a, p = ipaddress.ip_address(ip), int(port)
+    if a.version != 4 or not any(a in n for n in nets) or a in own or not 1 <= p <= 65535:
+        sys.exit(1)
+    if f"{a} . {p}" not in out:
+        out.append(f"{a} . {p}")
+if len(out) > int(sys.argv[1]):
+    sys.exit(1)
+print("\n".join(out))' "$1"
 }
 
 # Add or change one setting in site.env (and export it for this run).

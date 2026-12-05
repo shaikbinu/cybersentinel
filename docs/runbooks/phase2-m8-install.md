@@ -1,0 +1,38 @@
+# Phase 2, module 8 (part 1): FortiGate and Clear NDR
+
+## 1. On the FortiGate (once)
+
+System, Administrators, Create New, **REST API Admin**:
+- Administrator profile: a new profile with **Read** on Log & Report and System, None elsewhere.
+- Trusted hosts: this server only (172.16.30.195/32).
+- Save, then copy the token shown (it is shown once). Do not paste it in chat: it goes into the console in step 4.
+Check under Log & Report, Log Settings where logs are kept (disk, memory or FortiAnalyzer).
+
+## 2. On Clear NDR (once)
+
+Create a user that can only view events (or use an existing read-only user), sign in as that user, account menu (top
+right), Account settings, **Edit token**, Regenerate, copy the token.
+
+## 3. Deploy step 37 (once, on VM2 as root)
+
+```bash
+cd /opt/cybersentinel/src && git pull && deploy/steps/37-network.sh
+```
+It asks for an OpenBao administrator login (AppRoles cs-fortigate and cs-ndr), rebuilds the application and updates
+the firewall. No new listening port; the two connectors can reach nothing until addresses are set in the console.
+
+## 4. Console: Integrations, FortiGate and Clear NDR, Edit
+
+1. Address: FortiGate management IP (with :port if the admin HTTPS port is not 443), Clear NDR `172.16.30.169`.
+   Save: the console asks for your authentication code. Within a minute the card shows the firewall line.
+2. Test connection: it shows the certificate fingerprint. Compare it with the device (FortiGate: System, Certificates,
+   the admin certificate; Clear NDR: the browser's certificate viewer), then **Trust these certificates**.
+3. API token: paste it and save. The test runs again and should say "Connected ... read-only".
+4. FortiGate options: VDOM (root), log source, lowest IPS severity. Clear NDR: lowest severity.
+
+## 5. Checks
+
+```bash
+deploy/verify/phase2-m8-checks.sh
+```
+The last four checks (tests passed, collecting) pass after step 4.

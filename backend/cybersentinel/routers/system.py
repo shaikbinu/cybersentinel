@@ -232,10 +232,15 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     health = [ComponentHealth(name="API", status="ok"), ComponentHealth(name="Database", status="ok" if ok else "down")]
     health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
     health.append(ComponentHealth(name="Threat intelligence", status=_health_status(feed_status), detail=feed_detail))
+    for key, label in (("fortigate", "FortiGate connector"), ("clear_ndr", "Clear NDR connector")):
+        st, detail = connector_state(db, key, now)
+        if st != "not_connected" or detail:
+            health.append(ComponentHealth(name=label, status=_health_status(st), detail=detail))
     health.append(_ai_health())
     state = {"public_feeds": (feed_status, feed_detail), "wazuh": (w_state, w_detail),
              "indicator_feeds": _feed_state(db, now, ("feodo", "spamhaus_drop")),
-             "misp": _feed_state(db, now, ("misp",))}
+             "misp": _feed_state(db, now, ("misp",)),
+             "fortigate": connector_state(db, "fortigate", now), "clear_ndr": connector_state(db, "clear_ndr", now)}
     return OverviewOut(
         generated_at=now,
         kpis=kpis,

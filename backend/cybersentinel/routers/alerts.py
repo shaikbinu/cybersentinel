@@ -60,19 +60,19 @@ def add_suppression(body: SuppressionIn, request: Request, p: Principal = Depend
               for k, v in body.model_dump(include={"rule_id", "agent_name", "rule_group"}).items()}
     if not any(fields.values()):
         raise Problem(400, "Give a rule id, an agent name or a rule group")
-    dup = db.execute(select(AlertSuppression.id).where(*[
+    dup = db.execute(select(AlertSuppression.id).where(AlertSuppression.source == body.source, *[
         (getattr(AlertSuppression, k) == v) if v else getattr(AlertSuppression, k).is_(None)
         for k, v in fields.items()])).first()
     if dup:
         raise Problem(409, "An identical suppression already exists")
-    s = AlertSuppression(source="wazuh", reason=body.reason.strip(), category=body.category,
+    s = AlertSuppression(source=body.source, reason=body.reason.strip(), category=body.category,
                          created_by=p.user.username, **fields)
     db.add(s)
     db.flush()
     audit.record(db, "alerts.suppression.add", actor_id=p.user.id, actor=p.user.username,
                  object_type="alert_suppression", object_id=str(s.id), ip=client_ip(request),
                  trace_id=getattr(request.state, "trace_id", None),
-                 details={**fields, "reason": s.reason, "category": s.category})
+                 details={**fields, "source": s.source, "reason": s.reason, "category": s.category})
     db.commit()
     db.refresh(s)
     return _out(db, s, datetime.now(UTC) - timedelta(hours=24))

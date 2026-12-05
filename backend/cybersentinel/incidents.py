@@ -31,6 +31,7 @@ CLOSED = ("resolved", "false_positive")
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 AUTH_GROUPS = ("authentication_failed", "authentication_failures", "invalid_login", "brute_force")
 MERGE_WINDOW = timedelta(hours=24)
+SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne"}
 
 
 @dataclass
@@ -60,7 +61,8 @@ def _high_level(alerts: list[Alert], min_level: int) -> Iterable[Finding]:
         yield Finding(
             rule="high_level", key=f"high_level:{rule_id}:{agent}", severity=_severity(top.level),
             title=f"{top.rule_description} on {agent or 'unknown host'}",
-            summary=f"Wazuh rule {rule_id} at level {top.level} (opens an incident on its own at level {min_level}+).",
+            summary=f"{SOURCE_LABELS.get(top.source, top.source)} rule {rule_id} at level {top.level} "
+                    f"(opens an incident on its own at level {min_level}+).",
             alerts=rows, agent_name=agent, src_ip=top.src_ip)
 
 
@@ -112,7 +114,8 @@ def _spread(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
             yield Finding(
                 rule="spread", key=f"spread:{rule_id}", severity="high",
                 title=f"{rows[0].rule_description} on {len(hosts)} hosts",
-                summary=f"Correlation: Wazuh rule {rule_id} fired on {', '.join(hosts[:8])} within 30 minutes.",
+                summary=f"Correlation: {SOURCE_LABELS.get(rows[0].source, rows[0].source)} rule {rule_id} fired on "
+                        f"{', '.join(hosts[:8])} within 30 minutes.",
                 alerts=rows)
 
 

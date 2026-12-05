@@ -208,7 +208,7 @@ describe("console", () => {
     expect(screen.getByLabelText("Rule id")).toHaveValue("61110");
     await userEvent.type(screen.getByLabelText("Reason"), "Known noisy RDP host");
     await userEvent.click(screen.getByRole("button", { name: "Suppress" }));
-    expect(posted).toEqual([{ rule_id: "61110", reason: "Known noisy RDP host", category: "noise" }]);
+    expect(posted).toEqual([{ source: "wazuh", rule_id: "61110", reason: "Known noisy RDP host", category: "noise" }]);
   });
 
   it("lists incidents and lets an analyst triage one", async () => {
