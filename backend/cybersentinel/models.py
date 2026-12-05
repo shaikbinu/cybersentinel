@@ -339,6 +339,13 @@ class KnowledgeDoc(Base):
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(String(16), default="approved")   # approved | draft | rejected
+    origin: Mapped[str] = mapped_column(String(8), default="human")       # human | ai
+    pattern: Mapped[str | None] = mapped_column(String(128))              # incident pattern an AI draft covers
+    source_incidents: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), default=list)
+    approved_by: Mapped[str | None] = mapped_column(String(64))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_request_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class KnowledgeChunk(Base):

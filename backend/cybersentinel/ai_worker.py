@@ -136,6 +136,36 @@ def knowledge_round(force: bool = False) -> dict | None:
     return r
 
 
+_next_draft = 0.0
+DRAFT_EVERY = 600
+
+
+def draft_round(force: bool = False) -> int | None:
+    """Draft one runbook for an incident pattern with enough resolved cases (module 6). Only when idle."""
+    global _next_draft
+    if not get_settings().ai_enabled or (not force and time.monotonic() < _next_draft):
+        return None
+    from . import runbooks
+    db = _sessionmaker()()
+    try:
+        cands = runbooks.candidates(db)
+        if not cands or not ai.status()["available"] or db.execute(
+                select(func.count()).select_from(AiRequest).where(AiRequest.status == "running")).scalar_one():
+            _next_draft = time.monotonic() + (DRAFT_EVERY if cands else 3 * DRAFT_EVERY)
+            return None
+        pattern, incs = cands[0]
+        title = runbooks.title_for(incs)
+        row = runbooks.start_draft(db, incs, title=title, pattern=pattern, username="system", trigger="auto")
+        db.commit()
+        rid = row.id
+    finally:
+        db.close()
+    _next_draft = time.monotonic() + DRAFT_EVERY
+    doc = runbooks.finish_draft(rid, title, pattern)
+    log.info("runbook draft for %s: %s", pattern, f"draft #{doc}" if doc else "failed")
+    return doc
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if "--health" in argv:
@@ -156,6 +186,7 @@ def main(argv: list[str]) -> int:
                 log.info(result)
             elif result == "idle":
                 knowledge_round()
+                draft_round()
         except Exception:  # keep running; the next round retries
             log.exception("AI worker round failed")
         HEARTBEAT.touch()

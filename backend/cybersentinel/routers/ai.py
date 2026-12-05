@@ -1,16 +1,18 @@
-"""AI assistance (module 5): local-model incident summaries through the AI Gateway, and the AI audit trail."""
+"""AI assistance (modules 5 and 6): incident summaries, knowledge questions, runbooks, the AI audit trail."""
+
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, audit, knowledge
+from .. import ai, audit, knowledge, runbooks
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
 from ..models import AiRequest, Incident, KnowledgeDoc
-from ..schemas import AiQuestionIn, KnowledgeDocIn
+from ..schemas import AiQuestionIn, KnowledgeDocIn, RunbookDraftIn
 
 router = APIRouter(tags=["ai"])
 
@@ -160,26 +162,43 @@ def ai_admin(p: Principal = Depends(require("ai.providers.manage")), db: Session
     }
 
 
+RUNBOOK_PERMS = ("ai.providers.manage", "detections.manage")   # AI administrators and SOC leads
+
+
 def _doc(d: KnowledgeDoc) -> dict:
     return {"id": d.id, "title": d.title, "body": d.body, "created_by": d.created_by, "created_at": d.created_at,
-            "updated_at": d.updated_at}
+            "updated_at": d.updated_at, "status": d.status, "origin": d.origin, "pattern": d.pattern,
+            "source_incidents": d.source_incidents or [], "approved_by": d.approved_by, "approved_at": d.approved_at}
 
 
 @router.get("/ai/knowledge/docs")
-def list_docs(p: Principal = Depends(require("ai.providers.manage")), db: Session = Depends(get_db)):
-    return [_doc(d) for d in db.execute(select(KnowledgeDoc).order_by(KnowledgeDoc.title)).scalars()]
+def list_docs(p: Principal = Depends(require(*RUNBOOK_PERMS)), db: Session = Depends(get_db)):
+    docs = db.execute(select(KnowledgeDoc).where(KnowledgeDoc.status != "rejected")
+                      .order_by(KnowledgeDoc.status.desc(), KnowledgeDoc.title)).scalars()
+    drafting = db.execute(select(func.count()).select_from(AiRequest).where(
+        AiRequest.purpose == runbooks.PURPOSE, AiRequest.status == "running")).scalar_one()
+    return {"docs": [_doc(d) for d in docs], "drafting": drafting}
 
 
 def _doc_audit(db: Session, request: Request, p: Principal, action: str, d: KnowledgeDoc) -> None:
     audit.record(db, action, actor_id=p.user.id, actor=p.user.username, object_type="knowledge_doc",
                  object_id=str(d.id), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
-                 details={"title": d.title, "length": len(d.body)})
+                 details={"title": d.title, "length": len(d.body), "status": d.status, "origin": d.origin})
+
+
+def _get_doc(db: Session, did: int) -> KnowledgeDoc:
+    d = db.get(KnowledgeDoc, did)
+    if d is None or d.status == "rejected":
+        raise Problem(404, "Runbook not found")
+    return d
 
 
 @router.post("/ai/knowledge/docs", status_code=201)
-def add_doc(body: KnowledgeDocIn, request: Request, p: Principal = Depends(require("ai.providers.manage")),
+def add_doc(body: KnowledgeDocIn, request: Request, p: Principal = Depends(require(*RUNBOOK_PERMS)),
             db: Session = Depends(get_db)):
-    d = KnowledgeDoc(title=body.title.strip(), body=body.body.strip(), created_by=p.user.username)
+    now = datetime.now(UTC)
+    d = KnowledgeDoc(title=body.title.strip(), body=body.body.strip(), created_by=p.user.username, status="approved",
+                     origin="human", approved_by=p.user.username, approved_at=now, created_at=now, updated_at=now)
     db.add(d)
     db.flush()
     _doc_audit(db, request, p, "knowledge.doc.create", d)
@@ -189,23 +208,53 @@ def add_doc(body: KnowledgeDocIn, request: Request, p: Principal = Depends(requi
 
 @router.put("/ai/knowledge/docs/{did}")
 def update_doc(did: int, body: KnowledgeDocIn, request: Request,
-               p: Principal = Depends(require("ai.providers.manage")), db: Session = Depends(get_db)):
-    d = db.get(KnowledgeDoc, did)
-    if d is None:
-        raise Problem(404, "Runbook not found")
-    d.title, d.body, d.updated_at = body.title.strip(), body.body.strip(), func.now()
+               p: Principal = Depends(require(*RUNBOOK_PERMS)), db: Session = Depends(get_db)):
+    d = _get_doc(db, did)
+    d.title, d.body, d.updated_at = body.title.strip(), body.body.strip(), datetime.now(UTC)
     _doc_audit(db, request, p, "knowledge.doc.update", d)
     db.commit()
-    db.refresh(d)
+    return _doc(d)
+
+
+@router.post("/ai/knowledge/docs/{did}/approve")
+def approve_doc(did: int, request: Request, p: Principal = Depends(require(*RUNBOOK_PERMS)),
+                db: Session = Depends(get_db)):
+    """A person takes responsibility for an AI draft; only then may the AI use it."""
+    d = _get_doc(db, did)
+    if d.status != "draft":
+        raise Problem(409, "Only drafts can be approved")
+    d.status, d.approved_by, d.approved_at = "approved", p.user.username, datetime.now(UTC)
+    _doc_audit(db, request, p, "knowledge.doc.approve", d)
+    db.commit()
     return _doc(d)
 
 
 @router.delete("/ai/knowledge/docs/{did}", status_code=204)
-def delete_doc(did: int, request: Request, p: Principal = Depends(require("ai.providers.manage")),
+def delete_doc(did: int, request: Request, p: Principal = Depends(require(*RUNBOOK_PERMS)),
                db: Session = Depends(get_db)):
-    d = db.get(KnowledgeDoc, did)
-    if d is None:
-        raise Problem(404, "Runbook not found")
-    _doc_audit(db, request, p, "knowledge.doc.delete", d)
-    db.delete(d)
+    d = _get_doc(db, did)
+    if d.origin == "ai" and d.pattern:   # keep a rejected AI draft so the worker does not draft it again
+        d.status, d.updated_at = "rejected", datetime.now(UTC)
+        _doc_audit(db, request, p, "knowledge.doc.reject", d)
+    else:
+        _doc_audit(db, request, p, "knowledge.doc.delete", d)
+        db.delete(d)
     db.commit()
+
+
+@router.post("/ai/knowledge/docs/draft", status_code=202)
+def draft_doc(body: RunbookDraftIn, request: Request, tasks: BackgroundTasks,
+              p: Principal = Depends(require(*RUNBOOK_PERMS)), db: Session = Depends(get_db)):
+    """Ask the local model to draft a runbook on a title, from the closed incidents that match it."""
+    st = ai.status()
+    if not st["available"] or not st.get("embed_model"):
+        raise Problem(409, f"AI is not available: {st['detail'] or 'the embedding model is not installed'}")
+    hits = knowledge.search(db, body.title, k=runbooks.MAX_CASES, sources=("incident",), min_score=0.3)
+    incs = [i for i in (db.get(Incident, int(h.ref)) for h in hits) if i is not None]
+    if not incs:
+        raise Problem(409, "No closed incidents with a resolution match this title yet")
+    title = body.title.strip()
+    row = runbooks.start_draft(db, incs, title=title, pattern=None, username=p.user.username, user_id=p.user.id)
+    db.commit()
+    tasks.add_task(runbooks.finish_draft, row.id, title, None)
+    return {"ai_request_id": row.id, "source_incidents": [i.id for i in incs]}

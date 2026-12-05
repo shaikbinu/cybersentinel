@@ -21,6 +21,14 @@ Status: accepted, 5 Dec 2026 (module 6 of the approved plan; external providers 
   editor (audited), 24 h usage. External providers are shown as off; enabling one is a separate, approved change
   (provider, key in OpenBao, allowed data categories, consent), routed through the same gateway and audit trail.
 
+- **AI-drafted runbooks**: once 3 or more incidents of one pattern (same correlation rule, or same Wazuh rule for
+  single high-level alerts) are closed with a resolution, cs-ai-worker asks the model to draft a runbook from up to
+  10 of them (when to use, triage, response, escalate if, known harmless causes). "Draft with AI" does the same for
+  any title from the closed incidents that match it. Drafts are marked AI-generated and unverified, list their
+  source incidents, and are **never indexed or used by the AI** until a SOC lead or AI administrator approves them
+  (`knowledge.doc.approve` in the audit log with the approver). Rejecting a draft keeps it hidden so the same
+  pattern is not drafted again. Migration 0011.
+
 ## Why
 
 Analysts want "have we seen this before and what did we do?". Past resolutions and the team's own runbooks are

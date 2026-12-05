@@ -12,7 +12,10 @@ interface Admin {
   knowledge: Record<string, { label: string; documents: number; chunks: number; updated: string | null }>;
   usage_24h: { purpose: string; trigger: string; status: string; count: number; avg_seconds: number | null }[];
 }
-interface Doc { id: number; title: string; body: string; created_by: string; updated_at: string }
+interface Doc {
+  id: number; title: string; body: string; created_by: string; updated_at: string; status: "approved" | "draft";
+  origin: "human" | "ai"; source_incidents: number[]; approved_by: string | null; approved_at: string | null;
+}
 
 const PURPOSE: Record<string, string> = { incident_summary: "Incident summary", knowledge_question: "Question", ai_check: "Health check" };
 
@@ -20,17 +23,41 @@ export function AiAdmin() {
   const [d, setD] = useState<Admin | null>(null);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [edit, setEdit] = useState<{ id: number | null; title: string; body: string } | null>(null);
+  const [drafting, setDrafting] = useState(0);
+  const [draftTitle, setDraftTitle] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
-      setD(await api<Admin>("/ai/admin"));
-      setDocs(await api<Doc[]>("/ai/knowledge/docs"));
+      const r = await api<{ docs: Doc[]; drafting: number }>("/ai/knowledge/docs");
+      setDocs(r.docs);
+      setDrafting(r.drafting);
     } catch (e) {
       setError((e as Error).message);
     }
+    // SOC leads manage runbooks without AI administration rights: the status panels are then simply hidden
+    api<Admin>("/ai/admin").then(setD).catch(() => undefined);
   }, []);
   useEffect(() => void load(), [load]);
+  useEffect(() => {
+    if (!drafting) return;
+    const t = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(t);
+  }, [drafting, load]);
+
+  const draft = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await api("/ai/knowledge/docs/draft", { method: "POST", body: { title: draftTitle } });
+      setDraftTitle(null);
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  const approve = async (doc: Doc) => {
+    try { await api(`/ai/knowledge/docs/${doc.id}/approve`, { method: "POST" }); await load(); } catch (err) { setError((err as Error).message); }
+  };
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -46,7 +73,7 @@ export function AiAdmin() {
     }
   };
   const remove = async (doc: Doc) => {
-    if (!window.confirm(`Delete the runbook "${doc.title}"?`)) return;
+    if (!window.confirm(doc.status === "draft" ? `Reject the draft "${doc.title}"?` : `Delete the runbook "${doc.title}"?`)) return;
     try { await api(`/ai/knowledge/docs/${doc.id}`, { method: "DELETE" }); await load(); } catch (err) { setError((err as Error).message); }
   };
 
@@ -55,7 +82,7 @@ export function AiAdmin() {
     <>
       <h1>AI providers</h1>
       {error && <p role="alert" className="error">{error}</p>}
-      <div className="grid-2">
+      {d && <div className="grid-2">
         <section className="card" aria-label="Local models">
           <h2>Local models</h2>
           <dl className="kv">
@@ -75,9 +102,9 @@ export function AiAdmin() {
             provider and of which data categories may be sent, and every request is audited like local ones.
           </p>
         </section>
-      </div>
+      </div>}
 
-      <section className="card" aria-label="Knowledge">
+      {d && <section className="card" aria-label="Knowledge">
         <h2>What the AI can look up</h2>
         <div className="table-wrap">
           <table aria-label="Knowledge sources">
@@ -89,14 +116,34 @@ export function AiAdmin() {
             </tbody>
           </table>
         </div>
-        <p className="muted small">Closed incidents with a resolution, CISA KEV and the runbooks below are indexed automatically every few minutes.</p>
-      </section>
+        <p className="muted small">Closed incidents with a resolution, CISA KEV and the approved runbooks below are indexed automatically every few minutes.</p>
+      </section>}
 
       <section className="card" aria-label="Runbooks">
         <div className="row-between">
           <h2>Runbooks</h2>
-          {!edit && <button onClick={() => setEdit({ id: null, title: "", body: "" })}>Add runbook</button>}
+          {!edit && draftTitle === null && (
+            <span className="row">
+              <button className="ghost" onClick={() => setDraftTitle("")}>Draft with AI</button>
+              <button onClick={() => setEdit({ id: null, title: "", body: "" })}>Add runbook</button>
+            </span>
+          )}
         </div>
+        <p className="muted small">
+          The AI drafts a runbook by itself once three or more incidents of the same kind have been closed with a
+          resolution. Drafts are AI-generated and unverified: the AI does not use them until a SOC lead or AI
+          administrator approves them.
+        </p>
+        {drafting > 0 && <p className="muted small">The local model is drafting {drafting === 1 ? "a runbook" : `${drafting} runbooks`}…</p>}
+        {draftTitle !== null && (
+          <form onSubmit={(e) => void draft(e)} aria-label="Draft with AI" className="row">
+            <label className="grow">What should the runbook cover?
+              <input value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} maxLength={200} placeholder="For example: Password spraying against the VPN" />
+            </label>
+            <button type="submit" disabled={draftTitle.trim().length < 5}>Draft from past incidents</button>
+            <button type="button" className="ghost" onClick={() => setDraftTitle(null)}>Cancel</button>
+          </form>
+        )}
         {edit && (
           <form onSubmit={(e) => void save(e)} aria-label="Runbook">
             <label>Title<input value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} maxLength={200} /></label>
@@ -110,12 +157,24 @@ export function AiAdmin() {
         {docs.length === 0 ? <p className="muted">No runbooks yet. Add your team's procedures so the AI can point analysts to them.</p> : (
           <ul className="qa" aria-label="Runbook list">
             {docs.map((doc) => (
-              <li key={doc.id} className="row-between">
-                <span><strong>{doc.title}</strong> <span className="muted small">· {doc.created_by} · {fmtDateTime(doc.updated_at)}</span></span>
-                <span className="row">
-                  <button className="ghost" onClick={() => setEdit({ id: doc.id, title: doc.title, body: doc.body })}>Edit</button>
-                  <button className="ghost" onClick={() => void remove(doc)}>Delete</button>
-                </span>
+              <li key={doc.id}>
+                <div className="row-between">
+                  <span>
+                    <strong>{doc.title}</strong>{" "}
+                    {doc.status === "draft"
+                      ? <span className="ai-badge">Draft · AI-generated, unverified</span>
+                      : <span className="muted small">· approved by {doc.approved_by ?? doc.created_by}{doc.approved_at ? `, ${fmtDateTime(doc.approved_at)}` : ""}</span>}
+                  </span>
+                  <span className="row">
+                    {doc.status === "draft" && <button onClick={() => void approve(doc)}>Approve</button>}
+                    <button className="ghost" onClick={() => setEdit({ id: doc.id, title: doc.title, body: doc.body })}>Edit</button>
+                    <button className="ghost" onClick={() => void remove(doc)}>{doc.status === "draft" ? "Reject" : "Delete"}</button>
+                  </span>
+                </div>
+                {doc.source_incidents.length > 0 && (
+                  <p className="muted small">From incidents {doc.source_incidents.map((i) => `#${i}`).join(", ")}</p>
+                )}
+                {doc.status === "draft" && <details><summary className="small">Read the draft</summary><div className="ai-text">{doc.body}</div></details>}
               </li>
             ))}
           </ul>

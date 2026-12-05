@@ -103,7 +103,7 @@ def desired(db: Session) -> list[Item]:
     kev = db.execute(select(FeedItem).where(FeedItem.source == "cisa_kev")
                      .order_by(FeedItem.published_at.desc()).limit(KEV_LIMIT)).scalars().all()
     items += [Item("kev", k.external_id, 0, k.title[:300], f"{k.title}\n{k.summary or ''}".strip()) for k in kev]
-    for d in db.execute(select(KnowledgeDoc)).scalars():
+    for d in db.execute(select(KnowledgeDoc).where(KnowledgeDoc.status == "approved")).scalars():  # never drafts
         items += [Item("runbook", str(d.id), n, d.title[:300], c) for n, c in enumerate(chunk(d.body))]
     return items
 
