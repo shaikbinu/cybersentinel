@@ -134,3 +134,58 @@ def observables(db: Session, incident_id: int) -> list[tuple[str, str]]:
         if len(found) >= 20:
             break
     return list(found)
+
+
+RAISE_AT = 2   # services that must call an indicator malicious before an incident's severity is raised
+
+
+def reputation(rows: list[Lookup], labels: dict[str, str]) -> dict:
+    """Combined verdict of the latest finished lookups of one indicator."""
+    done = [r for r in rows if r.status == "ok"]
+    bad = sorted(labels.get(r.provider, r.provider) for r in done if r.verdict == "malicious")
+    sus = sorted(labels.get(r.provider, r.provider) for r in done if r.verdict == "suspicious")
+    verdict = "malicious" if bad else "suspicious" if sus else "clean" if done else "unknown"
+    return {"verdict": verdict, "malicious": bad, "suspicious": sus, "sources": len(done),
+            "pending": sum(r.status == "pending" for r in rows)}
+
+
+def apply_reputation(db: Session, kind: str, value: str, labels: dict[str, str]) -> list[int]:
+    """Once every service has answered, record the combined verdict on the related open incidents (timeline note)
+    and raise the severity to at least high when RAISE_AT or more services say malicious. Never lowers a severity,
+    closes an incident or takes any action. Returns the incidents changed."""
+    from . import audit, incidents
+    from .models import IncidentNote
+    rows = latest(db, kind, value)
+    rep = reputation(rows, labels)
+    if rep["pending"] or not rep["sources"]:
+        return []
+    ids = {r.incident_id for r in db.execute(select(Lookup).where(Lookup.kind == kind, Lookup.value == value,
+                                                                   Lookup.incident_id.is_not(None))).scalars()}
+    if kind == "ip":
+        ids |= set(db.execute(select(Incident.id).where(Incident.src_ip == value)).scalars())
+    if rep["malicious"]:
+        text = (f"Reputation: {value} is malicious per {', '.join(rep['malicious'])} "
+                f"({len(rep['malicious'])} of {rep['sources']} sources)")
+    elif rep["suspicious"]:
+        text = f"Reputation: {value} is suspicious per {', '.join(rep['suspicious'])} ({rep['sources']} sources)"
+    else:
+        text = f"Reputation: no service lists {value} as malicious ({rep['sources']} sources)"
+    changed = []
+    now = datetime.now(UTC)
+    for inc in db.execute(select(Incident).where(Incident.id.in_(ids), Incident.status.in_(incidents.OPEN))).scalars():
+        seen = db.execute(select(IncidentNote.id).where(IncidentNote.incident_id == inc.id,
+                                                        IncidentNote.text == text)).first()
+        if seen:
+            continue
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now, text=text))
+        if len(rep["malicious"]) >= RAISE_AT and incidents.SEVERITY_RANK.get(inc.severity, 0) < 3:
+            old, inc.severity, inc.updated_at = inc.severity, "high", now
+            db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now,
+                                text=f"Severity raised from {old} to high: {len(rep['malicious'])} reputation "
+                                     f"services call {value} malicious. Verify before acting."))
+            audit.record(db, "incident.severity_raised", actor="system", object_type="incident",
+                         object_id=str(inc.id), details={"from": old, "to": "high", "indicator": value,
+                                                         "malicious_per": rep["malicious"]})
+        changed.append(inc.id)
+    db.commit()
+    return changed

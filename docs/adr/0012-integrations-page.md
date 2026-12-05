@@ -53,3 +53,7 @@ Status: accepted, 5 Dec 2026 (requested by SB; built as its own PR before module
   denied the Wazuh path; the API's role may also delete metadata under `kv/metadata/connectors/*`.
 - **Credentials set at deployment** (Wazuh, step 31) are shown as "Set at deployment" once the worker has loaded them
   (field names only).
+- **Reputation verdict** (SB, 5 Dec): when every service has answered for an indicator, the related open incidents
+  get a timeline note ("Reputation: X is malicious per VirusTotal, AbuseIPDB (2 of 3 sources)"). When two or more
+  services call it malicious, the severity is raised to at least high (audited, `incident.severity_raised`). It is
+  never lowered, and nothing is closed, contained or blocked automatically.

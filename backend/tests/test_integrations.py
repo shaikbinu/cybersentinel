@@ -7,7 +7,17 @@ import pytest
 
 from cybersentinel import egress, feeds, integrations, providers, sources, vault
 from cybersentinel.connectors import wazuh
-from cybersentinel.models import Alert, AuditLog, FeedStatus, Incident, IncidentAlert, Indicator, Integration, Lookup
+from cybersentinel.models import (
+    Alert,
+    AuditLog,
+    FeedStatus,
+    Incident,
+    IncidentAlert,
+    IncidentNote,
+    Indicator,
+    Integration,
+    Lookup,
+)
 from cybersentinel.routers import integrations as router
 
 H = {"X-CS-Request": "1"}
@@ -233,3 +243,30 @@ def test_lookup_classify():
     for bad in ("192.168.1.1", "fe80::1", "dc01", "host.corp", "x" * 300, "not an indicator"):
         with pytest.raises(lookups.NotAllowed):
             lookups.classify(bad)
+
+
+def test_reputation_note_and_severity_raise(client, login_as, db, kv, monkeypatch):
+    login_as(["platform_admin"])
+    for t in ("virustotal", "abuseipdb"):
+        client.post("/api/v1/integrations", headers=H, json={"template": t, "credentials": {"api_key": "k"}})
+    egress.main(["decide", "www.virustotal.com", "approved", "root"])
+    egress.main(["decide", "api.abuseipdb.com", "approved", "root"])
+    monkeypatch.setattr(vault, "read_kv", lambda path: kv[path])
+    monkeypatch.setitem(providers.LOOKUP, "virustotal", lambda c, k, v: {"verdict": "malicious", "summary": "x"})
+    monkeypatch.setitem(providers.LOOKUP, "abuseipdb", lambda c, k, v: {"verdict": "malicious", "summary": "y"})
+    inc = _alert_incident(db, "203.0.113.60")
+    inc.severity = "medium"
+    db.commit()
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_analyst"])
+    client.post("/api/v1/intel/lookups", headers=H, json={"value": "203.0.113.60", "incident_id": inc.id})
+    db.expire_all()
+    sources.process_lookups(db)
+    db.expire_all()
+    assert db.get(Incident, inc.id).severity == "high" and db.get(Incident, inc.id).status == "new"
+    notes = [n.text for n in db.query(IncidentNote).filter(IncidentNote.incident_id == inc.id)]
+    assert any("malicious per AbuseIPDB, VirusTotal (2 of 2 sources)" in n for n in notes)
+    assert any("Severity raised from medium to high" in n for n in notes)
+    rep = client.get(f"/api/v1/intel/lookups/incident/{inc.id}").json()["indicators"][0]["reputation"]
+    assert rep["verdict"] == "malicious" and rep["sources"] == 2
+    assert db.query(AuditLog).filter(AuditLog.action == "incident.severity_raised").count() == 1

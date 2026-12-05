@@ -153,6 +153,7 @@ def process_lookups(db: Session, limit: int = 20) -> int:
     pending = db.execute(select(Lookup).where(Lookup.status == "pending").order_by(Lookup.requested_at)
                          .limit(200)).scalars().all()
     done = 0
+    finished: set[tuple[str, str]] = set()
     for r in pending:
         if done >= limit:
             break
@@ -187,7 +188,16 @@ def process_lookups(db: Session, limit: int = 20) -> int:
         else:
             r.status, r.summary, r.done_at = "error", clean(fail, 300), datetime.now(UTC)
         db.commit()
+        finished.add((r.kind, r.value))
+    for kind, value in finished:
+        lookups.apply_reputation(db, kind, value, labels())
     return done
+
+
+def labels() -> dict[str, str]:
+    from .db import _sessionmaker
+    with _sessionmaker()() as db:
+        return {r.name: r.label or ig.BY_NAME[r.template].label for r in ig.added(db) if r.template in ig.BY_NAME}
 
 
 def auto_lookups(db: Session, limit: int = 10) -> int:

@@ -429,7 +429,8 @@ describe("console", () => {
       "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [] } }),
       "GET /api/v1/intel/lookups/incident/7": () => ({ status: 200, body: {
         services: [{ name: "virustotal", label: "VirusTotal", kinds: ["ip"] }],
-        indicators: [{ kind: "ip", value: "203.0.113.50", results }] } }),
+        indicators: [{ kind: "ip", value: "203.0.113.50", results,
+          reputation: results.length ? { verdict: "malicious", malicious: ["VirusTotal"], suspicious: [], sources: 1, pending: 0 } : undefined }] } }),
       "POST /api/v1/intel/lookups": (init) => {
         posted.push(JSON.parse(String(init?.body)));
         results = [{ id: 1, provider: "virustotal", provider_label: "VirusTotal", kind: "ip", value: "203.0.113.50", status: "ok",
@@ -445,6 +446,7 @@ describe("console", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Look up 203.0.113.50" }));
     expect(posted).toEqual([{ value: "203.0.113.50", incident_id: 7 }]);
     expect(await within(panel).findByText("VirusTotal: Malicious")).toBeInTheDocument();
+    expect(within(panel).getByLabelText("Reputation")).toHaveTextContent("Malicious per VirusTotal (1 of 1 sources)");
   });
 
   it("shows threat intelligence matches and looks up an indicator", async () => {

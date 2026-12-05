@@ -103,6 +103,8 @@ def incident_indicators(iid: int, p: Principal = Depends(require("incidents.read
     """Public indicators found in an incident's alerts, with the latest lookup results for each."""
     if db.get(Incident, iid) is None:
         raise Problem(404, "Incident not found")
+    labels = _labels(db)
     return {"services": _services(db),
-            "indicators": [{"kind": k, "value": v, "results": _results(db, k, v)}
+            "indicators": [{"kind": k, "value": v, "results": _results(db, k, v),
+                            "reputation": lookups.reputation(lookups.latest(db, k, v), labels)}
                            for k, v in lookups.observables(db, iid)]}
