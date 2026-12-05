@@ -13,3 +13,5 @@ pyotp==2.12.4
 cryptography==51.0.1
 # Pulled in by FastAPI; 1.46.0 changed get_logger() and breaks FastAPI 0.165.1 request handling.
 opentelemetry-api==1.45.3
+# Read-only LDAP(S) client for the Active Directory assessment (module 7).
+ldap3==2.9.1

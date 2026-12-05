@@ -16,6 +16,7 @@ CS_TLS_DIR=$CS_ROOT/certs   # wildcard.tsh.ae.crt (full chain) + wildcard.tsh.ae
 # Fixed addressing of the Docker zone networks (see docs/adr/0004-ollama-bridge-ip.md)
 CS_NET_EDGE=172.31.10.0/24;    CS_SQUID_IP=172.31.10.10; CS_NGINX_IP=172.31.10.5
 CS_WAZUH_CONN_IP=172.31.10.20   # Wazuh connector (module 2): the only container allowed to reach Wazuh
+CS_AD_CONN_IP=172.31.10.21      # AD collector (module 7): the only container allowed to reach the domain controllers
 CS_MISP_CORE_IP=172.31.20.40   # MISP core (module 4): the only MISP container allowed to use Squid (CIRCL feed)
 CS_NET_APP=172.31.20.0/24
 CS_NET_DATA=172.31.30.0/24
@@ -36,6 +37,13 @@ load_site() {
   # shellcheck disable=SC1090
   source "$CS_SITE_ENV"
   set +a
+}
+
+# Add or change one setting in site.env (and export it for this run).
+set_site() { # name value comment
+  if grep -q "^$1=" "$CS_SITE_ENV"; then sed -i "s|^$1=.*|$1=$2|" "$CS_SITE_ENV"
+  else printf '\n# %s\n%s=%s\n' "$3" "$1" "$2" >> "$CS_SITE_ENV"; fi
+  export "$1=$2"
 }
 
 require_set() {

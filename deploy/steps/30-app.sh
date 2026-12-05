@@ -45,13 +45,19 @@ log "updating the firewall guard (container egress rules)"
 "$CS_REPO_DIR/deploy/steps/14-firewall.sh"
 
 containers=(cs-api cs-intel cs-ai-gateway cs-ai-worker)
+profiles=()
 if [[ -s $CS_SECRETS/wazuh_role_id && -s $CS_SECRETS/wazuh_secret_id ]]; then
-  export COMPOSE_PROFILES=wazuh
-  containers+=(cs-wazuh)
-  log "building and starting the API, the threat-feed worker and the Wazuh connector"
+  profiles+=(wazuh); containers+=(cs-wazuh)
 else
-  log "building and starting the API and the threat-feed worker (Wazuh connector: run step 31 first)"
+  warn "Wazuh connector not started: run step 31 (or step 34) first"
 fi
+# AD collector (module 7): once step 36 has named the domain controllers and step 34 issued its AppRole
+ad_dcs=${CS_AD_DC_IPS:-}
+if [[ -n ${ad_dcs// } && -s $CS_SECRETS/ad_bao_role_id && -s $CS_SECRETS/ad_bao_secret_id ]]; then
+  profiles+=(ad); containers+=(cs-ad)
+fi
+COMPOSE_PROFILES=$(IFS=,; echo "${profiles[*]}"); export COMPOSE_PROFILES
+log "building and starting: ${containers[*]}"
 compose -f app.yml build --pull
 compose -f app.yml up -d
 wait_healthy cs-api 36
@@ -108,7 +114,7 @@ from cybersentinel.models import FeedStatus
 for r in _sessionmaker()().execute(select(FeedStatus)).scalars():
     print(f'  {r.source}: items={r.items_total} last_success={r.last_success} error={r.last_error}')" \
   || warn "feed status not available yet; check: docker logs cs-intel"
-if [[ ${COMPOSE_PROFILES:-} == wazuh ]]; then
+if [[ ,$COMPOSE_PROFILES, == *,wazuh,* ]]; then
   log "first Wazuh pass (alerts from the last hour at rule level ${CS_WAZUH_MIN_LEVEL:-7}+, agent list)"
   for _ in $(seq 1 12); do [[ $(docker inspect -f '{{.State.Running}}' cs-wazuh 2>/dev/null) == true ]] && break; sleep 5; done
   docker exec cs-wazuh python -m cybersentinel.connectors.wazuh --once \

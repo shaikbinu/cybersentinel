@@ -27,6 +27,7 @@ from ..security import decrypt_totp_secret, verify_totp
 from ..vault import VaultError, delete_kv, write_kv
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
+_AD_USER = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,200}|[A-Za-z0-9.-]{1,64}\\[A-Za-z0-9._-]{1,64}")
 PERM = "connectors.manage"
 
 
@@ -199,8 +200,34 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 v = _url(v)
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
+            if k.name == "active_directory" and f.key == "dcs":
+                v = _dcs(v)
+            if k.name == "active_directory" and f.key == "domain":
+                v = v.lower().strip(".")
+                if not ig.HOST_RE.match(v) and not re.fullmatch(r"[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+", v):
+                    raise Problem(400, "Enter the domain's DNS name, for example corp.example.com")
+            if k.name == "active_directory" and f.key == "bind_user" and not _AD_USER.fullmatch(v):
+                raise Problem(400, "Enter the account as user@domain or DOMAIN\\user")
         out[key] = v
     return out
+
+
+def _dcs(value: str) -> str:
+    """Domain controller addresses: IP addresses that the firewall lets the AD collector reach (deploy step 36)."""
+    from ..connectors import ad
+    try:
+        dcs = ad.parse_dcs(value)
+    except ValueError:
+        raise Problem(400, "Enter the domain controllers as IP addresses, separated by commas") from None
+    if not dcs:
+        raise Problem(400, "Enter at least one domain controller address")
+    allowed = ad.allowed_dcs()
+    blocked = [d for d in dcs if d not in allowed]
+    if blocked:
+        hint = f" (allowed now: {', '.join(allowed)})" if allowed else ""
+        raise Problem(400, f"The firewall does not allow {', '.join(blocked)}{hint}. Run deploy step 36 on the server "
+                           "with every domain controller address first.")
+    return ", ".join(dcs)
 
 
 def _store_secret(db: Session, name: str, values: dict, by: str) -> None:
@@ -355,7 +382,8 @@ def test(name: str, request: Request, p: Principal = Depends(require(PERM)), db:
 @router.post("/{name}/trust-certificates")
 def trust_certificates(name: str, request: Request, p: Principal = Depends(require(PERM)),
                        db: Session = Depends(get_db)):
-    """Pin the certificates the last connection test saw (Wazuh). The administrator compares them first."""
+    """Pin the certificates the last connection test saw (Wazuh, domain controllers). The administrator compares
+    them first."""
     k, r = _get(db, name)
     presented = ((r.test_result or {}).get("presented") or {}) if r else {}
     if not presented:

@@ -48,8 +48,8 @@ export const NAV: NavGroup[] = [
   {
     title: "Identity",
     items: [
-      { label: "Active Directory", path: "/ad", icon: "directory", anyOf: ASSESS, live: false, about: "Read-only AD security assessment and attack paths" },
-      { label: "Password Audit", path: "/passwords", icon: "key", anyOf: ASSESS, live: false, about: "Weak, reused and breached password exposure" },
+      { label: "Active Directory", path: "/ad", icon: "directory", anyOf: ASSESS, live: true, about: "Read-only AD security assessment: privileged accounts, Kerberos, delegation and hygiene" },
+      { label: "Password Audit", path: "/passwords", icon: "key", anyOf: ASSESS, live: true, about: "Password policy and risky password settings from the AD assessment" },
       { label: "Identity Security", path: "/identity", icon: "identity", anyOf: ASSESS, live: false, about: "Entra ID / Microsoft 365 posture and risky sign-ins" },
     ],
   },

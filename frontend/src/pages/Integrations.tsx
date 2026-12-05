@@ -12,6 +12,11 @@ interface FieldDef {
   required: boolean; help: string; min: number | null; max: number | null; vault: boolean;
   default: string | number | null; options: string[];
 }
+// "indexer_fingerprint" -> "indexer"; "cert_172_16_30_20" -> "DC 172.16.30.20"
+function certLabel(k: string): string {
+  return k.startsWith("cert_") ? `DC ${k.slice(5).replace(/_/g, ".")}` : k.replace("_fingerprint", "");
+}
+
 interface TestResult { ok: boolean; message: string; at: string; requested_at: string | null; presented?: Record<string, string>; pinned_match?: boolean }
 interface Card {
   name: string; template: string; label: string; category: string; about: string; available: boolean; removable: boolean;
@@ -197,11 +202,11 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
             {c.test_result.ok ? "Test passed" : "Test failed"} ({fmtDateTime(c.test_result.at)}): {c.test_result.message}
             {c.test_result.presented && c.test_result.pinned_match === false && (
               <div className="certs">
-                <p className="muted small">Certificates Wazuh presents now (SHA-256). Compare them on the Wazuh server before trusting them.</p>
+                <p className="muted small">Certificates presented now (SHA-256). Compare them {c.template === "active_directory" ? "with each domain controller's certificate" : `on the ${c.label} server`} before trusting them.</p>
                 <dl className="kv mono small">
-                  {Object.entries(c.test_result.presented).map(([k, v]) => (<Fragment key={k}><dt>{k.replace("_fingerprint", "")}</dt><dd>{v}</dd></Fragment>))}
+                  {Object.entries(c.test_result.presented).map(([k, v]) => (<Fragment key={k}><dt>{certLabel(k)}</dt><dd>{v}</dd></Fragment>))}
                 </dl>
-                <button onClick={() => { if (window.confirm("Trust these certificates? Only if they match the Wazuh server.")) void call("/trust-certificates", "POST"); }}>Trust these certificates</button>
+                <button onClick={() => { if (window.confirm(`Trust these certificates? Only if they match ${c.template === "active_directory" ? "the domain controllers" : `the ${c.label} server`}.`)) void call("/trust-certificates", "POST"); }}>Trust these certificates</button>
               </div>
             )}
           </div>

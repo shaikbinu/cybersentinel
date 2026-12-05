@@ -484,4 +484,53 @@ describe("console", () => {
     await userEvent.click(screen.getByRole("button", { name: "Look up" }));
     expect(await screen.findByRole("table", { name: "Lookup results" })).toHaveTextContent("192.0.2.0/24");
   });
+  it("shows the Active Directory assessment and starts a run", async () => {
+    const t = new Date(now).toISOString();
+    const done = { id: 2, status: "done", trigger: "schedule", requested_by: "system", requested_at: t, started_at: t, finished_at: t,
+      domain: "corp.example", dc: "172.16.30.20", score: 62, counts: { users: 120, enabled_users: 100, computers: 40, privileged: 6, critical: 1, high: 2, medium: 1, low: 0 }, error: null };
+    const findings = [
+      { check_id: "privileged_kerberoastable", category: "kerberos", severity: "critical", title: "Privileged accounts with a service principal name (Kerberoastable)", count: 1,
+        summary: "Any domain user can request a ticket.", recommendation: "Remove the SPN.", objects: [{ name: "svc-backup", dn: "CN=svc-backup,DC=corp,DC=example", info: "backup/srv" }], previous_count: 0 },
+      { check_id: "password_policy", category: "password", severity: "high", title: "Weak default domain password policy", count: 1,
+        summary: "Default Domain Policy.", recommendation: "Set 14+.", objects: [{ name: "Minimum password length", info: "7" }], previous_count: 1 },
+    ];
+    let active: unknown = null;
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read", "assessments.run"] } }),
+      "GET /api/v1/ad/summary": () => ({ status: 200, body: {
+        config: { enabled: true, dcs: "172.16.30.20, 172.16.30.40", domain: "corp.example", account_set: true, interval_hours: 24, stale_days: 90, status: null },
+        latest: done, findings, active, last_run: done, history: [done] } }),
+      "POST /api/v1/ad/assessments": () => { active = { ...done, id: 3, status: "requested", trigger: "user", requested_by: "jdoe" }; return { status: 202, body: active }; },
+    };
+    window.history.pushState({}, "", "/ad");
+    render(<App />);
+    expect(await screen.findByText("Security score")).toBeInTheDocument();
+    expect(document.body.textContent).toContain("62/100");
+    expect(screen.getByText(/Kerberoastable/)).toBeInTheDocument();
+    expect(screen.getByText("+1 since last run")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Run assessment now" }));
+    expect(await screen.findByText("Assessment queued…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run assessment now" })).toBeDisabled();
+    expect(calls.some((c) => c.url === "/api/v1/ad/assessments" && c.init?.method === "POST")).toBe(true);
+
+    cleanup();
+    window.history.pushState({}, "", "/passwords");
+    render(<App />);
+    expect(await screen.findByText("Weak default domain password policy")).toBeInTheDocument();
+    expect(screen.getByText(/Kerberoastable/)).toBeInTheDocument();
+    expect(screen.getByText(/never reads/)).toBeInTheDocument();
+  });
+
+  it("asks to connect Active Directory before the first assessment", async () => {
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/ad/summary": () => ({ status: 200, body: {
+        config: { enabled: true, dcs: "", domain: "", account_set: false, interval_hours: 24, stale_days: 90, status: null },
+        latest: null, findings: [], active: null, last_run: null, history: [] } }),
+    };
+    window.history.pushState({}, "", "/ad");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Connect Active Directory" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run assessment now" })).not.toBeInTheDocument();
+  });
 });

@@ -418,3 +418,38 @@ class Lookup(Base):
     summary: Mapped[str | None] = mapped_column(String(300))
     details: Mapped[dict] = mapped_column(JSONB, default=dict)
     link: Mapped[str | None] = mapped_column(String(500))
+
+
+class AdAssessment(Base):
+    """One read-only Active Directory assessment run (module 7)."""
+    __tablename__ = "assessments"
+    __table_args__ = {"schema": "ad"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    status: Mapped[str] = mapped_column(String(16), default="requested")
+    trigger: Mapped[str] = mapped_column(String(16), default="schedule")
+    requested_by: Mapped[str] = mapped_column(String(64), default="system")
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    domain: Mapped[str | None] = mapped_column(String(253))
+    dc: Mapped[str | None] = mapped_column(String(64))
+    score: Mapped[int | None] = mapped_column(Integer)
+    counts: Mapped[dict] = mapped_column(JSONB, default=dict)
+    error: Mapped[str | None] = mapped_column(String(500))
+
+
+class AdFinding(Base):
+    __tablename__ = "findings"
+    __table_args__ = {"schema": "ad"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    assessment_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("ad.assessments.id", ondelete="CASCADE"))
+    check_id: Mapped[str] = mapped_column(String(48))
+    category: Mapped[str] = mapped_column(String(24))
+    severity: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str] = mapped_column(String(300))
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    summary: Mapped[str] = mapped_column(String(1000), default="")
+    recommendation: Mapped[str] = mapped_column(String(1000), default="")
+    objects: Mapped[list] = mapped_column(JSONB, default=list)

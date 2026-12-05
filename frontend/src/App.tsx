@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from "./auth";
 import { Layout } from "./components/Layout";
 import { ALL_ITEMS, allowed } from "./nav";
 import { Account } from "./pages/Account";
+import { ActiveDirectory, PasswordAudit } from "./pages/ActiveDirectory";
 import { AlertNoise } from "./pages/AlertNoise";
 import { Incidents } from "./pages/Incidents";
 import { Integrations } from "./pages/Integrations";
@@ -22,6 +23,8 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/intel": Intel,
   "/ai": AiAnalyst,
   "/integrations": Integrations,
+  "/ad": ActiveDirectory,
+  "/passwords": PasswordAudit,
   "/admin/ai": AiAdmin,
   "/admin/users": Users,
   "/admin/audit": Audit,

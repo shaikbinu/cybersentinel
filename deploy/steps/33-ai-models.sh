@@ -90,11 +90,6 @@ compose -f ai.yml stop ollama-stage >/dev/null
 trap - EXIT
 ok "staging Ollama stopped (it runs only during downloads)"
 
-set_site() { # name value comment
-  if grep -q "^$1=" "$CS_SITE_ENV"; then sed -i "s|^$1=.*|$1=$2|" "$CS_SITE_ENV"
-  else printf '\n# %s\n%s=%s\n' "$3" "$1" "$2" >> "$CS_SITE_ENV"; fi
-  export "$1=$2"
-}
 for model in "${models[@]}"; do
   if [[ $model == *embed* ]]; then set_site CS_AI_EMBED_MODEL "$model" "Embedding model for the AI knowledge search (module 6, step 33)"
   else set_site CS_AI_MODEL "$model" "Local AI model served by the AI Gateway (module 5, step 33)"; fi
