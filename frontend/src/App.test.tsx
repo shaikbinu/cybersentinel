@@ -376,22 +376,34 @@ describe("console", () => {
       "POST /api/v1/integrations/wazuh/test": () => { puts.push({ url: "test", body: null }); return { status: 202, body: {} }; },
       "POST /api/v1/integrations": (init) => { puts.push({ url: "add", body: JSON.parse(String(init?.body)) }); return { status: 201, body: {} }; },
       "DELETE /api/v1/integrations/virustotal": () => { puts.push({ url: "remove", body: null }); return { status: 200, body: {} }; },
+      "GET /api/v1/integrations/egress": () => ({ status: 200, body: { max: 25, hosts: [{ host: "www.virustotal.com", status: "pending",
+        requested_by: "admin", requested_at: new Date(now).toISOString(), decided_by: null, decided_at: null, used_by: ["VirusTotal"],
+        can_approve: true, why_not: null }] } }),
+      "POST /api/v1/integrations/egress/www.virustotal.com/approve": (init) => { puts.push({ url: "approve", body: JSON.parse(String(init?.body)) }); return { status: 200, body: {} }; },
     };
     vi.spyOn(window, "confirm").mockReturnValue(true);
     window.history.pushState({}, "", "/integrations");
     render(<App />);
     const card = await screen.findByRole("region", { name: "Wazuh" });
     expect(card).toHaveTextContent("Connected");
+    expect(card).not.toHaveTextContent("Test passed");                 // one line until Edit is pressed
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
     expect(card).toHaveTextContent("Test passed");
     expect(card).not.toHaveTextContent("Remove");
-    const pw = screen.getByLabelText("Indexer password");
+    const pw = within(card).getByLabelText("Indexer password");
     expect(pw).toHaveValue("");
     expect(pw).toHaveAttribute("placeholder", "Set at deployment. Leave blank to keep it");
     const vtCard = screen.getByRole("region", { name: "VirusTotal" });
     expect(vtCard).toHaveTextContent("Waiting for approval");
+    await user.click(within(vtCard).getByRole("button", { name: "Edit" }));
     expect(vtCard).toHaveTextContent("www.virustotal.com · waiting for approval");
-    expect(vtCard).toHaveTextContent("35-egress.sh");
-    const user = userEvent.setup();
+    // internet access is approved on the page, with a fresh authentication code
+    const access = await screen.findByRole("region", { name: "Internet access" });
+    expect(access).toHaveTextContent("For VirusTotal");
+    await user.click(within(access).getByRole("button", { name: "Approve" }));
+    await user.type(within(access).getByLabelText("Authentication code for www.virustotal.com"), "123456");
+    await user.click(within(access).getByRole("button", { name: "Confirm" }));
     await user.type(pw, "n3w-pass");
     await user.click(within(card).getByRole("button", { name: "Save credentials" }));
     await user.click(screen.getByRole("switch", { name: "Collect from Wazuh" }));
@@ -406,6 +418,7 @@ describe("console", () => {
     await user.type(within(add).getByLabelText("AbuseIPDB API key"), "k-123");
     await user.click(within(add).getByRole("button", { name: "Add" }));
     expect(puts).toEqual([
+      { url: "approve", body: { code: "123456" } },
       { url: "credentials", body: { values: { indexer_password: "n3w-pass" } } },
       { url: "enabled", body: { enabled: false } },
       { url: "test", body: null },

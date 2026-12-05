@@ -57,3 +57,28 @@ Status: accepted, 5 Dec 2026 (requested by SB; built as its own PR before module
   get a timeline note ("Reputation: X is malicious per VirusTotal, AbuseIPDB (2 of 3 sources)"). When two or more
   services call it malicious, the severity is raised to at least high (audited, `incident.severity_raised`). It is
   never lowered, and nothing is closed, contained or blocked automatically.
+
+## Change (5 Dec 2026, SB decision): approve internet access on the dashboard
+
+SB decided that egress approval belongs on the Integrations page, not only on the server. Guardrails:
+
+- Only administrators (`connectors.manage`). Approving needs a fresh MFA code (replay-protected). When more than
+  one administrator exists, a destination must be approved by a different administrator than the one who requested
+  it. Refusing or revoking needs no code.
+- Only public host names (https, port 443): never IP addresses, internal or reserved names, or the organisation's
+  own domains; at most 25 approved hosts.
+- The API only changes `core.egress_hosts`. A root-owned host helper (`cs-egress-sync`, systemd timer every minute,
+  installed by step 30) reads the approved list, re-validates every name and the cap, and only then rewrites the
+  allowlist and reloads Squid. The list is used by one Squid rule: the intel worker's address.
+- Every approval, failed MFA attempt, refusal and revocation is in the audit log. Step 35 remains as the
+  command-line alternative.
+
+Risk accepted: someone with an administrator account and its MFA device (or, with a second administrator, two
+accounts) can let the intel worker reach up to 25 public host names. Other containers, IP addresses and internal
+names stay unreachable.
+
+## Vulnerability feeds
+
+CISA KEV and NVD are editable (each on or off, NVD severities and look-back days, fetch interval). "Advisory feed
+(URL)" adds any RSS or Atom advisory feed (vendor PSIRT, CERT); CVE numbers are picked out and items appear on the
+Threat Intelligence page. XML with a DOCTYPE or entities is refused.

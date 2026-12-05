@@ -21,6 +21,7 @@ from .models import FeedStatus, Incident, Lookup
 log = logging.getLogger("cybersentinel.sources")
 _creds_cache: dict[str, tuple[object, dict]] = {}
 SEVERITIES = ("critical", "high", "medium")
+URL_FEEDS = ("feed", "advisory_feed")   # always import (no separate "feed" switch)
 
 
 def creds(db: Session, name: str) -> dict:
@@ -84,6 +85,12 @@ def fetch(db: Session, name: str) -> str:
         raise providers.ServiceError(why)
     c = creds(db, name)
     label = r.label or k.label
+    if k.name == "advisory_feed":
+        from .feeds import store
+        severity = st.get("severity") if st.get("severity") in (*SEVERITIES, "info") else "info"
+        n = store(db, name, providers.parse_advisories(providers.feed_fetch(c, st), name, severity))
+        db.commit()
+        return f"{n} advisories"
     if k.name == "feed":
         text = providers.feed_fetch(c, st).decode("utf-8", "replace")
         severity = st.get("severity") if st.get("severity") in SEVERITIES else "high"
@@ -109,7 +116,7 @@ def feeds_due(db: Session, last_run: dict[str, float], now: float) -> list[str]:
     for r in ig.added(db):
         k = ig.BY_NAME.get(r.template or "")
         st = ig.settings(db, r.name)
-        if not k or not k.feed or not r.enabled or (k.name != "feed" and not st.get("feed")):
+        if not k or not k.feed or not r.enabled or (k.name not in URL_FEEDS and not st.get("feed")):
             continue
         if now - last_run.get(r.name, -1e12) >= interval(db, r.name):
             out.append(r.name)
@@ -138,7 +145,7 @@ def answer_tests(db: Session) -> None:
             if not ok:
                 raise providers.ServiceError(why)
             msg = providers.TEST[k.name](creds(db, r.name), ig.settings(db, r.name)) if k else "unknown template"
-            if k and k.feed and (k.name == "feed" or ig.settings(db, r.name).get("feed")) and r.enabled:
+            if k and k.feed and (k.name in URL_FEEDS or ig.settings(db, r.name).get("feed")) and r.enabled:
                 msg += f"; import: {fetch(db, r.name)}"
             ig.report_test(db, r, True, msg)
         except Exception as exc:  # noqa: BLE001

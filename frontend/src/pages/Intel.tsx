@@ -14,6 +14,7 @@ interface Summary {
   matches: Match[];
   kev: FeedItem[];
   nvd_critical: FeedItem[];
+  advisories?: (FeedItem & { source: string })[];
 }
 interface Hit { value: string; kind: string; source: string; description: string; severity: string; last_seen: string }
 
@@ -126,6 +127,9 @@ export function Intel() {
       <div className="grid-2">
         <section><h2>Newly exploited (CISA KEV)</h2><FeedList label="CISA KEV" items={data?.kev ?? []} /></section>
         <section><h2>New critical CVEs (NVD)</h2><FeedList label="NVD critical" items={data?.nvd_critical ?? []} /></section>
+        {(data?.advisories?.length ?? 0) > 0 && (
+          <section><h2>Advisories (added feeds)</h2><FeedList label="Advisories" items={(data?.advisories ?? []).map((a) => ({ ...a, title: `${a.source}: ${a.title}` }))} /></section>
+        )}
       </div>
     </>
   );

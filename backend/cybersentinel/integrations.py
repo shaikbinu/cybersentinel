@@ -96,9 +96,16 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind("indicator_feeds", "Known-bad address lists", "Threat intelligence",
          "abuse.ch Feodo Tracker and Spamhaus DROP through the egress proxy.", True,
          (_interval(60),), status_sources=("feodo", "spamhaus_drop"), worker="cs-intel"),
-    Kind("public_feeds", "Vulnerability feeds", "Threat intelligence",
-         "CISA Known Exploited Vulnerabilities and NVD critical CVEs through the egress proxy.", True,
-         (_interval(60),), status_sources=("cisa_kev", "nvd"), worker="cs-intel"),
+    Kind("public_feeds", "CISA KEV and NVD", "Vulnerability feeds",
+         "CISA Known Exploited Vulnerabilities and new critical and high CVEs from NVD, through the egress proxy.", True,
+         (Field("kev", "CISA Known Exploited Vulnerabilities", kind="bool", required=False, default=1),
+          Field("nvd", "NVD new CVEs", kind="bool", required=False, default=1),
+          Field("nvd_severity", "NVD severities", kind="select", required=False, default="high",
+                options=("critical", "high"), help="high = critical and high"),
+          Field("nvd_days", "NVD: CVEs published in the last (days)", kind="int", required=False, min=1, max=30,
+                default=7),
+          _interval(60)),
+         status_sources=("cisa_kev", "nvd"), worker="cs-intel"),
 
     # Templates an administrator adds on the page. Each names its fixed internet destinations.
     Kind("virustotal", "VirusTotal", "Threat intelligence",
@@ -145,6 +152,18 @@ CATALOGUE: tuple[Kind, ...] = (
          worker="cs-intel", addable=True, multiple=True, feed=True,
          notes=("Nothing is sent to the feed except the request for the list (and the API key, if set).",)),
 
+    Kind("advisory_feed", "Advisory feed (URL)", "Vulnerability feeds",
+         "Any RSS or Atom feed of security advisories or CVEs (vendor PSIRT, national CERT); CVE numbers are picked out.",
+         True,
+         (Field("url", "Feed URL (https)", kind="url"),
+          Field("severity", "Severity to show", kind="select", required=False, default="high",
+                options=("critical", "high", "medium", "info")),
+          _interval(360),
+          Field("header_name", "API key header (optional)", required=False, help="For example X-API-Key"),
+          Field("header_value", "API key (optional)", secret=True, kind="password", required=False)),
+         worker="cs-intel", addable=True, multiple=True, feed=True,
+         notes=("Advisories appear on the Threat Intelligence page. Nothing is sent to the feed except the request.",)),
+
     Kind("clear_ndr", "Clear NDR", "Network", "Network detections from Clear NDR Community.", False, planned="module 8"),
     Kind("fortigate", "FortiGate", "Network", "Firewall, VPN and IPS events by syslog over TLS.", False,
          planned="module 8"),
@@ -160,6 +179,7 @@ CATALOGUE: tuple[Kind, ...] = (
 BY_NAME = {k.name: k for k in CATALOGUE}
 
 
+MAX_EGRESS_HOSTS = 25      # approved internet destinations for added integrations, at most
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 
@@ -214,7 +234,7 @@ def settings(db: Session, name: str) -> dict:
 
 def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
     """Internet destinations an integration needs: fixed per template, or the host of a feed URL."""
-    if kind.name == "feed":
+    if kind.name in ("feed", "advisory_feed"):
         host = (urllib.parse.urlsplit(str(values.get("url") or "")).hostname or "").lower()
         return (host,) if host else ()
     return kind.hosts
@@ -225,6 +245,35 @@ def request_egress(db: Session, hosts: tuple[str, ...], by: str) -> None:
         if db.get(EgressHost, h) is None:
             db.add(EgressHost(host=h, status="pending", requested_by=by, requested_at=datetime.now(UTC)))
     db.flush()
+
+
+def egress_host_allowed(host: str) -> str | None:
+    """Why a host may never be approved (None when it may): https host names only, never IP addresses,
+    internal or reserved names, or the organisation's own domains."""
+    from . import lookups
+    if not HOST_RE.match(host or ""):
+        return "Only public host names can be approved (no IP addresses)"
+    try:
+        kind, _ = lookups.classify(host)
+    except lookups.NotAllowed:
+        return "Internal or reserved names are never approved"
+    return None if kind == "domain" else "Only public host names can be approved"
+
+
+def approved_hosts(db: Session) -> list[str]:
+    """The proxy allowlist for added integrations: approved, valid hosts only, capped."""
+    rows = db.execute(select(EgressHost.host).where(EgressHost.status == "approved")
+                      .order_by(EgressHost.decided_at, EgressHost.host)).scalars()
+    return [h for h in rows if egress_host_allowed(h) is None][:MAX_EGRESS_HOSTS]
+
+
+def egress_users(db: Session) -> dict[str, list[str]]:
+    users: dict[str, list[str]] = {}
+    for name, k, r in instances(db):
+        if k.addable:
+            for h in hosts_for(k, settings(db, name)):
+                users.setdefault(h, []).append(r.label if r and r.label else k.label)
+    return users
 
 
 def egress_state(db: Session, hosts: tuple[str, ...]) -> dict[str, str]:
@@ -242,7 +291,7 @@ def egress_ready(db: Session, name: str) -> tuple[bool, str]:
     if any(state[h] == "rejected" for h in waiting):
         return False, "Internet access to " + ", ".join(h for h in waiting if state[h] == "rejected") + " was refused"
     if waiting:
-        return False, "Waiting for egress approval on the server (deploy step 35): " + ", ".join(waiting)
+        return False, "Waiting for approval of internet access (Integrations, Internet access): " + ", ".join(waiting)
     return True, ""
 
 

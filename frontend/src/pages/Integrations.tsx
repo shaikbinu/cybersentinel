@@ -75,7 +75,7 @@ function Egress({ items }: { items: Card["egress"] }) {
         </span>
       ))}
       {waiting.some((e) => e.status === "pending") && (
-        <p className="muted small">Nothing is sent until an administrator approves this on the server: <code>sudo deploy/steps/35-egress.sh</code></p>
+        <p className="muted small">Nothing is sent until an administrator approves it under Internet access at the top of this page.</p>
       )}
     </div>
   );
@@ -86,6 +86,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
   const [label, setLabel] = useState("");
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
+  const [open, setOpen] = useState(false);
   const credFields = c.fields.filter((f) => f.vault);
   const settingFields = c.fields.filter((f) => !f.vault);
   const current = (f: FieldDef) => values[f.key] ?? asStr(c.settings[f.key]);
@@ -127,10 +128,13 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
   const pill = off || state === "Not connected yet" ? "muted" : state === "Error" ? "bad" : state === "Waiting for approval" ? "warn" : "good";
   const pending = testPending(c);
   const byDeployment = c.secret_updated_by === "deployment";
+  const lastData = st?.last_success ? `Last data ${ago(st.last_success)}` : st?.last_error ? "Failing" : c.feed ? "No data yet" : "";
   return (
-    <section className="card integration" aria-label={c.label}>
-      <div className="row-between">
-        <h2>{c.label} <span className={`pill ${pill}`}>{state}</span></h2>
+    <section className={`integration-row${open ? " open" : ""}`} aria-label={c.label}>
+      <div className="irow">
+        <span className="iname">{c.label}</span>
+        <span className={`pill ${pill}`}>{state}</span>
+        <span className="muted small ilast">{lastData}</span>
         <label className="check">
           <input type="checkbox" role="switch" aria-label={`Collect from ${c.label}`} checked={c.enabled}
             onChange={(e) => {
@@ -139,7 +143,10 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
             }} />
           {c.enabled ? "On" : "Off"}
         </label>
+        <button className="ghost small" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Close" : "Edit"}</button>
       </div>
+      {error && !open && <p role="alert" className="error small">{error}</p>}
+      {open && <div className="idetail">
       <p className="muted small">{c.about}</p>
       {st && (
         <p className="small">
@@ -151,7 +158,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       )}
       <Egress items={c.egress} />
       {c.notes.map((n) => <p key={n} className="muted small">{n}</p>)}
-      {error && <p role="alert" className="error">{error}</p>}
+      {error && open && <p role="alert" className="error">{error}</p>}
       {saved && <p className="small">{saved}</p>}
 
       {credFields.length > 0 && (
@@ -200,6 +207,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
           </div>
         )}
       </div>
+      </div>}
     </section>
   );
 }
@@ -254,7 +262,7 @@ function AddIntegration({ templates, onDone, onCancel }: { templates: Template[]
           {hosts.length > 0 && (
             <p className="small notice">
               This needs internet access to <strong>{hosts.join(", ")}</strong>. Nothing is sent until an administrator approves
-              it on the server with <code>sudo deploy/steps/35-egress.sh</code>.
+              it under Internet access on this page (with a fresh authentication code).
             </p>
           )}
           {error && <p role="alert" className="error">{error}</p>}
@@ -264,6 +272,77 @@ function AddIntegration({ templates, onDone, onCancel }: { templates: Template[]
           </div>
         </div>
       )}
+    </section>
+  );
+}
+
+interface EgressRow {
+  host: string; status: "pending" | "approved" | "rejected"; requested_by: string; requested_at: string;
+  decided_by: string | null; decided_at: string | null; used_by: string[]; can_approve: boolean; why_not: string | null;
+}
+
+function InternetAccess({ reload }: { reload: () => Promise<void> }) {
+  const [rows, setRows] = useState<EgressRow[] | null>(null);
+  const [max, setMax] = useState(25);
+  const [approving, setApproving] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try { const d = await api<{ hosts: EgressRow[]; max: number }>("/integrations/egress"); setRows(d.hosts); setMax(d.max); }
+    catch (e) { setError((e as Error).message); }
+  }, []);
+  useEffect(() => void load(), [load]);
+  if (!rows || rows.length === 0) return null;
+  const act = async (host: string, what: "approve" | "refuse") => {
+    setError("");
+    try {
+      await api(`/integrations/egress/${encodeURIComponent(host)}/${what}`, { method: "POST", body: what === "approve" ? { code } : undefined });
+      setApproving(""); setCode("");
+      await load(); await reload();
+    } catch (e) { setError((e as Error).message); }
+  };
+  const pending = rows.filter((r) => r.status === "pending");
+  return (
+    <section className="card internet-access" aria-label="Internet access">
+      <h2>Internet access {pending.length > 0 && <span className="pill warn">{pending.length} waiting</span>}</h2>
+      <p className="muted small">
+        Destinations requested by integrations. Approving needs a fresh authentication code, and a different administrator
+        than the one who asked when there is more than one. Approved hosts are reachable only by the threat-intelligence
+        worker, within a minute, and at most {max}. Every decision is in the audit log.
+      </p>
+      {error && <p role="alert" className="error">{error}</p>}
+      <ul className="plain">
+        {rows.map((r) => (
+          <li key={r.host} className="irow">
+            <code className="iname">{r.host}</code>
+            <span className={`pill ${r.status === "approved" ? "good" : r.status === "rejected" ? "bad" : "warn"}`}>
+              {r.status === "approved" ? "Approved" : r.status === "rejected" ? "Refused" : "Waiting"}
+            </span>
+            <span className="muted small ilast">
+              {r.used_by.length ? `For ${r.used_by.join(", ")}` : "No integration uses it now"} · asked by {r.requested_by}
+              {r.decided_by && ` · ${r.status === "approved" ? "approved" : "refused"} by ${r.decided_by}`}
+            </span>
+            {r.status !== "approved" && (
+              approving === r.host ? (
+                <span className="row">
+                  <input aria-label={`Authentication code for ${r.host}`} inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+                    value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="6-digit code" />
+                  <button className="small" disabled={code.length !== 6} onClick={() => void act(r.host, "approve")}>Confirm</button>
+                  <button className="ghost small" onClick={() => { setApproving(""); setCode(""); }}>Cancel</button>
+                </span>
+              ) : (
+                <button className="small" disabled={!r.can_approve} title={r.why_not ?? undefined}
+                  onClick={() => { setApproving(r.host); setCode(""); }}>Approve</button>
+              )
+            )}
+            {r.status === "pending" && <button className="ghost small" onClick={() => void act(r.host, "refuse")}>Refuse</button>}
+            {r.status === "approved" && (
+              <button className="ghost small danger" onClick={() => { if (window.confirm(`Revoke internet access to ${r.host}?`)) void act(r.host, "refuse"); }}>Revoke</button>
+            )}
+            {!r.can_approve && r.why_not && r.status === "pending" && <span className="muted small">{r.why_not}</span>}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -293,15 +372,16 @@ export function Integrations() {
       </div>
       <p className="muted small">
         Switch a source off to stop collecting from it; data already collected stays. Credentials are stored in OpenBao and
-        are never shown again. A new internet destination is approved on the server before anything is sent. Every change
-        is recorded in the audit log.
+        are never shown again. A new internet destination must be approved under Internet access before anything is sent.
+        Every change is recorded in the audit log.
       </p>
       {error && <p role="alert" className="error">{error}</p>}
+      {page && <InternetAccess key={page.integrations.map((c) => c.egress.map((e) => e.host + e.status).join()).join()} reload={load} />}
       {adding && page && <AddIntegration templates={page.templates} onCancel={() => setAdding(false)} onDone={async () => { setAdding(false); await load(); }} />}
       {groups.map((g) => (
         <div key={g}>
           <h2 className="group">{g}</h2>
-          <div className="grid-2">{cards.filter((c) => c.category === g).map((c) => <IntegrationCard key={c.name} c={c} reload={load} />)}</div>
+          <div className="card integration-list">{cards.filter((c) => c.category === g).map((c) => <IntegrationCard key={c.name} c={c} reload={load} />)}</div>
         </div>
       ))}
     </>

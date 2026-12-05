@@ -32,7 +32,11 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("i
         return {"id": f.external_id, "title": f.title, "summary": f.summary, "severity": f.severity,
                 "published_at": f.published_at, "url": f.url}
 
+    names = intel.source_names(db)
+    adv = db.execute(select(FeedItem).where(FeedItem.source.not_in(("cisa_kev", "nvd")))
+                     .order_by(FeedItem.published_at.desc()).limit(25)).scalars()
     return {"days": days, "feeds": feeds, "indicators": intel.counts(db),
+            "advisories": [{**item(f), "source": names.get(f.source, f.source)} for f in adv],
             "matches": intel.matched_alerts(db, now - timedelta(days=days)),
             "kev": [item(f) for f in kev], "nvd_critical": [item(f) for f in nvd]}
 

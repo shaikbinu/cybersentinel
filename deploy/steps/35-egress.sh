@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Step 35 (phase 2): approve internet destinations for integrations added on the Integrations page.
+# Step 35 (phase 2, optional): approve internet destinations for added integrations from the server's command line.
 #
-# The console can only REQUEST a destination (for example www.virustotal.com when VirusTotal is added). Nothing is
-# sent until an administrator runs this step on the server and types "yes" for that host. Approved hosts are added
-# to the egress proxy allowlist for the intel worker (172.31.20.30) only; every decision is in the audit log.
+# Normally this is done on the Integrations page (Internet access: administrator, fresh MFA code, a second
+# administrator when there is one); the cs-egress-sync timer then applies it. This step is the command-line
+# alternative and the way to review or revoke everything at once. Approved hosts are added to the egress proxy
+# allowlist for the intel worker (172.31.20.30) only; every decision is in the audit log.
 #
 #   sudo deploy/steps/35-egress.sh            review waiting hosts one by one
 #   sudo deploy/steps/35-egress.sh --list     show every host and its state
@@ -18,6 +19,9 @@ by=${SUDO_USER:-root}
 egress() { docker exec cs-api python -m cybersentinel.egress "$@"; }
 
 write_list() { # rewrite in place (same inode, so the proxy's read-only bind mount sees it), then reload the proxy
+  if [[ -x /usr/local/sbin/cs-egress-sync ]]; then
+    /usr/local/sbin/cs-egress-sync && ok "egress proxy allowlist applied"; return
+  fi
   local tmp
   tmp=$(mktemp)
   { echo "# Approved by an administrator with deploy/steps/35-egress.sh; one host per line"; egress approved; } > "$tmp"

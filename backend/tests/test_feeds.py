@@ -72,7 +72,7 @@ def test_failed_feed_is_reported_not_hidden(db, client, login_as, monkeypatch):
     def boom():
         raise OSError("proxy refused")
     monkeypatch.setattr(feeds, "fetch_kev", boom)
-    monkeypatch.setattr(feeds, "fetch_nvd", lambda days: feeds.parse_nvd(NVD))
+    monkeypatch.setattr(feeds, "fetch_nvd", lambda days, sevs=None: feeds.parse_nvd(NVD))
     result = feeds.run_once()
     assert result["cisa_kev"].startswith("failed") and result["nvd"].startswith("ok")
     login_as(["soc_analyst"])

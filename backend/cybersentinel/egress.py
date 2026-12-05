@@ -1,11 +1,12 @@
-"""Egress approvals for integrations, used by deploy step 35 on the server (never by the console).
+"""Egress approvals for integrations: read by the host helper (cs-egress-sync timer) and deploy step 35.
 
     python -m cybersentinel.egress list                     pending and approved hosts, tab-separated
     python -m cybersentinel.egress decide HOST approved|rejected BY
     python -m cybersentinel.egress approved                 approved hosts, one per line (the proxy allowlist)
 
-A host is only ever written to the proxy allowlist by step 35 after an administrator typed "yes" for it on the
-server. Host names are checked against a strict pattern so nothing else can reach the proxy configuration.
+Hosts are approved on the Integrations page (administrator, fresh MFA code, a second administrator when there is
+one) or with step 35 on the server. The host helper copies only valid, approved host names (at most
+MAX_EGRESS_HOSTS) into the proxy allowlist for the intel worker.
 """
 
 import sys
@@ -17,36 +18,24 @@ from . import integrations as ig
 from .models import EgressHost
 
 
-def _users(db) -> dict[str, list[str]]:
-    users: dict[str, list[str]] = {}
-    for name, k, r in ig.instances(db):
-        if not k.addable:
-            continue
-        for h in ig.hosts_for(k, ig.settings(db, name)):
-            users.setdefault(h, []).append(r.label if r and r.label else k.label)
-    return users
-
-
 def main(argv: list[str]) -> int:
     from .db import _sessionmaker
     db = _sessionmaker()()
     try:
         if argv[:1] == ["list"]:
-            users = _users(db)
+            users = ig.egress_users(db)
             for e in db.execute(select(EgressHost).order_by(EgressHost.status, EgressHost.host)).scalars():
                 if ig.HOST_RE.match(e.host):
                     print(f"{e.status}\t{e.host}\t{', '.join(users.get(e.host, [])) or 'no integration uses it now'}"
                           f"\t{e.requested_by}")
             return 0
         if argv[:1] == ["approved"]:
-            for e in db.execute(select(EgressHost).where(EgressHost.status == "approved")
-                                .order_by(EgressHost.host)).scalars():
-                if ig.HOST_RE.match(e.host):
-                    print(e.host)
+            for h in ig.approved_hosts(db):
+                print(h)
             return 0
         if len(argv) == 4 and argv[0] == "decide" and argv[2] in ("approved", "rejected", "pending"):
             e = db.get(EgressHost, argv[1])
-            if e is None or not ig.HOST_RE.match(e.host):
+            if e is None or (argv[2] == "approved" and ig.egress_host_allowed(e.host)):
                 print(f"unknown host {argv[1]}", file=sys.stderr)
                 return 1
             e.status, e.decided_at, e.decided_by = argv[2], datetime.now(UTC), argv[3][:64]

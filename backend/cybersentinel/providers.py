@@ -6,6 +6,7 @@ only a few numbers and short cleaned strings are kept, and nothing in them is tr
 """
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -287,8 +288,71 @@ def feed_test(creds: dict, settings: dict) -> str:
     return f"Feed downloaded: {len(items)} entries"
 
 
+# -- Advisory feeds (RSS 2.0 / Atom) -----------------------------------------------------------------------------
+_CVE = re.compile(r"CVE-\d{4}-\d{4,7}")
+_TAG = re.compile(r"<[^>]{0,2000}>")
+
+
+def _text(el, *names: str) -> str:
+    for n in names:
+        for child in el:
+            if child.tag.rsplit("}", 1)[-1] == n:
+                if n == "link" and child.get("href"):
+                    return child.get("href") or ""
+                return "".join(child.itertext())
+    return ""
+
+
+def _when(value: str):
+    from datetime import UTC, datetime
+    from email.utils import parsedate_to_datetime
+    v = (value or "").strip()
+    for parse in (parsedate_to_datetime, lambda x: datetime.fromisoformat(x.replace("Z", "+00:00"))):
+        try:
+            dt = parse(v)
+            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        except (TypeError, ValueError, IndexError):
+            continue
+    return datetime.now(UTC)
+
+
+def parse_advisories(data: bytes, source: str, severity: str, limit: int = 200) -> list[dict]:
+    """Items of an RSS or Atom feed as feed items. Untrusted XML: documents with a DOCTYPE or entities are refused
+    (no entity expansion), markup in text is removed and every field is length-limited."""
+    import hashlib
+    import xml.etree.ElementTree as ET  # noqa: S405 (DOCTYPE/ENTITY refused below, so no entity expansion)
+    head = data[:4096].lower()
+    if b"<!doctype" in head or b"<!entity" in data.lower():
+        raise ServiceError("the feed uses a DOCTYPE or entities, which are refused")
+    try:
+        root = ET.fromstring(data)  # noqa: S314 (see above)
+    except ET.ParseError as e:
+        raise ServiceError(f"the feed is not valid RSS or Atom XML ({e})") from None
+    entries = [el for el in root.iter() if el.tag.rsplit("}", 1)[-1] in ("item", "entry")]
+    out = []
+    for el in entries[:limit]:
+        title = clean(_TAG.sub(" ", _text(el, "title")), 300)
+        if not title:
+            continue
+        summary = clean(_TAG.sub(" ", _text(el, "description", "summary", "content")), 1000)
+        link = _text(el, "link").strip()
+        link = link if link.startswith("https://") and len(link) <= 500 else None
+        cves = sorted(set(_CVE.findall(f"{title} {summary}")))
+        guid = _text(el, "guid", "id") or link or title
+        out.append({"source": source, "external_id": hashlib.sha256(guid.encode()).hexdigest()[:64],
+                    "title": title if not cves or cves[0] in title else clean(f"{title} ({', '.join(cves[:3])})", 300),
+                    "summary": summary or None, "severity": severity, "exploited": False,
+                    "published_at": _when(_text(el, "pubDate", "published", "updated", "date")), "url": link})
+    return out
+
+
+def advisory_test(creds: dict, settings: dict) -> str:
+    items = parse_advisories(feed_fetch(creds, settings), "test", "info")
+    return f"Feed downloaded: {len(items)} advisories"
+
+
 LOOKUP = {"virustotal": vt_lookup, "otx": otx_lookup, "abuseipdb": abuseipdb_lookup, "abusech": abusech_lookup}
 TEST = {"virustotal": vt_test, "otx": otx_test, "abuseipdb": abuseipdb_test, "abusech": abusech_test,
-        "feed": feed_test}
+        "feed": feed_test, "advisory_feed": advisory_test}
 FEED = {"otx": otx_feed, "abuseipdb": abuseipdb_feed, "abusech": abusech_feed}
 

@@ -59,6 +59,26 @@ wait_healthy cs-ai-gateway 24
 printf '%s\n' "${containers[@]}" > /etc/cybersentinel/app-containers
 install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-health-textfile.sh" /usr/local/sbin/cs-health-textfile
 
+# Host helper: copies destinations approved on the Integrations page into the proxy allowlist (every minute)
+install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-egress-sync.sh" /usr/local/sbin/cs-egress-sync
+cat > /etc/systemd/system/cs-egress-sync.service <<'UNIT'
+[Unit]
+Description=Cyber Sentinel: apply approved integration egress hosts to the proxy allowlist
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cs-egress-sync
+UNIT
+cat > /etc/systemd/system/cs-egress-sync.timer <<'UNIT'
+[Unit]
+Description=Apply approved integration egress hosts every minute
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload; systemctl enable --now cs-egress-sync.timer >/dev/null
+
 log "restarting NGINX and the egress proxy with the new configuration"
 compose -f edge.yml up -d --force-recreate nginx squid
 wait_healthy cs-nginx 24

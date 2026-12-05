@@ -2,8 +2,10 @@
 (stored in OpenBao, never returned), change settings and test the connection. connectors.manage only; every change
 is audited without secret values.
 
-The console never opens internet access: a new destination is only requested here and must be approved on the
-server (deploy step 35), which adds it to the egress proxy allowlist for the intel worker.
+A new internet destination is requested when an integration is added. An administrator approves it here with a
+fresh MFA code (a different administrator than the requester when there is more than one); the root-owned host
+helper (cs-egress-sync) then copies valid approved host names into the egress proxy allowlist, which applies to the
+intel worker only. Step 35 on the server does the same from the command line.
 """
 
 import re
@@ -11,16 +13,17 @@ import urllib.parse
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, rbac
 from .. import integrations as ig
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
-from ..models import Indicator
-from ..schemas import IntegrationCreateIn, IntegrationSwitchIn, IntegrationValuesIn
+from ..models import EgressHost, FeedItem, Indicator, User
+from ..schemas import EgressApproveIn, IntegrationCreateIn, IntegrationSwitchIn, IntegrationValuesIn
+from ..security import decrypt_totp_secret, verify_totp
 from ..vault import VaultError, delete_kv, write_kv
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -71,6 +74,84 @@ def _get(db: Session, name: str) -> tuple[ig.Kind, ig.Integration | None]:
 def _audit(db: Session, request: Request, p: Principal, action: str, name: str, details: dict) -> None:
     audit.record(db, action, actor_id=p.user.id, actor=p.user.username, object_type="integration", object_id=name,
                  ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None), details=details)
+
+
+def _admins(db: Session) -> list[str]:
+    users = db.execute(select(User).where(User.disabled.is_(False))).scalars()
+    return [u.username for u in users if PERM in rbac.permissions_for(u.role_codes)]
+
+
+def _egress_rows(db: Session, p: Principal) -> list[dict]:
+    users = ig.egress_users(db)
+    second = len(_admins(db)) >= 2
+    out = []
+    for e in db.execute(select(EgressHost).order_by(EgressHost.status, EgressHost.host)).scalars():
+        why = ig.egress_host_allowed(e.host)
+        if why is None and second and e.requested_by == p.user.username and e.status != "approved":
+            why = "Another administrator must approve a destination you requested"
+        out.append({"host": e.host, "status": e.status, "requested_by": e.requested_by, "requested_at": e.requested_at,
+                    "decided_by": e.decided_by, "decided_at": e.decided_at, "used_by": users.get(e.host, []),
+                    "can_approve": why is None, "why_not": why})
+    return out
+
+
+@router.get("/egress")
+def list_egress(p: Principal = Depends(require(PERM)), db: Session = Depends(get_db)):
+    return {"hosts": _egress_rows(db, p), "max": ig.MAX_EGRESS_HOSTS,
+            "note": "Approved hosts are reachable by the intel worker only, within a minute of approval."}
+
+
+def _egress_get(db: Session, host: str) -> EgressHost:
+    e = db.get(EgressHost, host.lower())
+    if e is None:
+        raise Problem(404, "No integration requested this destination")
+    return e
+
+
+@router.post("/egress/{host}/approve")
+def approve_egress(host: str, body: EgressApproveIn, request: Request, p: Principal = Depends(require(PERM)),
+                   db: Session = Depends(get_db)):
+    """Approve one internet destination: administrator, fresh MFA code, a second administrator when there is one."""
+    e = _egress_get(db, host)
+    why = ig.egress_host_allowed(e.host)
+    if why:
+        raise Problem(400, why)
+    if e.requested_by == p.user.username and len(_admins(db)) >= 2:
+        raise Problem(409, "Another administrator must approve a destination you requested")
+    if e.status != "approved" and len(ig.approved_hosts(db)) >= ig.MAX_EGRESS_HOSTS:
+        raise Problem(409, f"At most {ig.MAX_EGRESS_HOSTS} destinations can be approved; revoke one first")
+    u = p.user
+    step = verify_totp(decrypt_totp_secret(u.totp_secret_enc, str(u.id)), body.code, u.totp_last_step) \
+        if u.totp_secret_enc else None
+    if step is None:
+        _audit_egress(db, request, p, "egress.approve", e.host, {"reason": "invalid MFA code"}, outcome="failure")
+        db.commit()
+        raise Problem(401, "Invalid authentication code")
+    u.totp_last_step = step                     # the code cannot be used again
+    e.status, e.decided_at, e.decided_by = "approved", datetime.now(UTC), u.username
+    _audit_egress(db, request, p, "egress.approved", e.host, {"on": "console", "mfa": True,
+                                                              "requested_by": e.requested_by})
+    db.commit()
+    return {"hosts": _egress_rows(db, p)}
+
+
+@router.post("/egress/{host}/refuse")
+def refuse_egress(host: str, request: Request, p: Principal = Depends(require(PERM)), db: Session = Depends(get_db)):
+    """Refuse a waiting destination or revoke an approved one (removed from the proxy within a minute)."""
+    e = _egress_get(db, host)
+    was = e.status
+    e.status, e.decided_at, e.decided_by = "rejected", datetime.now(UTC), p.user.username
+    _audit_egress(db, request, p, "egress.revoked" if was == "approved" else "egress.rejected", e.host,
+                  {"on": "console", "was": was})
+    db.commit()
+    return {"hosts": _egress_rows(db, p)}
+
+
+def _audit_egress(db: Session, request: Request, p: Principal, action: str, host: str, details: dict,
+                  outcome: str = "success") -> None:
+    audit.record(db, action, outcome=outcome, actor_id=p.user.id, actor=p.user.username, object_type="egress_host",
+                 object_id=host, ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
+                 details=details)
 
 
 @router.get("")
@@ -194,10 +275,11 @@ def remove_integration(name: str, request: Request, p: Principal = Depends(requi
         except VaultError as e:
             raise Problem(503, f"Could not remove the credentials from OpenBao: {e}") from None
     removed = db.execute(delete(Indicator).where(Indicator.source == name)).rowcount
+    removed += db.execute(delete(FeedItem).where(FeedItem.source == name)).rowcount
     db.execute(delete(ig.FeedStatus).where(ig.FeedStatus.source == name))
     db.delete(r)
     _audit(db, request, p, "integration.remove", name, {"template": k.name, "label": r.label,
-                                                        "indicators_removed": removed})
+                                                        "items_removed": removed})
     db.commit()
     return {"removed": name}
 

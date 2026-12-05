@@ -10,6 +10,7 @@ from cybersentinel.connectors import wazuh
 from cybersentinel.models import (
     Alert,
     AuditLog,
+    EgressHost,
     FeedStatus,
     Incident,
     IncidentAlert,
@@ -169,7 +170,7 @@ def test_feed_url_is_checked_and_needs_egress_approval(client, login_as, db, mon
                        json={"template": "feed", "values": {"url": "https://lists.example.org/two.txt"}}).json()["name"] == "feed-2"
     monkeypatch.setattr(providers, "feed_fetch", lambda creds, st: b"# list\n203.0.113.5\n10.1.2.3\nevil.example.com\n" + b"a" * 64 + b"\n")
     assert sources.run_feed(db, "feed-1") is False                        # not approved yet: nothing is fetched
-    assert "egress approval" in db.get(FeedStatus, "feed-1").last_error
+    assert "approval of internet access" in db.get(FeedStatus, "feed-1").last_error
     assert egress.main(["decide", "lists.example.org", "approved", "root"]) == 0
     capsys.readouterr()
     egress.main(["approved"])
@@ -270,3 +271,84 @@ def test_reputation_note_and_severity_raise(client, login_as, db, kv, monkeypatc
     rep = client.get(f"/api/v1/intel/lookups/incident/{inc.id}").json()["indicators"][0]["reputation"]
     assert rep["verdict"] == "malicious" and rep["sources"] == 2
     assert db.query(AuditLog).filter(AuditLog.action == "incident.severity_raised").count() == 1
+
+
+def _next_code(db, user):
+    import time
+
+    import pyotp
+
+    from cybersentinel.security import decrypt_totp_secret
+    db.refresh(user)
+    return pyotp.TOTP(decrypt_totp_secret(user.totp_secret_enc, str(user.id))).at(int(time.time()) + 30)
+
+
+def test_dashboard_egress_approval_needs_mfa_and_a_second_admin(client, login_as, db, kv, capsys):
+    a = login_as(["platform_admin"], username="admin_a")
+    client.post("/api/v1/integrations", headers=H, json={"template": "virustotal", "credentials": {"api_key": "k"}})
+    # only one administrator: the requester may approve, with a fresh MFA code
+    assert client.post("/api/v1/integrations/egress/www.virustotal.com/approve", headers=H, json={"code": "000000"}).status_code == 401
+    assert db.query(AuditLog).filter(AuditLog.action == "egress.approve", AuditLog.outcome == "failure").count() == 1
+    r = client.post("/api/v1/integrations/egress/www.virustotal.com/approve", headers=H, json={"code": _next_code(db, a)})
+    assert r.status_code == 200, r.text
+    capsys.readouterr()
+    egress.main(["approved"])
+    assert capsys.readouterr().out == "www.virustotal.com\n"
+    # a second administrator now exists: a host requested by A must be approved by someone else
+    client.post("/api/v1/integrations", headers=H, json={"template": "otx", "credentials": {"api_key": "k"}})
+    from tests.conftest import make_user
+    make_user(db, "admin_b", ["platform_admin"], totp="JBSWY3DPEHPK3PXP")
+    rows = {h["host"]: h for h in client.get("/api/v1/integrations/egress").json()["hosts"]}
+    assert rows["otx.alienvault.com"]["can_approve"] is False and rows["otx.alienvault.com"]["used_by"] == ["AlienVault OTX"]
+    assert client.post("/api/v1/integrations/egress/otx.alienvault.com/approve", headers=H,
+                       json={"code": _next_code(db, a)}).status_code == 409
+    client.post("/api/v1/auth/logout", headers=H)
+    b = login_as(["platform_admin"], username="admin_c")
+    assert client.post("/api/v1/integrations/egress/otx.alienvault.com/approve", headers=H,
+                       json={"code": _next_code(db, b)}).status_code == 200
+    # internal names are never approved; revoking is audited
+    db.add(EgressHost(host="files.corp", status="pending", requested_by="x", requested_at=datetime.now(UTC)))
+    db.commit()
+    assert client.post("/api/v1/integrations/egress/files.corp/approve", headers=H,
+                       json={"code": _next_code(db, b)}).status_code == 400
+    assert client.post("/api/v1/integrations/egress/www.virustotal.com/refuse", headers=H).status_code == 200
+    assert db.query(AuditLog).filter(AuditLog.action == "egress.revoked").count() == 1
+    capsys.readouterr()
+    egress.main(["approved"])
+    assert capsys.readouterr().out == "otx.alienvault.com\n"
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_lead"])
+    assert client.get("/api/v1/integrations/egress").status_code == 403
+
+
+RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>PSIRT</title>
+<item><title>FortiOS heap overflow</title><link>https://example.org/psirt/1</link>
+<description>&lt;b&gt;Critical&lt;/b&gt; fix for CVE-2026-12345 in SSL-VPN.</description>
+<pubDate>Thu, 03 Dec 2026 10:00:00 GMT</pubDate><guid>psirt-1</guid></item>
+<item><title>Bad link</title><link>javascript:alert(1)</link></item></channel></rss>"""
+
+
+def test_advisory_feeds_and_editable_vulnerability_feeds(client, login_as, db, kv, monkeypatch):
+    items = providers.parse_advisories(RSS, "advisory_feed-1", "high")
+    assert items[0]["title"] == "FortiOS heap overflow (CVE-2026-12345)" and items[0]["url"] == "https://example.org/psirt/1"
+    assert "<b>" not in items[0]["summary"] and items[1]["url"] is None
+    with pytest.raises(providers.ServiceError):
+        providers.parse_advisories(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aa">]><rss/>', "s", "high")
+    login_as(["platform_admin"])
+    r = client.post("/api/v1/integrations", headers=H, json={"template": "advisory_feed", "label": "Fortinet PSIRT",
+                                                               "values": {"url": "https://filestore.fortinet.com/fortiguard/rss/ir.xml"}})
+    assert r.status_code == 201 and r.json()["category"] == "Vulnerability feeds"
+    egress.main(["decide", "filestore.fortinet.com", "approved", "root"])
+    monkeypatch.setattr(providers, "feed_fetch", lambda c, st: RSS)
+    db.expire_all()
+    assert sources.run_feed(db, "advisory_feed-1") is True
+    # built-in vulnerability feeds: switch NVD off and narrow it, from the page
+    r = client.put("/api/v1/integrations/public_feeds/settings", headers=H, json={"values": {"nvd": 0, "nvd_days": 3}})
+    assert r.status_code == 200 and r.json()["settings"]["nvd"] == 0
+    db.expire_all()
+    assert [j[0] for j in feeds._jobs()][:1] == ["cisa_kev"] and "nvd" not in [j[0] for j in feeds._jobs()]
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_analyst"])
+    adv = client.get("/api/v1/intel/summary").json()["advisories"]
+    fortios = next(a for a in adv if a["title"].startswith("FortiOS heap overflow"))
+    assert fortios["source"] == "Fortinet PSIRT" and fortios["url"] == "https://example.org/psirt/1"

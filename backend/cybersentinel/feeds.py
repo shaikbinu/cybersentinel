@@ -149,11 +149,11 @@ def fetch_kev() -> list[dict]:
     return parse_kev(_get_json(KEV_URL))
 
 
-def fetch_nvd(days: int) -> list[dict]:
+def fetch_nvd(days: int, severities: tuple[str, ...] = ("CRITICAL", "HIGH")) -> list[dict]:
     end = datetime.now(UTC)
     start = end - timedelta(days=days)
     items: list[dict] = []
-    for sev in ("CRITICAL", "HIGH"):
+    for sev in severities:
         q = urllib.parse.urlencode({
             "pubStartDate": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
             "pubEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
@@ -209,9 +209,17 @@ GROUPS = {"public_feeds": ("cisa_kev", "nvd"), "indicator_feeds": ("feodo", "spa
 
 def _jobs() -> list[tuple[str, Any, Any]]:
     s = get_settings()
-    from . import intel
-    jobs: list[tuple[str, Any, Any]] = [("cisa_kev", fetch_kev, store),
-                                        ("nvd", lambda: fetch_nvd(s.feed_nvd_days), store)]
+    from . import integrations, intel
+    from .db import _sessionmaker
+    with _sessionmaker()() as db:
+        pf = integrations.settings(db, "public_feeds")       # editable on the Integrations page
+    days = int(pf.get("nvd_days") or s.feed_nvd_days)
+    sevs = ("CRITICAL",) if pf.get("nvd_severity") == "critical" else ("CRITICAL", "HIGH")
+    jobs: list[tuple[str, Any, Any]] = []
+    if pf.get("kev", 1):
+        jobs.append(("cisa_kev", fetch_kev, store))
+    if pf.get("nvd", 1):
+        jobs.append(("nvd", lambda: fetch_nvd(days, sevs), store))
     if s.feed_indicators:
         jobs += [("feodo", lambda: intel.parse_feodo(json.loads(_get_text(intel.FEODO_URL))), _store_indicators),
                  ("spamhaus_drop", lambda: intel.parse_drop(_get_text(intel.DROP_URL)), _store_indicators)]

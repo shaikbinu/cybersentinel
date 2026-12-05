@@ -25,9 +25,11 @@ Administration > Integrations (platform administrators):
 - **Add integration**: VirusTotal, AlienVault OTX, AbuseIPDB, abuse.ch, or any indicator feed by HTTPS URL.
   Edit, test or remove it on its card. Removing deletes its stored key and the indicators it imported.
 
-## Approving internet access (step 35)
+## Approving internet access
 
-A new service only requests its internet destination. Nothing is sent until you approve it on VM2:
+A new service only requests its internet destination. Approve it at the top of the Integrations page under
+**Internet access** (fresh authentication code; a second administrator approves when there is one). It takes effect
+within a minute (cs-egress-sync timer). The command-line alternative on VM2:
 
 ```bash
 sudo /opt/cybersentinel/src/deploy/steps/35-egress.sh            # yes / no for each waiting host

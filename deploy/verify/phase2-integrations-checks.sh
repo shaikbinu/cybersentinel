@@ -36,6 +36,8 @@ else:
 echo "== Egress approval"
 chk "proxy has the integration allowlist"      sh -c "docker exec cs-squid grep -q integration_egress /etc/squid/squid.conf && [ -f $CS_CONFIG/squid/integration-egress.txt ]"
 chk "approval list readable on the server"     docker exec cs-api python -m cybersentinel.egress list
+chk "host helper timer active"                  systemctl is-active --quiet cs-egress-sync.timer
+chk "host helper runs cleanly"                  /usr/local/sbin/cs-egress-sync
 chk "console cannot write the allowlist"       sh -c "! docker exec cs-api test -e /etc/squid/integration-egress.txt"
 
 echo "== Integrations"
