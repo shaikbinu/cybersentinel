@@ -53,7 +53,7 @@ export function FindingList({ findings, empty }: { findings: AdFinding[]; empty:
             <summary>
               <span className="sev">{f.severity}</span>
               <span className="finding-title">{f.title}</span>
-              {f.count > 0 && <span className="pill">{f.count}</span>}
+              {f.count > 0 && <span className="pill">{f.count.toLocaleString("en-US")}</span>}
               <Change f={f} />
             </summary>
             <p>{f.summary}</p>
@@ -72,8 +72,11 @@ export function FindingList({ findings, empty }: { findings: AdFinding[]; empty:
             )}
             {f.objects.length > shown.length && (
               <button className="ghost small" onClick={() => setMore((m) => ({ ...m, [f.check_id]: true }))}>
-                Show all {f.objects.length}
+                Show {f.count > f.objects.length ? `the first ${f.objects.length}` : `all ${f.objects.length}`}
               </button>
+            )}
+            {f.count > f.objects.length && (
+              <p className="muted small">{f.count.toLocaleString("en-US")} affected in total; the first {f.objects.length.toLocaleString("en-US")} are listed.</p>
             )}
           </details>
         );

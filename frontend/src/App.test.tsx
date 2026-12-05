@@ -526,6 +526,8 @@ describe("console", () => {
         summary: "Any domain user can request a ticket.", recommendation: "Remove the SPN.", objects: [{ name: "svc-backup", dn: "CN=svc-backup,DC=corp,DC=example", info: "backup/srv" }], previous_count: 0 },
       { check_id: "password_policy", category: "password", severity: "high", title: "Weak default domain password policy", count: 1,
         summary: "Default Domain Policy.", recommendation: "Set 14+.", objects: [{ name: "Minimum password length", info: "7" }], previous_count: 1 },
+      { check_id: "stale_users", category: "hygiene", severity: "medium", title: "Enabled users inactive for 90+ days", count: 1203,
+        summary: "Forgotten accounts.", recommendation: "Disable them.", objects: [{ name: "old1" }, { name: "old2" }], previous_count: null },
     ];
     let active: unknown = null;
     routes = {
@@ -542,6 +544,8 @@ describe("console", () => {
     expect(screen.getByText(/Kerberoastable/)).toBeInTheDocument();
     expect(screen.getByText("+1 since last run")).toBeInTheDocument();
     expect(screen.getByText("Not encrypted")).toBeInTheDocument();
+    expect(screen.getByText("1,203")).toBeInTheDocument();
+    expect(screen.getByText("1,203 affected in total; the first 2 are listed.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Run assessment now" }));
     expect(await screen.findByText("Assessment queued…")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run assessment now" })).toBeDisabled();

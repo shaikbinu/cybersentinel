@@ -41,10 +41,11 @@ class Finding:
     summary: str
     recommendation: str
     objects: list[dict] = field(default_factory=list)
+    total: int | None = None    # affected objects before the list was cut to MAX_OBJECTS
 
     @property
     def count(self) -> int:
-        return len(self.objects)
+        return self.total if self.total is not None else len(self.objects)
 
 
 def _enabled(o: dict) -> bool:
@@ -83,6 +84,7 @@ def run(data: dict, now: datetime | None = None, stale_days: int = 90) -> list[F
 
     def add(f: Finding) -> None:
         if f.objects or f.severity == "info":
+            f.total = len(f.objects)            # the real number; only the stored list is capped
             f.objects = f.objects[:MAX_OBJECTS]
             out.append(f)
 

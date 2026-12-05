@@ -91,6 +91,13 @@ def test_checks_find_the_classic_weaknesses():
     assert [f.check_id for f in found] == ["privileged_members"] and ad_checks.score(found) == 100
 
 
+def test_counts_are_real_when_the_object_list_is_capped():
+    data = {"domain": {}, "users": [_user(f"u{i}", last=NOW - timedelta(days=400)) for i in range(ad_checks.MAX_OBJECTS + 37)],
+            "computers": [], "privileged": {}, "protected_users": [], "trusts": []}
+    stale = next(f for f in ad_checks.run(data, now=NOW) if f.check_id == "stale_users")
+    assert stale.count == ad_checks.MAX_OBJECTS + 37 and len(stale.objects) == ad_checks.MAX_OBJECTS
+
+
 def test_attribute_decoding():
     assert ad.filetime(0) is None and ad.filetime(0x7FFFFFFFFFFFFFFF) is None
     assert ad.filetime(_ft(NOW)) == NOW
