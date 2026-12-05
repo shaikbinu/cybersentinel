@@ -15,7 +15,9 @@ ok "ufw rules for Ollama and node-exporter"
 
 user_set=$(echo "$CS_USER_NETS" | tr ' ' ',')
 fgt_rule=""
-[[ -n ${CS_FORTIGATE_IPS// } ]] && fgt_rule="iifname \"$CS_LAN_IF\" ct state new ct status dnat ct original proto-dst { 6514, 514 } ip saddr != { $(echo "$CS_FORTIGATE_IPS" | tr ' ' ',') } drop"
+if [[ -n ${CS_FORTIGATE_IPS// } ]]; then
+  fgt_rule="iifname \"$CS_LAN_IF\" ct state new ct status dnat ct original proto-dst { 6514, 514 } ip saddr != { $(echo "$CS_FORTIGATE_IPS" | tr ' ' ',') } drop"
+fi
 
 # AD collector (module 7): only to the domain controllers set on the Integrations page, TCP 636 (LDAPS) and 389.
 # The addresses live in the nftables set "ad_dcs"; the root helper cs-firewall-sync updates it every minute and keeps
@@ -24,16 +26,19 @@ conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP, $CS_FGT_CONN_IP, $CS_
 ad_elements=""
 if [[ -f /etc/cybersentinel/ad-dcs.txt ]]; then
   ad_list=$(valid_dc_list < /etc/cybersentinel/ad-dcs.txt) || { warn "ad-dcs.txt invalid; starting with no DC allowed"; ad_list=""; }
-  [[ -n $ad_list ]] && ad_elements="elements = { $(paste -sd, - <<<"$ad_list") }"
+  if [[ -n $ad_list ]]; then ad_elements="elements = { $(paste -sd, - <<<"$ad_list") }"; fi
 fi
 
 # FortiGate and Clear NDR connectors (module 8): only to the address and port pairs set on the Integrations page,
 # TCP only. Same helper and state files as the AD list (/etc/cybersentinel/<set>.txt, "IP . PORT" per line).
+# Always returns 0: an empty list (no address set yet, e.g. Clear NDR not configured) is a normal state, and under
+# "set -e" a non-zero status here stopped the whole step without a message.
 lan_elements() { # set-name max
   local f=/etc/cybersentinel/$1.txt list
   [[ -f $f ]] || return 0
   list=$(sed 's/ \. / /' "$f" | valid_target_list "$2") || { warn "$f invalid; starting with no address allowed"; return 0; }
-  [[ -n $list ]] && echo "elements = { $(paste -sd, - <<<"$list") }"
+  if [[ -n $list ]]; then echo "elements = { $(paste -sd, - <<<"$list") }"; fi
+  return 0
 }
 fgt_elements=$(lan_elements fgt_targets 2)
 ndr_elements=$(lan_elements ndr_targets 1)

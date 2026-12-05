@@ -12,6 +12,7 @@ set -uo pipefail
 # shellcheck source=../lib/common.sh
 source /opt/cybersentinel/src/deploy/lib/common.sh 2>/dev/null || source "$(dirname "$(readlink -f "$0")")/../lib/common.sh"
 set +e
+trap - ERR
 state=/etc/cybersentinel/ad-dcs.txt
 log() { logger -t cs-firewall-sync "$*"; }
 
@@ -36,7 +37,7 @@ print("\n".join(sorted(out)))')
     elements=$(paste -sd, - <<<"$wanted")
     {
       echo "flush set inet cs_guard $set"
-      [[ -n $elements ]] && echo "add element inet cs_guard $set { $elements }"
+      if [[ -n $elements ]]; then echo "add element inet cs_guard $set { $elements }"; fi
     } | nft -f - || { log "nft update failed for $set; firewall unchanged"; return 1; }
     log "$label connector may now reach: ${elements:-nothing} (TCP)"
   fi
@@ -60,7 +61,7 @@ if [[ "$(sort <<<"$wanted" | sed '/^$/d')" != "$(sed '/^$/d' <<<"$current")" ]];
   elements=$(paste -sd, - <<<"$wanted")
   {
     echo "flush set inet cs_guard ad_dcs"
-    [[ -n $elements ]] && echo "add element inet cs_guard ad_dcs { $elements }"
+    if [[ -n $elements ]]; then echo "add element inet cs_guard ad_dcs { $elements }"; fi
   } | nft -f - || { log "nft update failed; firewall unchanged"; exit 1; }
   log "AD collector may now reach: ${elements:-no domain controller} (TCP 389, 636)"
 fi

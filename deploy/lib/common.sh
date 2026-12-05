@@ -2,6 +2,8 @@
 # shellcheck disable=SC2034  # variables are used by the scripts that source this file
 # Shared helpers for the phase 1 step scripts.
 set -Eeuo pipefail
+# Never stop silently: name the script, line and command that failed.
+trap 'printf "\033[1;31m[error]\033[0m %s line %s: \"%s\" failed (exit %s)\n" "${BASH_SOURCE[0]##*/}" "$LINENO" "$BASH_COMMAND" "$?" >&2' ERR
 
 CS_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CS_SITE_ENV=/etc/cybersentinel/site.env
