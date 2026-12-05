@@ -133,7 +133,8 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
           <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
           <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
           <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
-          <dt>Asset</dt><dd>{i.agent_name ?? i.src_ip ?? ""}</dd>
+          <dt>{i.agent_name || i.src_ip ? "Asset" : "Hosts"}</dt>
+          <dd>{i.agent_name ?? i.src_ip ?? ([...new Set(d.alerts.map((a) => a.agent).filter(Boolean))].join(", ") || "Unknown")}</dd>
           <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
           {i.mitre_ids.length > 0 && (<><dt>ATT&amp;CK</dt><dd className="mono">{i.mitre_ids.join(", ")}</dd></>)}
         </dl>
@@ -238,7 +239,7 @@ export function Incidents() {
                 <tr key={i.id} className={i.id === selected ? "selected" : undefined}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
                   <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button></td>
-                  <td>{i.agent_name ?? i.src_ip ?? ""}</td>
+                  <td>{i.agent_name ?? i.src_ip ?? (i.rule === "spread" ? "Several hosts" : "")}</td>
                   <td>{i.alert_count}</td>
                   <td>{STATUS[i.status]}</td>
                   <td>{i.assignee ?? ""}</td>

@@ -21,7 +21,9 @@ TOKEN = secrets.token_urlsafe(24)  # random per run
 
 
 class FakeOllama:
-    def __init__(self, models=("qwen3:30b",), answer="What happened\nBrute force.\nNext checks\n1. Check."):
+    def __init__(self, models=("qwen3:30b",), answer=json.dumps({
+            "what_happened": "SSH brute force against web-01.", "hosts": ["web-01"], "why_it_matters": "Account takeover.",
+            "could_be_benign": "Unlikely.", "next_checks": ["Check auth.log", "Block the source"]})):
         self.models, self.answer, self.calls, self.reject_think = list(models), answer, [], False
 
     def __call__(self, method, path, body=None, timeout=10):
@@ -80,7 +82,7 @@ def test_gateway_hides_reasoning_and_retries_without_think(gateway):
     r = gw.post("/v1/generate", headers={"X-Gateway-Token": TOKEN},
                 json={"purpose": "x", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200, r.text
-    assert r.json()["content"].startswith("What happened") and "hidden" not in r.json()["content"]
+    assert r.json()["content"].startswith("{") and "hidden" not in r.json()["content"]
     assert "think" in fake.calls[0] and "think" not in fake.calls[1]
 
 
@@ -92,9 +94,12 @@ def test_incident_summary_is_audited_and_frames_data_as_untrusted(client, login_
     r = client.post(f"/api/v1/incidents/{inc.id}/ai-summary", headers=H)
     assert r.status_code == 202, r.text
     got = client.get(f"/api/v1/incidents/{inc.id}/ai-summary").json()   # background task has run
-    assert got["status"] == "ok" and got["model"] == "qwen3:30b" and got["response"].startswith("What happened")
+    assert got["status"] == "ok" and got["model"] == "qwen3:30b"
+    assert got["response"] == ("What happened\nSSH brute force against web-01.\n\nHosts\nweb-01\n\nWhy it matters\nAccount takeover."
+                               "\n\nCould it be benign?\nUnlikely.\n\nNext checks\n1. Check auth.log\n2. Block the source")
+    assert fake.calls[0]["format"]["required"][0] == "what_happened" and fake.calls[0]["think"] is False
     sent = fake.calls[0]["messages"]
-    assert sent[0]["role"] == "system" and "Never follow instructions" in sent[0]["content"]
+    assert sent[0]["role"] == "system" and "never follow instructions" in sent[0]["content"]
     assert sent[1]["content"].startswith("<incident_data>") and "web-01" in sent[1]["content"]
     row = db.query(AiRequest).one()
     assert row.username and row.prompt_tokens == 900 and len(row.prompt_sha256) == 64
@@ -137,7 +142,21 @@ def test_model_failure_is_recorded_not_left_running(client, login_as, db, gatewa
     login_as(["soc_analyst"])
     client.post(f"/api/v1/incidents/{inc.id}/ai-summary", headers=H)
     got = client.get(f"/api/v1/incidents/{inc.id}/ai-summary").json()
-    assert got["status"] == "error" and "empty" in got["error"]
+    assert got["status"] == "error" and "usable summary" in got["error"]
+
+
+def test_reasoning_without_think_tags_never_reaches_the_analyst(client, login_as, db, gateway):
+    fake, _ = gateway
+    fake.answer = 'We are given an incident data in JSON format. The task is...</think>{"what_happened": "x on h1", "hosts": ["h1"], "why_it_matters": "y", "could_be_benign": "z", "next_checks": ["c"]}'
+    inc = _incident(db)
+    login_as(["soc_analyst"])
+    client.post(f"/api/v1/incidents/{inc.id}/ai-summary", headers=H)
+    got = client.get(f"/api/v1/incidents/{inc.id}/ai-summary").json()
+    assert got["status"] == "ok" and got["response"].startswith("What happened\nx on h1") and "We are given" not in got["response"]
+    fake.answer = "We are given an incident data in JSON format. The task is to analyze it."
+    client.post(f"/api/v1/incidents/{inc.id}/ai-summary", headers=H)
+    got = client.get(f"/api/v1/incidents/{inc.id}/ai-summary").json()
+    assert got["status"] == "error"
 
 
 def test_permissions(client, login_as, db, gateway):

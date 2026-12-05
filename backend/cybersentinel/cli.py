@@ -112,7 +112,7 @@ def ai_check() -> int:
         rid = row.id
     finally:
         db.close()
-    ai.run(rid, system="You are a health check. Follow the user's instruction exactly.")
+    ai.run(rid, system="/no_think\nYou are a health check. Follow the user's instruction exactly.", schema=None)
     db = _sessionmaker()()
     try:
         row = db.get(AiRequest, rid)

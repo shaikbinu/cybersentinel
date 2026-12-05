@@ -41,6 +41,9 @@ class GenerateIn(BaseModel):
     model: str | None = Field(default=None, max_length=128)
     messages: list[Message] = Field(min_length=1, max_length=8)
     max_tokens: int = Field(default=800, ge=16, le=4000)
+    # Optional JSON schema: Ollama then constrains the answer to it (structured output), which also keeps the
+    # model's reasoning out of the answer.
+    format: dict | None = None
 
 
 def _ollama(method: str, path: str, body: dict | None = None, timeout: float = 10) -> dict:
@@ -106,6 +109,8 @@ def generate(body: GenerateIn, x_gateway_token: str | None = Header(default=None
     req = {"model": model, "stream": False, "think": False,  # analysts need the answer, not the reasoning
            "messages": [m.model_dump() for m in body.messages],
            "options": {"temperature": 0.2, "num_predict": body.max_tokens}}
+    if body.format is not None:
+        req["format"] = body.format
     timeout = get_settings().ai_timeout_seconds
     try:
         try:
@@ -119,7 +124,10 @@ def generate(body: GenerateIn, x_gateway_token: str | None = Header(default=None
         raise HTTPException(502, f"model server answered {e.code}") from None
     except (OSError, ValueError) as e:
         raise HTTPException(504, f"model call failed: {type(e).__name__}") from None
-    content = _THINK.sub("", str((r.get("message") or {}).get("content", ""))).strip()
+    content = _THINK.sub("", str((r.get("message") or {}).get("content", "")))
+    if "</think>" in content:  # reasoning without an opening tag (some chat templates add it themselves)
+        content = content.rsplit("</think>", 1)[1]
+    content = content.strip()
     return {
         "model": model,
         "content": content[:20_000],
