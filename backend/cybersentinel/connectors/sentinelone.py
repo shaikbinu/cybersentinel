@@ -39,7 +39,7 @@ MAX_PAGES = 10
 MAX_RAW = 16 * 1024
 BACKFILL = timedelta(hours=24)
 AGENTS_EVERY = 15 * 60
-_last_agents = [0.0]
+_last_agents: list[float | None] = [None]   # monotonic time of the last agent pass (None: not yet)
 
 
 def base_url(db: Session) -> str:
@@ -202,7 +202,7 @@ def poll(db: Session, creds: dict) -> dict:
         cur = max(stamps)
     detail: dict[str, Any] = {"new_alerts": new, "threats_read": len(threats), "cursor": cur.isoformat(),
                               "console": base}
-    if time.monotonic() - _last_agents[0] >= AGENTS_EVERY:
+    if _last_agents[0] is None or time.monotonic() - _last_agents[0] >= AGENTS_EVERY:
         detail["agents"] = pull_agents(db, base, token)
         _last_agents[0] = time.monotonic()
     elif prev and (prev.detail or {}).get("agents") is not None:
