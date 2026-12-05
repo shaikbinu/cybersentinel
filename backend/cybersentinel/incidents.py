@@ -295,6 +295,59 @@ def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                                   "and check for a successful sign-in.", alerts=rs)
 
 
+def m365_accounts(db: Session, now: datetime) -> Iterable[Finding]:
+    """One incident per Microsoft 365 account per day when, within 24 hours, the account is under attempt (failures
+    from 3+ outside addresses or 2+ countries, a smart lockout or an Entra block of a malicious address), when an
+    emergency (never-use) account is used at all, or when a suspicious successful sign-in was flagged. Medium for
+    attempts; high when a success followed or for an emergency account; critical when a flagged success is critical.
+    Reads 24 hours from the database (the incident pass otherwise looks at the last two hours)."""
+    from .connectors import m365
+    rows = list(db.execute(select(Alert).where(
+        Alert.source == "m365", Alert.ts >= now - timedelta(hours=24), Alert.rule_groups.any("signin"),
+        Alert.rule_id != "m365-signin-old", noise.visible())).scalars())
+    org = m365.org_addresses(db)
+    by: dict[str, list[Alert]] = defaultdict(list)
+    for a in rows:
+        u = str((a.raw or {}).get("user") or "").lower()
+        if u:
+            by[u].append(a)
+    for user, rs in by.items():
+        fails = [a for a in rs if "authentication_failed" in (a.rule_groups or [])]
+        oks = [a for a in rs if "authentication_success" in (a.rule_groups or []) and a.level >= 10]
+        never = [a for a in rs if "never_use_account" in (a.rule_groups or [])
+                 or "basis_neveruse" in (a.rule_groups or [])]
+        why = m365.account_pattern([{"src_ip": a.src_ip, "country": (a.raw or {}).get("country"),
+                                     "code": (a.raw or {}).get("errorCode"),
+                                     "reason": (a.raw or {}).get("failureReason") or (a.raw or {}).get("reason"),
+                                     "org": a.src_ip in org} for a in fails])
+        if not (why or oks or never):
+            continue
+        ref = external_ref(user)
+        top = max((a.level for a in oks), default=0)
+        severity = "critical" if top >= 12 else "high" if oks or never else "medium"
+        countries = sorted({str((a.raw or {}).get("country")) for a in fails if (a.raw or {}).get("country")})
+        addrs = {a.src_ip for a in fails if a.src_ip}
+        if never:
+            title = f"Emergency (never-use) Microsoft 365 account used: {len(never)} sign-in(s) (ref {ref})"
+        elif oks:
+            title = f"Suspicious successful Microsoft 365 sign-in for one account (ref {ref})"
+        else:
+            title = (f"Sign-in attempts on one Microsoft 365 account: {len(fails)} failures from {len(addrs)} "
+                     f"address(es) in {len(countries) or 'unknown'} countr{'y' if len(countries) == 1 else 'ies'} "
+                     f"(ref {ref})")
+        facts = [f"{len(fails)} failed sign-in(s) from {len(addrs)} address(es)"
+                 + (f" in {', '.join(countries[:8])}" if countries else "")]
+        facts += why
+        facts += [f"flagged success: {(a.raw or {}).get('basis', [{}])[0].get('text', a.rule_description)}"
+                  for a in oks[:3]]
+        if not oks:
+            facts.append("no suspicious successful sign-in seen for this account")
+        yield Finding(rule="m365_account", key=f"m365_account:{ref}:{now.date().isoformat()}", severity=severity,
+                      agent_name="Microsoft 365", src_ip=(oks[0].src_ip if oks else None), title=title,
+                      summary="Correlation (24 hours, one account; the account is in the alerts' data): "
+                              + "; ".join(facts) + ".", alerts=sorted(rs, key=lambda a: a.ts))
+
+
 def external_ref(value: str) -> str:
     import hashlib
     return hashlib.sha256(value.encode()).hexdigest()[:8]
@@ -338,6 +391,9 @@ CORRELATION_RULES = {
                      "low when the firewall blocked them all"),
     "cloud_spray": ("Microsoft 365 failed sign-ins within 30 minutes: one address against 5+ accounts, or one account "
                     "10+ times from 3+ addresses"),
+    "m365_account": ("Microsoft 365, one account within 24 hours: failures from 3+ outside addresses or 2+ "
+                     "countries, a smart lockout, an Entra block of a malicious address, a flagged successful "
+                     "sign-in, or any use of an emergency account"),
     "web_threat": ("An internal host and malicious web sites within an hour: any visit let through, 3+ different "
                    "blocked sites, or 20+ blocked requests to one site"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
@@ -386,7 +442,7 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
     else:
         if SEVERITY_RANK[f.severity] > SEVERITY_RANK[inc.severity]:
             inc.severity = f.severity
-        if f.rule == "web_threat":      # the verdict can change (a visit let through): keep title and summary current
+        if f.rule in ("web_threat", "m365_account"):   # the verdict can change: keep title and summary current
             inc.title, inc.summary = f.title[:300], f.summary[:1000]
     db.execute(insert(IncidentAlert).values([{"incident_id": inc.id, "alert_id": a.id} for a in fresh])
                .on_conflict_do_nothing())
@@ -514,7 +570,8 @@ def run(db: Session, now: datetime | None = None) -> dict:
     from .intel import Matcher
     matcher = Matcher.load(db)
     cleaned = consolidate(db, matcher, now)
-    for f in findings(alerts, now, matcher):
+    # Per-account Microsoft 365 first, so its alerts stay together (an alert joins one incident)
+    for f in [*m365_accounts(db, now), *findings(alerts, now, matcher)]:
         inc, created = _apply(db, f, now, matcher)
         if inc is not None:
             opened += created

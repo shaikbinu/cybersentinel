@@ -77,7 +77,10 @@ FAILS_FOR_ACCOUNT = 5          # failures of the same account within WINDOW
 SPRAY_ACCOUNTS = 5             # different accounts failing from one address within WINDOW
 ORG_MIN_ACCOUNTS = 5           # accounts that signed in from one address: the organisation's own (shared NAT)
 ORG_DAYS = 30
-LEARNING = timedelta(days=7)   # "new country" needs a week of history first
+LEARNING = timedelta(days=7)
+ATTACK_WINDOW = timedelta(hours=24)  # slow, distributed attempts on one account
+TRAVEL = timedelta(hours=2)          # two countries for one account within this time: impossible travel
+NEVER_USE_DEFAULT = "emergency, breakglass, break-glass, break.glass"   # "new country" needs a week of history first
 KEEP_SEEN = timedelta(days=90)
 SUCCESS_SELECT = ("id,createdDateTime,userPrincipalName,ipAddress,location,status,appDisplayName,clientAppUsed,"
                   "riskLevelDuringSignIn,riskEventTypes_v2,riskState,conditionalAccessStatus")
@@ -197,8 +200,12 @@ def normalise_signin(s: dict) -> dict | None:
         return None
     loc = s.get("location") if isinstance(s.get("location"), dict) else {}
     what, level = FAIL_CODES[code]
+    if malicious_block(code, st.get("failureReason")):
+        what = "blocked by Entra ID, address with malicious activity"
     raw = {"user": s.get("userPrincipalName"), "app": s.get("appDisplayName"), "client": s.get("clientAppUsed"),
-           "errorCode": code, "reason": REASONS[code], "failureReason": clean(st.get("failureReason"), 200),
+           "errorCode": code,
+           "reason": "blocked: malicious address" if malicious_block(code, st.get("failureReason")) else REASONS[code],
+           "failureReason": clean(st.get("failureReason"), 200),
            "mfa": mfa_result(code, st), "country": loc.get("countryOrRegion"), "city": loc.get("city"),
            "userAgent": clean(s.get("userAgent"), 300), "conditionalAccess": s.get("conditionalAccessStatus")}
     return {"source": NAME, "external_id": clean(f"signin:{s['id']}", 200), "ts": ts, "level": level,
@@ -209,6 +216,109 @@ def normalise_signin(s: dict) -> dict | None:
             "agent_id": None, "agent_name": DEVICE, "agent_ip": None,
             "src_ip": clean(s.get("ipAddress"), 64) or None, "location": clean(s.get("appDisplayName"), 300) or None,
             "raw": raw}
+
+
+# Directory audit log (AuditLog.Read.All): changes worth a look. activity name -> (rule, level, title)
+PRIVILEGED = ("global administrator", "privileged role administrator", "privileged authentication administrator",
+              "security administrator", "exchange administrator", "sharepoint administrator", "user administrator",
+              "application administrator", "cloud application administrator", "hybrid identity administrator",
+              "authentication administrator", "conditional access administrator", "intune administrator")
+AUDIT_RULES = {
+    "consent to application": ("m365-dir-consent", 10, "Consent given to an application"),
+    "add app role assignment to service principal": ("m365-dir-appperm", 10,
+                                                     "Application permission granted to an app"),
+    "add delegated permission grant": ("m365-dir-oauthgrant", 8, "Delegated (OAuth) permission granted to an app"),
+    "add application": ("m365-dir-newapp", 7, "Application registered"),
+    "add service principal credentials": ("m365-dir-spcred", 10, "Credential added to an app's service principal"),
+    "update application – certificates and secrets management ": ("m365-dir-appsecret", 10,
+                                                                  "Secret or certificate added to an application"),
+    "add conditional access policy": ("m365-dir-ca-add", 10, "Conditional Access policy added"),
+    "update conditional access policy": ("m365-dir-ca-update", 10, "Conditional Access policy changed"),
+    "delete conditional access policy": ("m365-dir-ca-delete", 12, "Conditional Access policy deleted"),
+    "disable strong authentication": ("m365-dir-mfa-off", 10, "Per-user MFA turned off for a user"),
+    "user deleted security info": ("m365-dir-mfa-del", 8, "A user removed an MFA method"),
+    "admin deleted security info": ("m365-dir-mfa-admdel", 8, "An administrator removed a user's MFA method"),
+    "admin registered security info": ("m365-dir-mfa-admreg", 8, "An administrator registered an MFA method for a "
+                                                                 "user"),
+    "user registered security info": ("m365-dir-mfa-reg", 4, "A user registered an MFA method"),
+    "reset user password": ("m365-dir-pwreset", 7, "An administrator reset a user's password"),
+    "reset password (by admin)": ("m365-dir-pwreset", 7, "An administrator reset a user's password"),
+    "invite external user": ("m365-dir-guest", 8, "Guest user invited"),
+    "add user": ("m365-dir-useradd", 5, "User created"),
+    "delete user": ("m365-dir-userdel", 5, "User deleted"),
+    "register device": ("m365-dir-device", 4, "Device registered"),
+    "add device": ("m365-dir-device", 4, "Device added"),
+    "set domain authentication": ("m365-dir-federation", 12, "Domain authentication (federation) changed"),
+    "set federation settings on domain": ("m365-dir-federation", 12, "Domain federation settings changed"),
+    "add partner to company": ("m365-dir-partner", 10, "Partner (delegated admin) added to the tenant"),
+}
+
+
+def normalise_audit(e: dict) -> dict | None:
+    """A directory audit event that matters for security (AUDIT_RULES, role assignments); routine ones: None.
+    Who did it and to whom are in the data, never in the title."""
+    ts = _ts(e.get("activityDateTime"))
+    act = str(e.get("activityDisplayName") or "")
+    if ts is None or not e.get("id"):
+        return None
+    targets = [t for t in e.get("targetResources") or [] if isinstance(t, dict)]
+    role = None
+    for t in targets:
+        for m in t.get("modifiedProperties") or []:
+            if isinstance(m, dict) and m.get("displayName") == "Role.DisplayName":
+                role = clean(str(m.get("newValue") or "").strip('"[]'), 80)
+    low = act.lower()
+    if low.startswith(("add member to role", "add eligible member to role")):
+        r = (role or "").lower()
+        level = 12 if r in PRIVILEGED[:3] else 10 if r in PRIVILEGED else 6
+        rule, title = "m365-dir-role", f"Directory role assigned: {role or 'unknown role'}"
+        if "eligible" in low:
+            title += " (eligible, PIM)"
+    elif low in AUDIT_RULES:
+        rule, level, title = AUDIT_RULES[low]
+    else:
+        return None
+    if str(e.get("result") or "").lower() not in ("success", ""):
+        level = min(level, 4)
+        title += f" ({e.get('result')})"
+    ini = e.get("initiatedBy") if isinstance(e.get("initiatedBy"), dict) else {}
+    by_user = ini.get("user") if isinstance(ini.get("user"), dict) else {}
+    by_app = ini.get("app") if isinstance(ini.get("app"), dict) else {}
+    return {"source": NAME, "external_id": clean(f"audit:{e['id']}", 200), "ts": ts, "level": level,
+            "severity": _sev(level), "rule_id": rule[:32], "rule_description": clean(f"Entra ID: {title}", 300),
+            "rule_groups": ["m365", "directory_audit", clean(e.get("category"), 32).lower() or "other"],
+            "mitre_ids": ["T1098"] if rule in ("m365-dir-role", "m365-dir-spcred", "m365-dir-appsecret",
+                                                "m365-dir-appperm") else [],
+            "mitre_tactics": [], "agent_id": None, "agent_name": DEVICE, "agent_ip": None,
+            "src_ip": _valid_ip(by_user.get("ipAddress")), "location": clean(act, 300),
+            "raw": {"activity": act, "category": e.get("category"), "result": e.get("result"),
+                    "reason": clean(e.get("resultReason"), 200), "role": role,
+                    "by": clean(by_user.get("userPrincipalName") or by_app.get("displayName"), 128) or None,
+                    "user": clean(next((t.get("userPrincipalName") for t in targets if t.get("userPrincipalName")),
+                                       None), 128) or None,
+                    "targets": [clean(t.get("userPrincipalName") or t.get("displayName"), 128) for t in targets
+                                if t.get("userPrincipalName") or t.get("displayName")][:5]}}
+
+
+def posture_changes(old: dict, new: dict) -> list[dict]:
+    """Alerts when MFA enforcement got weaker between two posture snapshots (security defaults, CA policies)."""
+    out = []
+    o_ca, n_ca = old.get("conditional_access") or {}, new.get("conditional_access") or {}
+    pairs = [("security_defaults", old.get("security_defaults"), new.get("security_defaults"),
+              "Security defaults were turned off"),
+             ("mfa_all_users", o_ca.get("mfa_all_users"), n_ca.get("mfa_all_users"),
+              "The Conditional Access policy requiring MFA for all users was turned off or removed"),
+             ("blocks_legacy_auth", o_ca.get("blocks_legacy_auth"), n_ca.get("blocks_legacy_auth"),
+              "The Conditional Access policy blocking legacy authentication was turned off or removed")]
+    for key, was, now_, title in pairs:
+        if was is True and now_ is False:
+            ts = _ts(new.get("at")) or datetime.now(UTC)
+            out.append({"source": NAME, "external_id": f"posture:{key}:{_iso(ts)}", "ts": ts, "level": 12,
+                        "severity": _sev(12), "rule_id": "m365-posture-weaker",
+                        "rule_description": f"Entra ID: {title}", "rule_groups": ["m365", "posture"],
+                        "mitre_ids": ["T1556"], "mitre_tactics": [], "agent_id": None, "agent_name": DEVICE,
+                        "agent_ip": None, "src_ip": None, "location": None, "raw": {"check": key}})
+    return out
 
 
 # -- Organisation addresses and the per-account baseline ---------------------------------------------------------------
@@ -267,7 +377,50 @@ def _valid_ip(v: Any) -> str | None:
         return None
 
 
-def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | None = None) -> list[dict]:
+def malicious_block(code: Any, reason: Any) -> bool:
+    """Error 50053 is both smart lockout and Entra blocking an address with malicious activity."""
+    return code == 50053 and "malicious" in str(reason or "").lower()
+
+
+def account_pattern(fails: list[dict]) -> list[str]:
+    """Why a set of failed sign-ins of ONE account (24 hours) looks like an attempt on it, or [] if it does not.
+    Each item: src_ip, country, code, reason, org (True when from an organisation address). Failures from the
+    organisation's own addresses (users mistyping) do not count."""
+    ext = [f for f in fails if not f.get("org")]
+    addrs = {f["src_ip"] for f in ext if f.get("src_ip")}
+    countries = {f["country"] for f in ext if f.get("country")}
+    why = []
+    if len(addrs) >= 3:
+        why.append(f"failures from {len(addrs)} different outside addresses")
+    if len(countries) >= 2:
+        why.append(f"failures from {len(countries)} countries ({', '.join(sorted(countries)[:6])})")
+    blocked = sum(malicious_block(f.get("code"), f.get("reason")) for f in ext)
+    locked = sum(f.get("code") == 50053 for f in ext) - blocked
+    if locked:
+        why.append(f"{locked} smart lockout(s)")
+    if blocked:
+        why.append(f"{blocked} sign-in(s) blocked by Entra as coming from a malicious address")
+    return why
+
+
+def never_use_patterns(s: dict) -> list[str]:
+    v = s.get("never_use_accounts")
+    return [p.strip().lower() for p in str(NEVER_USE_DEFAULT if v is None else v).split(",") if p.strip()]
+
+
+def is_never_use(upn: Any, patterns: list[str]) -> bool:
+    """An emergency (break-glass) account: kept for when everything else fails, so it never signs in normally."""
+    local = str(upn or "").lower().split("@")[0]
+    return bool(local) and any(p in local if "@" not in p else p == str(upn).lower() for p in patterns)
+
+
+def mfa_satisfied(x: dict) -> bool:
+    st = x.get("status") if isinstance(x.get("status"), dict) else {}
+    return "mfa" in str(st.get("additionalDetails") or "").lower()
+
+
+def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | None = None,
+                    admins: set | None = None) -> list[dict]:
     """Record successful sign-ins in the per-account baseline and return the suspicious ones as alert rows (at most
     one per account, address and day). Each alert carries the facts it was judged on (raw.facts)."""
     now = now or datetime.now(UTC)
@@ -295,13 +448,26 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
     org = org_addresses(db, s, batch)
     by_acct: dict[str, list] = defaultdict(list)
     by_ip: dict[str, list] = defaultdict(list)
-    for ts, ip, user in db.execute(select(Alert.ts, Alert.src_ip, Alert.raw["user"].astext).where(
+    tried: dict[str, list] = defaultdict(list)
+    for ts, ip, user, code, reason, country in db.execute(select(
+            Alert.ts, Alert.src_ip, Alert.raw["user"].astext, Alert.raw["errorCode"].astext,
+            Alert.raw["failureReason"].astext, Alert.raw["country"].astext).where(
             Alert.source == NAME, Alert.rule_groups.any("authentication_failed"),
-            Alert.ts >= succ[0][0] - WINDOW, Alert.ts <= succ[-1][0])):
+            Alert.ts >= succ[0][0] - ATTACK_WINDOW, Alert.ts <= succ[-1][0])):
         u = str(user or "").lower()
+        tried[u].append({"ts": ts, "src_ip": ip, "country": country, "code": int(code) if str(code).isdigit() else None,
+                         "reason": reason, "org": ip in org})
+        if ts < succ[0][0] - WINDOW:
+            continue
         by_acct[u].append((ts, ip))
         if ip:
             by_ip[ip].append((ts, u))
+    nev = never_use_patterns(s)
+    last: dict[str, tuple] = {}             # account -> (time, country) of its latest earlier success
+    for acct, rows in seen.items():
+        for country, _f, ls, _n in rows.values():
+            if country and (acct not in last or ls > last[acct][0]):
+                last[acct] = (ls, country)
     out: dict[str, dict] = {}
     for ts, acct, ip, x in succ:
         prior = seen[acct]
@@ -319,7 +485,14 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
                  "accounts_failing_from_address_1h": len(sprayed), "address_new_for_account": ip not in prior,
                  "countries_before": countries[:10], "organisation_address": org_why,
                  "risk_level": risk or None, "risk_events": events[:10], "baseline_learning": learning}
+        attempt = account_pattern([f for f in tried.get(acct, []) if ts - ATTACK_WINDOW <= f["ts"] <= ts])
+        mfa_ok = mfa_satisfied(x)
+        prev = last.get(acct)
+        facts.update(attempts_on_account_24h=attempt, mfa_satisfied=mfa_ok, previous_success=(
+            {"time": prev[0].isoformat(), "country": prev[1]} if prev else None))
         basis = []
+        if is_never_use(acct, nev):
+            basis.append(("neveruse", 12, "Microsoft 365 sign-in succeeded for an emergency (never-use) account"))
         if risk in ("medium", "high") or events:
             what = ("from an anonymising service (Tor or anonymous proxy)" if "anonymizedIPAddress" in events
                     else f"with an Entra ID risk detection ({', '.join(events) or risk + ' risk'})")
@@ -330,14 +503,29 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
         if not org_why and len(own) >= FAILS_FOR_ACCOUNT and ip not in prior:
             basis.append(("afterfail", 12, f"Microsoft 365 sign-in succeeded after {len(own)} failed sign-ins for "
                                            f"the same account within 1 hour, from an address new for it ({ip})"))
+        if not org_why and attempt:
+            lvl = 10 if mfa_ok else 12
+            basis.append(("afterattack", lvl, "Microsoft 365 sign-in succeeded from an outside address after attempts "
+                                              f"on the same account in 24 hours ({'; '.join(attempt)}), MFA "
+                                              + ("satisfied" if mfa_ok else "not satisfied")))
+        if not org_why and acct in (admins or set()):
+            basis.append(("admin", 10, f"Microsoft 365 sign-in by a Global Administrator from an outside address "
+                                       f"({ip}{', ' + country if country else ''})"))
+        if (prev and country and prev[1] != country and timedelta(0) <= ts - prev[0] < TRAVEL and not org_why):
+            mins = int((ts - prev[0]).total_seconds() // 60)
+            basis.append(("travel", 10, f"Microsoft 365 sign-ins for one account from {prev[1]} and {country} "
+                                        f"{mins} minutes apart (impossible travel, or a VPN)"))
         if not org_why and not learning and prior and country and country not in countries:
             basis.append(("newcountry", 10, f"Microsoft 365 sign-in succeeded from a country new for that account "
                                             f"({country}, before: {', '.join(countries[:5])})"))
+        if country:
+            last[acct] = (ts, country)
         p = prior.get(ip)
         prior[ip] = [country or (p[0] if p else None), min(p[1], ts) if p else ts, max(p[2], ts) if p else ts,
                      (p[3] if p else 0) + 1]
         if not basis:
             continue
+        basis.sort(key=lambda b: -b[1])
         key = f"signin-ok:{lan.external_id(acct, ip, ts.date().isoformat())}"
         level = max(b[1] for b in basis)
         if key in out and out[key]["level"] >= level:
@@ -349,7 +537,7 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
             "rule_id": f"m365-signin-{ids[0]}", "rule_description": clean(basis[0][2], 300),
             "rule_groups": ["m365", "signin", "authentication_success", *(f"basis_{b}" for b in ids)],
             "mitre_ids": ["T1078", *(["T1110.003"] if "spray" in ids else []),
-                          *(["T1110"] if "afterfail" in ids else [])],
+                          *(["T1110"] if {"afterfail", "afterattack"} & set(ids) else [])],
             "mitre_tactics": [], "agent_id": None, "agent_name": DEVICE, "agent_ip": None, "src_ip": ip,
             "location": clean(x.get("appDisplayName"), 300) or None,
             "raw": {"user": acct, "app": x.get("appDisplayName"), "client": x.get("clientAppUsed"), "errorCode": 0,
@@ -494,6 +682,8 @@ def posture(token: str) -> dict:
         rs = _list(token, "/directoryRoles", {"$expand": "members"}, pages=2)
         ga = next((r for r in rs if r.get("roleTemplateId") == "62e90394-69f5-4237-9190-012177145e10"), None)
         return {"global_admins": len((ga or {}).get("members") or []),
+                "global_admin_upns": sorted(str(m.get("userPrincipalName")).lower() for m in (ga or {}).get("members")
+                                            or [] if m.get("userPrincipalName"))[:50],
                 "privileged_roles": {clean(r.get("displayName"), 64): len(r.get("members") or []) for r in rs
                                      if r.get("members")}}
 
@@ -527,12 +717,13 @@ def poll(db: Session, creds: dict) -> dict:
         ("alerts", "/security/alerts_v2", "createdDateTime", normalise_alert, ""),
         ("risk", "/identityProtection/riskDetections", "detectedDateTime", normalise_risk, ""),
         ("signins", "/auditLogs/signIns", "createdDateTime", normalise_signin, " and status/errorCode ne 0"),
+        ("audits", "/auditLogs/directoryAudits", "activityDateTime", normalise_audit, ""),
     ]
     for key, path, field, norm, extra in feeds:
         since = max(_ts(cursors.get(key)) or floor, floor - timedelta(days=1))
         try:
             items = _list(token, path, {"$filter": f"{field} ge {_iso(since)}{extra}", "$top": "500"
-                                        if key == "signins" else "100"})
+                                        if key in ("signins", "audits") else "100"})
         except NotPermitted as e:
             skipped.append(f"{key}: {e}")
             continue
@@ -542,9 +733,15 @@ def poll(db: Session, creds: dict) -> dict:
         rows = [r for r in (norm(x) for x in items) if r]
         if key == "signins":
             org = org_addresses(db, s)
+            nev = never_use_patterns(s)
             for r in rows:
                 if r["src_ip"] in org:
                     r["rule_groups"].append("org_address")
+                if is_never_use(r["raw"].get("user"), nev):
+                    r["rule_groups"].append("never_use_account")
+                    r.update(level=10, severity=_sev(10), rule_id="m365-signin-neveruse",
+                             rule_description=f"Sign-in attempt on an emergency (never-use) Microsoft 365 account "
+                                              f"failed: {r['raw']['reason']}")
         new += lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
         db.commit()
         stamps = [t for t in (_ts(x.get(field)) for x in items) if t]
@@ -558,7 +755,8 @@ def poll(db: Session, creds: dict) -> dict:
                 "$filter": f"createdDateTime ge {_iso(since)} and status/errorCode eq 0", "$top": "1000",
                 "$select": SUCCESS_SELECT}, pages=20)
             read += len(items)
-            new += lan.store_alerts(db, judge_successes(db, items, s))
+            admins = set(((pd.get("posture") or {}).get("roles") or {}).get("global_admin_upns") or [])
+            new += lan.store_alerts(db, judge_successes(db, items, s, admins=admins))
             db.commit()
             stamps = [t for t in (_ts(x.get("createdDateTime")) for x in items) if t]
             if stamps:
@@ -567,14 +765,17 @@ def poll(db: Session, creds: dict) -> dict:
             db.rollback()
             log.warning("m365: success check skipped: %s", e)
     if len(skipped) == len(feeds):
-        raise PermissionError("the app may read none of: security alerts, risk detections, sign-in logs. Grant the "
-                              "permissions (admin consent) listed on the card. " + "; ".join(skipped)[:300])
+        raise PermissionError("the app may read none of: security alerts, risk detections, sign-in logs, audit "
+                              "logs. Grant the permissions (admin consent) listed on the card. "
+                              + "; ".join(skipped)[:300])
     detail: dict[str, Any] = {"new_alerts": new, "items_read": read, "cursors": cursors, "skipped": skipped,
                               "last_poll": datetime.now(UTC).isoformat(), "tenant": s.get("tenant_id")}
     if _last_posture[0] is None or time.monotonic() - _last_posture[0] >= POSTURE_EVERY:
         try:
             detail["posture"] = posture(token)
             _last_posture[0] = time.monotonic()
+            new += lan.store_alerts(db, posture_changes(pd.get("posture") or {}, detail["posture"]))
+            db.commit()
         except ServiceError as e:
             log.warning("m365: posture skipped: %s", e)
     if "posture" not in detail and pd.get("posture"):
@@ -611,7 +812,8 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
             ("security alerts", "/security/alerts_v2", {"$top": "1"}),
             ("risk detections", "/identityProtection/riskDetections", {"$top": "1"}),
             ("sign-in logs", "/auditLogs/signIns", {"$top": "1", "$filter": f"createdDateTime ge {since}"}),
-            ("Conditional Access", "/identity/conditionalAccess/policies", {"$top": "1"})):
+            ("Conditional Access", "/identity/conditionalAccess/policies", {"$top": "1"}),
+            ("directory audit log", "/auditLogs/directoryAudits", {"$top": "1"})):
         try:
             _list(token, path, params, pages=1)
             checks.append(label)

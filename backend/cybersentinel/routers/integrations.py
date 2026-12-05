@@ -240,6 +240,12 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                     raise Problem(400, f"The {f.label} is a GUID, for example 0a1b2c3d-1111-2222-3333-444455556666")
             if k.name == "m365" and f.key == "org_addresses" and v:
                 v = _org_addresses(v)
+            if k.name == "m365" and f.key == "never_use_accounts" and v:
+                parts = [x.strip().lower() for x in v.split(",") if x.strip()]
+                if len(parts) > 20 or not all(re.fullmatch(r"[a-z0-9._@'-]{3,128}", x) for x in parts):
+                    raise Problem(400, "Enter at most 20 account addresses or name words (3+ characters), "
+                                       "comma-separated")
+                v = ", ".join(parts)
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
             if k.name == "active_directory" and f.key == "dcs":

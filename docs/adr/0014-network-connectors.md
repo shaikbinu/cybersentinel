@@ -80,5 +80,23 @@ Only security-relevant entries become alerts; the rest stays on the device:
   Identity Security lists every failed sign-in (account, address, country, reason, client, MFA, whether the account
   signed in afterwards), exportable as CSV (audited). Directory sync accounts (Sync_*) are labelled, not counted as
   administrators without MFA.
+- Slow attempts (5 Dec, after SB's table showed lockouts from DE/BR/US on one account over hours): correlation
+  m365_account reads 24 hours from the database (the incident pass otherwise looks at 2 hours) and opens one incident
+  per account per day: medium for failures from 3+ outside addresses or 2+ countries, a smart lockout outside the
+  organisation's addresses, or an Entra block of a malicious address (50053 with that reason); high when a flagged
+  success follows or for an emergency account; critical when a flagged success is critical. A success from an
+  outside address after such attempts is critical without MFA, high with MFA satisfied (status.additionalDetails).
+  Also flagged: any sign-in of an emergency (never-use) account (list on the card, default names containing
+  emergency or breakglass), a Global Administrator signing in from an outside address, and two countries for one
+  account within 2 hours (impossible travel, or a VPN).
+- Directory audit log (AuditLog.Read.All, no extra permission): role assignments (Global, Privileged Role and
+  Privileged Authentication Administrator critical, other admin roles high), app consent, application permissions,
+  new app secrets or service principal credentials, Conditional Access added, changed or deleted, per-user MFA off,
+  MFA methods removed or set by an administrator, admin password resets, guest invitations, federation and partner
+  changes; user creation, MFA registration and device registration are kept at low levels for context. A posture
+  snapshot that is weaker than the previous one (security defaults off, the MFA or legacy-auth policy gone) is a
+  critical alert.
+- Not yet (needs Office 365 Management APIs > ActivityFeed.Read, host manage.office.com): mailbox inbox rules and
+  forwarding, mailbox permissions, SharePoint/OneDrive downloads and sharing.
 - User principal names are data, never titles. Correlation cloud_spray: one address against 5+ accounts (high) or
   one account 10+ failures from 3+ addresses (medium) within 30 minutes.

@@ -68,6 +68,9 @@ def test_poll_reads_graph_skips_unlicensed_parts_and_flags_a_success_after_failu
             return 403, json.dumps({"error": {"message": "requires Entra ID P2"}}).encode()
         if "/security/alerts_v2" in url:
             return 200, json.dumps({"value": []}).encode()
+        if "/auditLogs/directoryAudits" in url:
+            return 200, json.dumps({"value": [{"id": "d1", "activityDateTime": _iso(), "activityDisplayName": "Update user",
+                                               "result": "success"}]}).encode()
         if "/auditLogs/signIns" in url and "errorCode+eq+0" in url:
             return 200, json.dumps({"value": [signin("203.0.113.9", "user3@corp.example", code=0, minutes=0)]}).encode()
         if "/auditLogs/signIns" in url:
@@ -94,11 +97,13 @@ def test_poll_reads_graph_skips_unlicensed_parts_and_flags_a_success_after_failu
     assert d["posture"]["mfa"]["admins_without_mfa"] == ["admin@corp.example"] and d["posture"]["roles"]["global_admins"] == 1
     incidents.run(db)
     rules = {i.rule for i in db.query(Incident).all()}
-    assert {"cloud_spray", "high_level"} <= rules                      # spraying 6 accounts + the success (level 12)
+    assert {"cloud_spray", "m365_account"} <= rules                    # spraying 6 accounts + the account that signed in
     ok = db.query(Alert).filter(Alert.rule_groups.any("authentication_success")).one()
     assert ok.rule_id == "m365-signin-spray" and ok.raw["facts"]["accounts_failing_from_address_1h"] == 6
     spray = db.query(Incident).filter(Incident.rule == "cloud_spray").one()
     assert spray.severity == "high" and "user0" not in spray.title + spray.summary
+    acct = db.query(Incident).filter(Incident.rule == "m365_account").one()
+    assert acct.severity == "critical" and "user3" not in acct.title + acct.summary
 
 
 def test_identity_page(db, client, login_as):
@@ -280,3 +285,93 @@ def test_incident_evidence_is_counts_and_rows_only(db):
     assert e["failed_signins"] == 3 and e["accounts"] == 3 and e["addresses"] == [EXT] and e["countries"] == ["NL"]
     assert e["failure_reasons"] == {"wrong password": 3} and e["lockouts"] == 0 and len(e["rows"]) == 3
     assert m365.evidence([]) is None
+
+
+def fail_at(ip, user, minutes, code=50126, country="BR", reason="x"):
+    raw = signin(ip, user, code=code, minutes=minutes)
+    raw["status"]["failureReason"] = reason
+    raw["location"] = {"countryOrRegion": country}
+    return m365.normalise_signin(raw)
+
+
+def test_slow_attempts_on_one_account_open_one_incident_then_escalate_on_success(db):
+    """The itsupport@ case: lockouts from several countries spread over hours, below the 30-minute rules."""
+    m365.judge_successes(db, [ok(NAT, f"staff{i}@corp.example", minutes=900) for i in range(6)], {})   # learn the office
+    lan.store_alerts(db, [fail_at("185.220.101.3", "itsupport@corp.example", 600, 50053, "DE", "The account is locked"),
+                          fail_at("177.10.1.1", "itsupport@corp.example", 400, 50126, "BR"),
+                          fail_at("2a12:bec4:1b74:ab70::1", "itsupport@corp.example", 200, 50053, "US",
+                                  "Sign-in was blocked because it came from an IP address with malicious activity"),
+                          fail_at(NAT, "staff1@corp.example", 100, 50053, "AE", "locked")])           # office lockout: normal
+    db.commit()
+    blocked = db.query(Alert).filter(Alert.raw["errorCode"].astext == "50053", Alert.src_ip == "2a12:bec4:1b74:ab70::1").one()
+    assert blocked.raw["reason"] == "blocked: malicious address"
+    incidents.run(db)
+    inc = db.query(Incident).filter(Incident.rule == "m365_account").one()               # staff1 has none
+    assert inc.severity == "medium" and "itsupport" not in inc.title + inc.summary and "3 address(es)" in inc.title
+    assert "smart lockout" in inc.summary and "malicious address" in inc.summary
+    # a success from an outside address without MFA: critical, same incident
+    rows = m365.judge_successes(db, [ok("45.9.20.1", "itsupport@corp.example", minutes=1)], {})
+    assert rows[0]["rule_id"] == "m365-signin-afterattack" and rows[0]["level"] == 12
+    assert rows[0]["raw"]["facts"]["mfa_satisfied"] is False
+    lan.store_alerts(db, rows)
+    db.commit()
+    incidents.run(db)
+    db.refresh(inc)
+    assert db.query(Incident).filter(Incident.rule == "m365_account").count() == 1
+    assert inc.severity == "critical" and "Suspicious successful" in inc.title
+    # with MFA satisfied the same success is high, not critical
+    mfa = ok("45.9.20.2", "itsupport@corp.example")
+    mfa["status"]["additionalDetails"] = "MFA requirement satisfied by claim in the token"
+    assert m365.judge_successes(db, [mfa], {})[0]["level"] == 10
+
+
+def test_emergency_account_any_attempt_is_an_incident(db):
+    s = {"never_use_accounts": None}
+    assert m365.is_never_use("emergency@corp.example", m365.never_use_patterns(s))
+    assert not m365.is_never_use("bob@corp.example", m365.never_use_patterns(s))
+    assert m365.is_never_use("bob@corp.example", m365.never_use_patterns({"never_use_accounts": "bob@corp.example"}))
+    rows = m365.judge_successes(db, [ok(NAT, "emergency@corp.example")], {})
+    assert rows[0]["rule_id"] == "m365-signin-neveruse" and rows[0]["level"] == 12
+
+
+def test_admin_from_outside_and_impossible_travel(db):
+    first = ok(NAT, "boss@corp.example", minutes=60)
+    first["location"] = {"countryOrRegion": "AE"}
+    m365.judge_successes(db, [first], {})
+    later = ok("45.9.20.9", "boss@corp.example")
+    later["location"] = {"countryOrRegion": "US"}
+    rows = m365.judge_successes(db, [later], {}, admins={"boss@corp.example"})
+    ids = {b["id"] for b in rows[0]["raw"]["basis"]}
+    assert {"admin", "travel"} <= ids and rows[0]["level"] == 10 and "boss" not in rows[0]["rule_description"]
+
+
+def test_directory_audit_events():
+    ga = m365.normalise_audit({"id": "a1", "activityDateTime": _iso(), "activityDisplayName": "Add member to role",
+                               "category": "RoleManagement", "result": "success",
+                               "initiatedBy": {"user": {"userPrincipalName": "admin@corp.example", "ipAddress": "45.9.20.9"}},
+                               "targetResources": [{"userPrincipalName": "new@corp.example", "modifiedProperties": [
+                                   {"displayName": "Role.DisplayName", "newValue": '"Global Administrator"'}]}]})
+    assert ga["level"] == 12 and ga["rule_description"] == "Entra ID: Directory role assigned: Global Administrator"
+    assert ga["raw"]["user"] == "new@corp.example" and ga["raw"]["by"] == "admin@corp.example" and "new@" not in ga["rule_description"]
+    c = m365.normalise_audit({"id": "a2", "activityDateTime": _iso(), "activityDisplayName": "Consent to application", "result": "success"})
+    assert c["rule_id"] == "m365-dir-consent" and c["level"] == 10
+    f = m365.normalise_audit({"id": "a3", "activityDateTime": _iso(), "activityDisplayName": "Delete conditional access policy", "result": "failure"})
+    assert f["level"] == 4
+    assert m365.normalise_audit({"id": "a4", "activityDateTime": _iso(), "activityDisplayName": "Update user", "result": "success"}) is None
+
+
+def test_weaker_posture_is_an_alert():
+    old = {"security_defaults": True, "conditional_access": {"mfa_all_users": True, "blocks_legacy_auth": False}}
+    new = {"at": _iso(), "security_defaults": False, "conditional_access": {"mfa_all_users": False, "blocks_legacy_auth": False}}
+    assert {a["rule_description"] for a in m365.posture_changes(old, new)} == {
+        "Entra ID: Security defaults were turned off",
+        "Entra ID: The Conditional Access policy requiring MFA for all users was turned off or removed"}
+    assert m365.posture_changes({}, new) == []
+
+
+def test_card_validates_emergency_accounts(db, client, login_as):
+    login_as(["platform_admin"])
+    url = "/api/v1/integrations/m365/settings"
+    assert client.put(url, headers=H, json={"values": {"never_use_accounts": "a b"}}).status_code == 400
+    assert client.put(url, headers=H, json={"values": {"never_use_accounts": "Emergency, bg1@corp.example"}}).status_code == 200
+    assert db.get(Integration, "m365").settings["never_use_accounts"] == "emergency, bg1@corp.example"
