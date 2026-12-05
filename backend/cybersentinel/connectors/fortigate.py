@@ -40,6 +40,17 @@ BACKFILL = timedelta(hours=1)
 # (type, subtype) read every pass
 LOG_TYPES = (("utm", "ips"), ("utm", "anomaly"), ("utm", "virus"), ("utm", "webfilter"),
              ("event", "vpn"), ("event", "system"), ("event", "user"))
+# API path per log type, in the order tried. FortiOS serves security-profile logs at /log/<source>/<type> (ips,
+# virus, webfilter, anomaly) and event logs at /log/<source>/event/<subtype>; "utm/<type>" is the older form.
+PATHS = {"utm/ips": ("ips", "utm/ips"), "utm/anomaly": ("anomaly", "utm/anomaly"), "utm/virus": ("virus", "utm/virus"),
+         "utm/webfilter": ("webfilter", "utm/webfilter"), "event/vpn": ("event/vpn",),
+         "event/system": ("event/system",), "event/user": ("event/user",)}
+
+
+class NotAvailable(RuntimeError):
+    """This log type is not served from this log source (HTTP 404): skipped, the others are still read."""
+
+
 BLOCKED = {"dropped", "blocked", "reset", "reset_client", "reset_server", "drop_session", "clear_session",
            "block", "deny", "quarantined", "pass_session_blocked"}
 MALICIOUS_WEB = {"malicious websites", "phishing", "spam urls"}
@@ -159,20 +170,41 @@ def _get(c: PinnedClient, token: str, path: str, params: dict) -> Any:
     if status in (401, 403):
         raise PermissionError(f"FortiGate refused the API token ({status}): check the token, its read-only profile "
                               "and its trusted hosts (this server's address)")
+    if status == 404:
+        raise NotAvailable(f"FortiGate answered 404 for {path}")
     if status != 200:
         raise RuntimeError(f"FortiGate answered {status} for {path}")
     return body
 
 
-def read_logs(c: PinnedClient, token: str, source: str, vdom: str, kind: str, since_ms: int) -> list[dict]:
+def read_logs(c: PinnedClient, token: str, source: str, vdom: str, kind: str, since_ms: int,
+              paths: dict | None = None) -> list[dict]:
+    """Entries of one log type since since_ms. paths (optional) remembers which API path worked for each type.
+    Raises NotAvailable when no path for this type exists on this log source."""
     out: list[dict] = []
+    known = (paths or {}).get(kind)
+    candidates = [known] if known else list(PATHS.get(kind, (kind,)))
+    path = ""
     for page in range(MAX_PAGES):
         params = {"vdom": vdom, "rows": ROWS, "start": page * ROWS, "filter": f"_metadata.timestamp>={since_ms}"}
-        body = _get(c, token, f"/api/v2/log/{source}/{kind}", params)
+        if page == 0:
+            for i, cand in enumerate(candidates):
+                path = f"/api/v2/log/{source}/{cand}"
+                try:
+                    body = _get(c, token, path, params)
+                except NotAvailable:
+                    if i == len(candidates) - 1:
+                        raise
+                    continue
+                if paths is not None:
+                    paths[kind] = cand
+                break
+        else:
+            body = _get(c, token, path, params)
         for _ in range(5):   # disk and FortiAnalyzer searches may run in the background
             if not isinstance(body, dict) or not body.get("session_id") or int(body.get("completed") or 100) >= 100:
                 break
-            body = _get(c, token, f"/api/v2/log/{source}/{kind}", {**params, "session_id": body["session_id"]})
+            body = _get(c, token, path, {**params, "session_id": body["session_id"]})
         rows = (body.get("results") or []) if isinstance(body, dict) else []
         out += [r for r in rows if isinstance(r, dict)]
         if len(rows) < ROWS:
@@ -217,10 +249,18 @@ def poll(db: Session, creds: dict) -> dict:
         raise last_err or RuntimeError("FortiGate not reachable")
     floor = int((datetime.now(UTC) - BACKFILL).timestamp() * 1000)
     new, read = 0, 0
+    paths: dict[str, str] = dict(((prev.detail or {}).get("paths") or {}) if prev else {})
+    if prev and (prev.detail or {}).get("log_source") != cfg["log_source"]:
+        paths = {}
+    unavailable: list[str] = []
     for t, sub in LOG_TYPES:
         kind = f"{t}/{sub}"
         since = int(cursors.get(kind) or floor)
-        entries = read_logs(c, token, cfg["log_source"], cfg["vdom"], kind, since)
+        try:
+            entries = read_logs(c, token, cfg["log_source"], cfg["vdom"], kind, since, paths)
+        except NotAvailable:
+            unavailable.append(sub)      # not kept in this log source: the other types are still read
+            continue
         read += len(entries)
         rows = [r for r in (normalise(kind, e, dev["hostname"], cfg["min_ips"]) for e in entries) if r]
         new += lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
@@ -229,8 +269,11 @@ def poll(db: Session, creds: dict) -> dict:
         if stamps:
             cursors[kind] = max(stamps)
     lan.incidents_after(db, new)
+    if len(unavailable) == len(LOG_TYPES):
+        raise RuntimeError(f"the FortiGate serves none of the log types from its {cfg['log_source']} log: choose "
+                           "another log source on the card")
     return {"new_alerts": new, "logs_read": read, "device": dev, "address": f"{ip}:{port}",
-            "log_source": cfg["log_source"], "cursors": cursors}
+            "log_source": cfg["log_source"], "cursors": cursors, "paths": paths, "unavailable": unavailable}
 
 
 def connection_test(db: Session) -> tuple[bool, str, dict]:
@@ -252,12 +295,24 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     try:
         dev = device_status(c, creds["api_token"], cfg["vdom"])
         since = int((datetime.now(UTC) - timedelta(hours=24)).timestamp() * 1000)
-        n = len(read_logs(c, creds["api_token"], cfg["log_source"], cfg["vdom"], "event/system", since)[:ROWS])
+        counts, missing = {}, []
+        for t, sub in LOG_TYPES:   # one page each: which log types this log source serves
+            try:
+                counts[sub] = len(read_logs(c, creds["api_token"], cfg["log_source"], cfg["vdom"], f"{t}/{sub}",
+                                            since)[:ROWS])
+            except NotAvailable:
+                missing.append(sub)
     except (OSError, PinError, PermissionError, RuntimeError, ValueError) as e:
         return False, str(e)[:480], extra
+    if not counts:
+        return False, (f"Connected to {dev['hostname']}, but its {cfg['log_source']} log serves none of the log types: "
+                       "choose another log source"), {**extra, "device": dev}
     tail = f" {msg}." if msg else ""
-    return True, (f"Connected to {dev['hostname']} ({dev['model']}, FortiOS {dev['version']}) read-only; {n} system "
-                  f"events in the {cfg['log_source']} log in the last 24 hours.{tail}"), {**extra, "device": dev}
+    seen = ", ".join(f"{k} {v}{'+' if v >= ROWS else ''}" for k, v in counts.items())
+    gap = f" Not in this log source (skipped): {', '.join(missing)}." if missing else ""
+    return (True, (f"Connected to {dev['hostname']} ({dev['model']}, FortiOS {dev['version']}) read-only. "
+                   f"Entries in the {cfg['log_source']} log in the last 24 hours: {seen}.{gap}{tail}"),
+            {**extra, "device": dev})
 
 
 def main(argv: list[str]) -> int:

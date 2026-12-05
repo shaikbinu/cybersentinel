@@ -105,7 +105,8 @@ def test_fortigate_poll_stores_alerts(db, monkeypatch):
     }
 
     def log_route(path):
-        kind = "/".join(path.split("?")[0].split("/")[5:7])
+        kind = path.split("?")[0].removeprefix("/api/v2/log/disk/")
+        kind = kind if "/" in kind else f"utm/{kind}"
         assert "_metadata.timestamp" in path and "vdom=root" in path
         return 200, {"results": logs.get(kind, []), "completed": 100}
     dev = FakeDevice({"/api/v2/monitor/system/status": lambda p: (200, {"version": "v7.4.5", "serial": "FG100F", "results": {"hostname": "FGT-HQ", "model_name": "FortiGate 100F"}}),
@@ -264,3 +265,35 @@ def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
     from cybersentinel.models import Endpoint
     assert db.get(Endpoint, ("sentinelone", "a1")).status == "active"
 
+
+
+def test_fortigate_log_paths_and_missing_types(db, monkeypatch):
+    _setup(db, "fortigate", "172.16.30.1:8443")
+    now = datetime.now(UTC)
+    ips = [{"eventtime": _ns(now), "attack": "X", "attackid": 1, "severity": "high", "action": "detected", "srcip": "203.0.113.1"}]
+
+    def route(path):
+        p = path.split("?")[0]
+        if p == "/api/v2/log/memory/ips":                       # FortiOS 7.4: security logs at /log/<source>/<type>
+            return 200, {"results": ips}
+        if p.startswith("/api/v2/log/memory/event/"):
+            return 200, {"results": []}
+        return 404, {}                                          # virus, webfilter, anomaly not kept in memory here
+    dev = FakeDevice({"/api/v2/monitor/system/status": lambda p: (200, {"version": "v7.4.14", "results": {"hostname": "ATH-FW-01"}}),
+                      "/api/v2/log/": route})
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: dev)
+    r = db.get(Integration, "fortigate")
+    r.settings = {**r.settings, "log_source": "memory"}
+    db.commit()
+    d = fortigate.poll(db, {"api_token": "t"})
+    assert d["new_alerts"] == 1 and d["paths"]["utm/ips"] == "ips"
+    assert sorted(d["unavailable"]) == ["anomaly", "virus", "webfilter"]
+    db.add(ConnectorStatus(name="fortigate", detail=d, last_success=now))
+    db.commit()
+    dev.calls.clear()
+    fortigate.poll(db, {"api_token": "t"})
+    assert not any("/utm/ips" in p for p, _ in dev.calls)      # the path that worked is remembered
+    monkeypatch.setattr(lan, "precheck", lambda db, name, creds: (True, "", {}, [("172.16.30.1", 8443)]))
+    monkeypatch.setattr("cybersentinel.vault.read_kv", lambda path: {"api_token": "t"})
+    ok, msg, _ = fortigate.connection_test(db)
+    assert ok and "ips 1" in msg and "skipped): anomaly, virus, webfilter" in msg
