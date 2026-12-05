@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, func, literal, select
+from sqlalchemy import and_, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -274,7 +274,9 @@ def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
         by_user[str(a.raw["user"]).lower()].append(a)
     for ip, rs in by_ip.items():
         users = {str(a.raw["user"]).lower() for a in rs}
-        if len(users) >= 5:
+        # The organisation's own shared address: users mistyping is normal there, so it takes many more accounts
+        own = any("org_address" in (a.rule_groups or []) for a in rs)
+        if len(users) >= (20 if own else 5):
             yield Finding(rule="cloud_spray", key=f"cloud_spray:{ip}", severity="high", src_ip=ip,
                           agent_name="Microsoft 365", title=f"Password spraying from {ip} against {len(users)} "
                                                             "Microsoft 365 accounts",
@@ -453,6 +455,7 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
                      details={"merged": [o.id for o in others], "severity": keep.severity,
                               "reason": "known-bad addresses: one incident per asset"})
         merged += len(others)
+    closed += _reclassify_m365(db, now)
     has_visible = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
                    .where(noise.visible()))
     for inc in db.execute(select(Incident).where(Incident.status == "new", Incident.created_by == "system",
@@ -465,6 +468,40 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
                      details={"reason": "all alerts hidden by the noise policy", "rule": inc.rule})
         closed += 1
     return {k: v for k, v in (("merged", merged), ("closed", closed)) if v}
+
+
+OLD_M365_SUCCESS = "m365-signin-ok"
+REVIEWED_M365_SUCCESS = "m365-signin-old"
+
+
+def _reclassify_m365(db: Session, now: datetime) -> int:
+    """The first Microsoft 365 rule kept every successful sign-in from an address with failures (per address, not per
+    account), so a shared office address made one critical alert per user. Those alerts are lowered to informational
+    and the incidents made only of them are closed as false positives. Audited; does nothing once done."""
+    n = db.execute(update(Alert).where(Alert.source == "m365", Alert.rule_id == OLD_M365_SUCCESS).values(
+        rule_id=REVIEWED_M365_SUCCESS, level=3, severity="low",
+        rule_description="Microsoft 365 sign-in succeeded (informational: kept by the earlier per-address rule, "
+                         "reviewed under the per-account rule)")).rowcount
+    if not n:
+        return 0
+    audit.record(db, "alert.reclassify", actor="system", object_type="rule", object_id=OLD_M365_SUCCESS,
+                 details={"alerts": n, "new_level": 3, "reason": "successes were judged per address, not per "
+                          "account: a shared organisation address made one critical alert per user"})
+    other = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
+             .where(Alert.rule_id != REVIEWED_M365_SUCCESS))
+    closed = 0
+    for inc in db.execute(select(Incident).where(Incident.status.in_(OPEN), Incident.created_by == "system",
+                                                 Incident.alert_count > 0, Incident.id.not_in(other))).scalars():
+        inc.status, inc.closed_at, inc.updated_at = "false_positive", now, now
+        inc.resolution = ("Closed automatically: the successful sign-ins were from a shared address and were flagged "
+                          "by the earlier per-address rule. Sign-ins are now judged per account; its alerts were "
+                          "lowered to informational.")
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now, text=inc.resolution))
+        audit.record(db, "incident.auto_close", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"reason": "rule corrected: Microsoft 365 successes judged per account", "rule": inc.rule,
+                              "alerts": inc.alert_count, "status": "false_positive"})
+        closed += 1
+    return closed
 
 
 def run(db: Session, now: datetime | None = None) -> dict:

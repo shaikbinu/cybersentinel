@@ -61,10 +61,24 @@ Only security-relevant entries become alerts; the rest stays on the device:
   list (`m365-egress.txt`), filled by cs-egress-sync once an administrator approves the two hosts on the Integrations
   page. The intel worker never gets these hosts.
 - Kept as alerts: alerts_v2 security alerts, Entra ID Protection risk detections, failed sign-ins with selected
-  error codes (50126, 50034, 50053, 50057, 50055, 53003), and a successful sign-in from one of the ten addresses with
-  most failures in 24 hours (level 12). Routine sign-in interrupts are not kept. Parts the licence does not cover
+  error codes (50126, 50034, 50053, 50057, 50055, 53003), and a successful sign-in only when it is suspicious for that
+  account. Revised 5 Dec after a shared office address (NAT) made one critical alert per user: successes are judged
+  per account, never per address. Every success feeds a baseline (events.m365_signin_seen: account, address,
+  country, first and last time, kept 90 days). Critical (12): 5+ failures of the same account within 1 hour, then a
+  success from an address new for that account; a success from an address that failed for 5+ accounts within 1 hour
+  (spraying); a success with an Entra ID risk detection or from an anonymising service. High (10): a country new for
+  the account, after a 7-day learning period. Never an alert: a success from an organisation address (learned when 5+
+  accounts signed in from it in 30 days, or on the allow-list on the card). At most one alert per account, address and
+  day. Failures from an organisation address are tagged org_address; spraying from it needs 20+ accounts. The alerts
+  of the first rule (m365-signin-ok) are lowered to level 3 (m365-signin-old) and incidents made only of them are
+  closed as false positives, both audited. Routine sign-in interrupts are not kept. Parts the licence does not cover
   (P1 sign-in logs, P2 risk detections) are skipped and named, the rest runs.
 - Posture every six hours (security defaults, Conditional Access, MFA registration, Global Administrators) is kept
   in the connector status, not as alerts, and shown on Identity Security.
+- Incidents with sign-ins carry a "verified facts" table (counts, accounts, addresses, countries, failure reasons,
+  lockouts, MFA results, one row per sign-in); the AI gets the same facts and may not call it an attack beyond them.
+  Identity Security lists every failed sign-in (account, address, country, reason, client, MFA, whether the account
+  signed in afterwards), exportable as CSV (audited). Directory sync accounts (Sync_*) are labelled, not counted as
+  administrators without MFA.
 - User principal names are data, never titles. Correlation cloud_spray: one address against 5+ accounts (high) or
   one account 10+ failures from 3+ addresses (medium) within 30 minutes.

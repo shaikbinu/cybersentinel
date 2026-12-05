@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from cybersentinel import incidents, integrations
 from cybersentinel.connectors import lan, m365
-from cybersentinel.models import ConnectorStatus, EgressHost, Incident, Integration
+from cybersentinel.models import Alert, AuditLog, ConnectorStatus, EgressHost, Incident, IncidentAlert, Integration
 
 H = {"X-CS-Request": "1"}
 T = "0a1b2c3d-1111-2222-3333-444455556666"
@@ -39,7 +39,8 @@ def test_normalisation():
     assert f["level"] == 5 and "authentication_failed" in f["rule_groups"] and f["raw"]["user"] == "bob@corp.example"
     assert "bob" not in f["rule_description"] and f["agent_name"] == "Microsoft 365"
     assert m365.normalise_signin(signin("203.0.113.9", "bob@corp.example", code=50074)) is None      # MFA prompt: routine
-    assert m365.normalise_signin(signin("203.0.113.9", "bob@corp.example", code=0))["rule_id"] == "m365-signin-ok"
+    assert m365.normalise_signin(signin("203.0.113.9", "bob@corp.example", code=0)) is None          # judged per account
+    assert f["raw"]["reason"] == "wrong password" and f["raw"]["mfa"].startswith("not reached")
 
 
 def _setup(db):
@@ -94,6 +95,8 @@ def test_poll_reads_graph_skips_unlicensed_parts_and_flags_a_success_after_failu
     incidents.run(db)
     rules = {i.rule for i in db.query(Incident).all()}
     assert {"cloud_spray", "high_level"} <= rules                      # spraying 6 accounts + the success (level 12)
+    ok = db.query(Alert).filter(Alert.rule_groups.any("authentication_success")).one()
+    assert ok.rule_id == "m365-signin-spray" and ok.raw["facts"]["accounts_failing_from_address_1h"] == 6
     spray = db.query(Incident).filter(Incident.rule == "cloud_spray").one()
     assert spray.severity == "high" and "user0" not in spray.title + spray.summary
 
@@ -110,7 +113,8 @@ def test_identity_page(db, client, login_as):
     login_as(["soc_analyst"])
     s = client.get("/api/v1/identity/summary").json()
     status = {c["key"]: c["status"] for c in s["checks"]}
-    assert status == {"mfa_policy": "fail", "legacy_auth": "warn", "admin_mfa": "fail", "user_mfa": "fail", "global_admins": "warn"}
+    assert status == {"mfa_policy": "fail", "legacy_auth": "fail", "admin_mfa": "fail", "user_mfa": "fail", "global_admins": "warn"}
+    assert [c["status"] for c in s["checks"]][-1] == "warn" and all(c["steps"] for c in s["checks"])
     assert s["failed_signins"]["total"] == 1 and s["failed_signins"]["top_countries"] == [{"value": "NL", "count": 1}]
 
 
@@ -146,3 +150,133 @@ def test_test_button_takes_a_fresh_token_and_names_the_endpoint(db, monkeypatch)
     assert ok and set(seen) == {"Bearer new"}                                         # the test never reuses it
     assert "sign-in logs (403 on /auditLogs/signIns: Insufficient privileges" in msg and "Connected to Corp" in msg
     assert m365._token["value"] is None                                               # a 403 drops the cached token
+
+
+NAT = "2.50.5.121"          # the organisation's shared address (public, so the allow-list accepts it)
+EXT = "185.220.101.4"
+
+
+def ok(ip, user, minutes=0, **extra):
+    return {**signin(ip, user, code=0, minutes=minutes), **extra}
+
+
+def fail(ip, user, minutes):
+    return m365.normalise_signin(signin(ip, user, minutes=minutes))
+
+
+def test_shared_office_address_is_not_an_alert(db):
+    """The #103 case: many users fail now and then and sign in from the office NAT. Nothing is critical."""
+    lan.store_alerts(db, [fail(NAT, f"user{i}@corp.example", 30 + i) for i in range(8)]
+                     + [fail(NAT, "user1@corp.example", 20 + i) for i in range(6)])
+    db.commit()
+    rows = m365.judge_successes(db, [ok(NAT, f"user{i}@corp.example", minutes=5) for i in range(8)], {})
+    db.commit()
+    assert rows == []
+    org = m365.org_addresses(db, {})
+    assert NAT in org and "8 accounts" in org.why(NAT)
+    # a later success from the office for an account that failed 6 times: still normal
+    assert m365.judge_successes(db, [ok(NAT, "user1@corp.example")], {}) == []
+    # the allow-list works too
+    assert "allow-list" in m365.org_addresses(db, {"org_addresses": "198.51.100.0/28"}).why("198.51.100.3")
+
+
+def test_success_after_failures_of_the_same_account_from_a_new_address(db):
+    m365.judge_successes(db, [ok(NAT, "bob@corp.example", minutes=600)], {})     # bob's usual address
+    lan.store_alerts(db, [fail(EXT, "bob@corp.example", 50 - i) for i in range(5)])
+    db.commit()
+    rows = m365.judge_successes(db, [ok(EXT, "bob@corp.example", minutes=2), ok(EXT, "bob@corp.example", minutes=1)], {})
+    assert len(rows) == 1                                                            # one per account, address, day
+    r = rows[0]
+    assert r["rule_id"] == "m365-signin-afterfail" and r["level"] == 12 and "bob" not in r["rule_description"]
+    assert r["raw"]["facts"]["failures_for_account_1h"] == 5 and r["raw"]["facts"]["address_new_for_account"]
+    assert lan.store_alerts(db, rows) == 1 and lan.store_alerts(db, rows) == 0
+    db.commit()
+    # another account succeeding from EXT without failures of its own, and only one account failing there: no alert
+    assert m365.judge_successes(db, [ok(EXT, "carol@corp.example")], {}) == []
+    # bob again from EXT, now a known address for bob: no alert even after more failures
+    lan.store_alerts(db, [fail(EXT, "bob@corp.example", 10 - i) for i in range(6)])
+    db.commit()
+    assert m365.judge_successes(db, [ok(EXT, "bob@corp.example")], {}) == []
+
+
+def test_risky_or_anonymous_success_is_critical(db):
+    rows = m365.judge_successes(db, [ok(EXT, "dan@corp.example", riskLevelDuringSignIn="none",
+                                        riskEventTypes_v2=["anonymizedIPAddress"])], {})
+    assert rows[0]["rule_id"] == "m365-signin-risk" and "anonymising" in rows[0]["rule_description"]
+
+
+def test_old_per_address_alerts_are_lowered_and_their_incident_closed(db):
+    now = datetime.now(UTC)
+    old = []
+    for i in range(3):
+        r = m365.normalise_signin(signin(NAT, f"user{i}@corp.example"))
+        r.update(rule_id="m365-signin-ok", level=12, severity="critical", external_id=f"signin:old{i}",
+                 rule_groups=["m365", "signin", "authentication_success"],
+                 rule_description=f"Microsoft 365 sign-in succeeded from {NAT} after 39 failed sign-in(s) from that address in 24 hours")
+        old.append(r)
+    lan.store_alerts(db, old)
+    inc = Incident(title="x", severity="critical", status="new", rule="high_level", dedup_key="high_level:m365-signin-ok:Microsoft 365",
+                   summary="", agent_name="Microsoft 365", mitre_ids=[], alert_count=3, first_seen=now, last_seen=now,
+                   created_by="system", created_at=now, updated_at=now)
+    db.add(inc)
+    db.flush()
+    for a in db.query(Alert).all():
+        db.add(IncidentAlert(incident_id=inc.id, alert_id=a.id))
+    db.commit()
+    incidents.run(db)
+    db.refresh(inc)
+    assert inc.status == "false_positive" and "per account" in inc.resolution
+    assert {(a.rule_id, a.level) for a in db.query(Alert).all()} == {("m365-signin-old", 3)}
+    actions = [x.action for x in db.query(AuditLog).all()]
+    assert "alert.reclassify" in actions and "incident.auto_close" in actions
+    assert incidents.run(db).get("closed") is None                                   # nothing left to do
+
+
+def test_failed_signins_table_and_export(db, client, login_as):
+    _setup(db)
+    m365.judge_successes(db, [ok(EXT, "eve@corp.example", minutes=60)], {})
+    lan.store_alerts(db, [fail(EXT, "eve@corp.example", 5), fail(NAT, "=cmd@corp.example", 3)])
+    db.commit()
+    login_as(["soc_analyst"])
+    rows = client.get("/api/v1/identity/failed-signins").json()["rows"]
+    by = {r["account"]: r for r in rows}
+    assert by["eve@corp.example"]["success_after"] is False and by["eve@corp.example"]["reason"] == "wrong password"
+    assert by["eve@corp.example"]["src_ip"] == EXT and by["eve@corp.example"]["country"] == "NL"
+    m365.judge_successes(db, [ok(EXT, "eve@corp.example")], {})
+    db.commit()
+    rows = client.get("/api/v1/identity/failed-signins").json()["rows"]
+    eve = next(r for r in rows if r["account"] == "eve@corp.example")
+    assert eve["success_after"] and eve["success_after_same_address"]
+    r = client.get("/api/v1/identity/failed-signins?format=csv")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    assert "Source address" in r.text and "'=cmd@corp.example" in r.text
+    assert db.query(AuditLog).filter(AuditLog.action == "identity.export").count() == 1
+
+
+def test_sync_accounts_are_labelled_not_counted_as_admins_without_mfa():
+    from cybersentinel.routers.identity import checks
+    c = checks({"mfa": {"users": 10, "without_mfa": 2, "admins": 3,
+                        "admins_without_mfa": ["Sync_DC01_abc@corp.onmicrosoft.com"]},
+                "conditional_access": {"enabled": 0, "mfa_all_users": False, "blocks_legacy_auth": False}})
+    by = {x["key"]: x for x in c}
+    assert by["admin_mfa"]["status"] == "pass" and by["sync_accounts"]["status"] == "warn"
+    assert "by design" in by["sync_accounts"]["text"] and "Directory Synchronization Accounts" in by["sync_accounts"]["steps"]
+    assert c[0]["status"] == "fail"
+
+
+def test_allow_list_on_the_card_is_validated(db, client, login_as):
+    login_as(["platform_admin"])
+    url = "/api/v1/integrations/m365/settings"
+    assert client.put(url, headers=H, json={"values": {"org_addresses": "10.0.0.1"}}).status_code == 400
+    assert client.put(url, headers=H, json={"values": {"org_addresses": "2.0.0.0/8"}}).status_code == 400
+    assert client.put(url, headers=H, json={"values": {"org_addresses": f"{NAT}, 94.200.10.0/28"}}).status_code == 200
+    assert db.get(Integration, "m365").settings["org_addresses"] == f"{NAT}, 94.200.10.0/28"
+
+
+def test_incident_evidence_is_counts_and_rows_only(db):
+    lan.store_alerts(db, [fail(EXT, f"u{i}@corp.example", 5) for i in range(3)])
+    db.commit()
+    e = m365.evidence(db.query(Alert).all())
+    assert e["failed_signins"] == 3 and e["accounts"] == 3 and e["addresses"] == [EXT] and e["countries"] == ["NL"]
+    assert e["failure_reasons"] == {"wrong password": 3} and e["lockouts"] == 0 and len(e["rows"]) == 3
+    assert m365.evidence([]) is None

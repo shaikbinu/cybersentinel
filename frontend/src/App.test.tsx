@@ -292,13 +292,20 @@ describe("console", () => {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
       "GET /api/v1/identity/summary": () => ({ status: 200, body: {
         configured: true, enabled: true, last_success: t, last_error: null, skipped: ["risk: 403 requires P2"], posture_at: t, missing: [],
-        checks: [{ key: "admin_mfa", status: "fail", text: "1 administrator(s) not registered for MFA" },
-          { key: "mfa_policy", status: "pass", text: "A Conditional Access policy requires MFA for all users" }],
-        posture: { mfa: { users: 10, without_mfa: 1, admins: 2, admins_without_mfa: ["admin@corp.example"] }, roles: null, conditional_access: null, security_defaults: null },
+        checks: [{ key: "admin_mfa", status: "fail", text: "1 administrator(s) not registered for MFA", steps: "Register MFA for these administrators now" },
+          { key: "mfa_policy", status: "pass", text: "A Conditional Access policy requires MFA for all users", steps: null }],
+        posture: { mfa: { users: 10, without_mfa: 1, admins: 2, admins_without_mfa: ["admin@corp.example", "Sync_DC01_1@corp.onmicrosoft.com"] }, roles: null, conditional_access: null, security_defaults: null },
+        organisation_addresses: [{ address: "2.50.5.121", accounts: 40, source: "learned" }],
         days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
         failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
         recent: [],
       } }),
+      "GET /api/v1/identity/failed-signins": () => ({ status: 200, body: { days: 7, rows: [
+        { id: 1, ts: t, account: "info@corp.example", src_ip: "185.220.101.4", country: "NL", city: "Amsterdam", reason: "wrong password", error_code: 50126,
+          client: "Browser", app: "Office 365", mfa: "not reached (the password step failed)", success_after: false, success_after_same_address: false, organisation_address: null },
+        { id: 2, ts: t, account: "bob@corp.example", src_ip: "2.50.5.121", country: "AE", city: "Dubai", reason: "locked out", error_code: 50053,
+          client: "Browser", app: "Office 365", mfa: "not reached (the password step failed)", success_after: true, success_after_same_address: true, organisation_address: "40 accounts signed in from it in 30 days" },
+      ] } }),
     };
     window.history.pushState({}, "", "/identity");
     render(<App />);
@@ -308,6 +315,15 @@ describe("console", () => {
     expect(screen.getByText("admin@corp.example")).toBeInTheDocument();
     expect(screen.getByText("40 from 6 address(es) for 9 account(s)")).toBeInTheDocument();
     expect(screen.getByText(/Not readable \(permission or licence\): risk/)).toBeInTheDocument();
+    expect(checks).toHaveTextContent("How: Register MFA for these administrators now");
+    expect(screen.getByText(/directory sync account, Entra Connect: no MFA by design/)).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Failed sign-ins" });
+    expect(table).toHaveTextContent("info@corp.example");
+    expect(table).toHaveTextContent("Yes, same address");
+    expect(table).toHaveTextContent("2.50.5.121 (organisation)");
+    expect(screen.getByRole("link", { name: "Export CSV" })).toHaveAttribute("href", "/api/v1/identity/failed-signins?days=7&format=csv");
+    await userEvent.type(screen.getByLabelText("Filter"), "locked");
+    expect(table).not.toHaveTextContent("info@corp.example");
   });
 
   it("asks the local model for an incident summary, labelled as AI", async () => {

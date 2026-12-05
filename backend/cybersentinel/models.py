@@ -212,6 +212,19 @@ class Alert(Base):
     ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class M365SigninSeen(Base):
+    """Where an account has signed in successfully to Microsoft 365 (module 8): the per-account baseline."""
+    __tablename__ = "m365_signin_seen"
+    __table_args__ = {"schema": "events"}
+
+    account: Mapped[str] = mapped_column(String(256), primary_key=True)
+    ip: Mapped[str] = mapped_column(String(64), primary_key=True)
+    country: Mapped[str | None] = mapped_column(String(8))
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    successes: Mapped[int] = mapped_column(Integer, default=1)
+
+
 class Endpoint(Base):
     __tablename__ = "endpoints"
     __table_args__ = {"schema": "assets"}

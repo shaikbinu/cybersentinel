@@ -223,15 +223,20 @@ CATALOGUE: tuple[Kind, ...] = (
                      "then copy its Application (client) ID."),
           Field("client_secret", "Client secret", secret=True, kind="password",
                 help="The app, Certificates & secrets, New client secret: copy the Value (shown once). Note the expiry "
-                     "date.")),
+                     "date."),
+          Field("org_addresses", "Organisation internet addresses (optional)", required=False,
+                help="Your offices' public addresses or networks, comma-separated (for example 203.0.113.10, "
+                     "198.51.100.0/28). A successful sign-in from them is normal. Addresses that 5 or more accounts "
+                     "sign in from are also learned automatically and listed on Identity Security.")),
          worker="cs-m365", hosts=("login.microsoftonline.com", "graph.microsoft.com"),
          notes=("API permissions, type Application, all read-only, then Grant admin consent: SecurityAlert.Read.All, "
                 "IdentityRiskEvent.Read.All, AuditLog.Read.All, Policy.Read.All, Directory.Read.All.",
                 "Sign-in logs need Entra ID P1 and risk detections P2; whatever the licence does not cover is skipped "
                 "and named on the card.",
                 "Kept as alerts: security alerts, risk detections, failed sign-ins (wrong password, unknown user, "
-                "lockout) and a successful sign-in from an address that failed. User names stay in the data, never "
-                "in titles. Posture (MFA, Conditional Access, admins) appears on Identity Security.",
+                "lockout) and a successful sign-in only when it is suspicious for that account (after its own "
+                "failures from a new address, from a spraying address, with a risk detection, or from a new country). "
+                "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on Identity Security.",
                 "Requests go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
                 "after approval under Internet access. Nothing is changed in the tenant.")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,

@@ -4,7 +4,12 @@ import { ago, fmtDateTime } from "../time";
 
 // Identity Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
 
-interface Check { key: string; status: "pass" | "warn" | "fail"; text: string }
+interface Check { key: string; status: "pass" | "warn" | "fail"; text: string; steps: string | null }
+interface FailedRow {
+  id: number; ts: string; account: string | null; src_ip: string | null; country: string | null; city: string | null;
+  reason: string | null; error_code: number | null; client: string | null; app: string | null; mfa: string | null;
+  success_after: boolean; success_after_same_address: boolean; organisation_address: string | null;
+}
 interface Top { value: string; count: number }
 interface Summary {
   configured: boolean; enabled: boolean; last_success: string | null; last_error: string | null; skipped: string[];
@@ -17,6 +22,7 @@ interface Summary {
   };
   days: number;
   rules: { rule_id: string; description: string; level: number; count: number; addresses: number; last: string }[];
+  organisation_addresses: { address: string; accounts: number | null; source: string }[];
   failed_signins: { total: number; addresses: number; accounts: number; top_countries: Top[]; top_accounts: Top[] };
   recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
 }
@@ -28,7 +34,14 @@ const tops = (rows: Top[]) => rows.map((t) => `${t.value} (${t.count})`).join(",
 export function Identity() {
   const [d, setD] = useState<Summary | null>(null);
   const [error, setError] = useState("");
+  const [failed, setFailed] = useState<FailedRow[] | null>(null);
+  const [filter, setFilter] = useState("");
   useEffect(() => { api<Summary>("/identity/summary").then(setD).catch((e: Error) => setError(e.message)); }, []);
+  useEffect(() => {
+    if (d?.configured) api<{ rows: FailedRow[] }>(`/identity/failed-signins?days=${d.days}`).then((r) => setFailed(r.rows)).catch((e: Error) => setError(e.message));
+  }, [d]);
+  const q = filter.trim().toLowerCase();
+  const shown = (failed ?? []).filter((r) => !q || [r.account, r.src_ip, r.country, r.reason].some((v) => (v ?? "").toLowerCase().includes(q)));
 
   return (
     <>
@@ -55,7 +68,10 @@ export function Identity() {
           {d.checks.length === 0 ? <p className="muted">No posture snapshot yet (taken every six hours).</p> : (
             <ul className="check-list" aria-label="Posture checks">
               {d.checks.map((c) => (
-                <li key={c.key}><span className={`pill ${CHIP[c.status]}`}>{WORD[c.status]}</span> {c.text}</li>
+                <li key={c.key}>
+                  <span className={`pill ${CHIP[c.status]}`}>{WORD[c.status]}</span> {c.text}
+                  {c.steps && <div className="muted small">How: {c.steps}</div>}
+                </li>
               ))}
             </ul>
           )}
@@ -63,7 +79,9 @@ export function Identity() {
           {d.posture.mfa && d.posture.mfa.admins_without_mfa.length > 0 && (
             <>
               <h3>Administrators without MFA</h3>
-              <ul className="mono small">{d.posture.mfa.admins_without_mfa.map((u) => <li key={u}>{u}</li>)}</ul>
+              <ul className="mono small">{d.posture.mfa.admins_without_mfa.map((u) => (
+                <li key={u}>{u}{/^sync_.*\.onmicrosoft\.com$/i.test(u) && <span className="muted"> (directory sync account, Entra Connect: no MFA by design)</span>}</li>
+              ))}</ul>
             </>
           )}
 
@@ -73,6 +91,38 @@ export function Identity() {
             {d.failed_signins.top_countries.length > 0 && (<><dt>Countries</dt><dd>{tops(d.failed_signins.top_countries)}</dd></>)}
             {d.failed_signins.top_accounts.length > 0 && (<><dt>Accounts tried most</dt><dd className="mono">{tops(d.failed_signins.top_accounts)}</dd></>)}
           </dl>
+
+          <h3>Failed sign-ins by account and address</h3>
+          <div className="row">
+            <label className="grow">Filter<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Account, address, country or reason" /></label>
+            <a className="btn-link ghost" href={`/api/v1/identity/failed-signins?days=${d.days}&format=csv`} download>Export CSV</a>
+          </div>
+          {failed === null ? <p className="muted">Loading…</p> : shown.length === 0 ? <p className="muted">No failed sign-ins{q ? " match" : " in the window"}.</p> : (
+            <div className="table-wrap">
+              <table className="compact" aria-label="Failed sign-ins">
+                <thead><tr><th>Time</th><th>Account</th><th>Source address</th><th>Country</th><th>Error reason</th><th>Client app</th><th>MFA</th><th>Success afterwards</th></tr></thead>
+                <tbody>
+                  {shown.slice(0, 500).map((r) => (
+                    <tr key={r.id}>
+                      <td title={fmtDateTime(r.ts)}>{fmtDateTime(r.ts)}</td>
+                      <td className="mono small">{r.account ?? ""}</td>
+                      <td className="mono small">{r.src_ip ?? ""}{r.organisation_address && <span className="muted" title={r.organisation_address}> (organisation)</span>}</td>
+                      <td>{[r.country, r.city].filter(Boolean).join(", ")}</td>
+                      <td>{r.reason ?? ""}</td><td>{r.client ?? ""}</td><td className="small">{r.mfa ?? ""}</td>
+                      <td>{r.success_after ? (r.success_after_same_address ? "Yes, same address" : "Yes, other address") : "No"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {shown.length > 500 && <p className="muted small">Showing 500 of {shown.length}; the CSV export has all of them.</p>}
+            </div>
+          )}
+
+          <h3>Organisation addresses</h3>
+          <p className="muted small">A successful sign-in from these is normal (shared office address). Learned when 5 or more accounts sign in from an address within 30 days; add your own under Integrations, Microsoft 365 / Entra ID.</p>
+          {d.organisation_addresses.length === 0 ? <p className="muted">None yet.</p> : (
+            <ul className="mono small">{d.organisation_addresses.map((o) => <li key={o.address}>{o.address} <span className="muted">({o.source === "learned" ? `${o.accounts} accounts` : "allow-list"})</span></li>)}</ul>
+          )}
 
           <h2>Detections</h2>
           {d.rules.length === 0 ? <p className="muted">Nothing in the window.</p> : (
