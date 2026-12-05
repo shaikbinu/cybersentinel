@@ -59,5 +59,8 @@ States: planned · implemented · tested · partial · blocked. "Tested" means v
 | M5 AI decision audit trail (`core.ai_requests`: who, what object, full prompt and answer, model, timings) plus `ai.request` audit events | implemented | `test_ai.py`; read with `audit.read` at `/api/v1/ai/requests` |
 | M5 Incident AI summary (local model, structured briefing, data framed as untrusted, labelled "verify before acting"); automatic for new and growing open incidents (cs-ai-worker, one at a time, cooldown and daily cap); hidden when AI is off | implemented | `test_ai.py`, console tests |
 | M5 Staging Ollama downloads models through Squid (registry.ollama.ai and its file host, staging container only); SHA-256 verified copy to the offline production Ollama | implemented | Step 33; `phase2-m5-checks.sh` |
+| M6 Knowledge search (RAG): closed incidents, CISA KEV, team runbooks; local embedding model qwen3-embedding:0.6b via the AI Gateway; indexed by cs-ai-worker | implemented | `test_knowledge.py`, ADR 0011 |
+| M6 AI Analyst page (questions answered from the knowledge, with sources) and AI providers page (status, knowledge, runbooks, usage; external providers off) | implemented | console tests, `test_knowledge.py` |
+| Integrations page: per-integration on/off, credentials into OpenBao, test connection, status (all connectors) | planned | Next PR, before module 7 (AD) |
 | OpenBao administrator recovery (step 18c, 3 custodians, one-time root token) | tested | Used on VM2 4 Dec 2026 |
 | API service credentials from OpenBao (AppRole) | partial | Wazuh connector uses its own AppRole (module 2); the API still reads the PostgreSQL password from the secrets directory |

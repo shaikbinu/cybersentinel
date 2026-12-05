@@ -95,8 +95,9 @@ def run_once() -> str:
             return "idle"
         if not ai.status()["available"]:
             return "unavailable"
+        prompt, refs = ai.incident_prompt(db, inc)
         row = ai.start(db, user_id=None, username="system", purpose=ai.PURPOSE_INCIDENT_SUMMARY,
-                       object_type="incident", object_id=str(inc.id), prompt=ai.incident_prompt(db, inc),
+                       object_type="incident", object_id=str(inc.id), prompt=prompt, refs=refs,
                        trigger="auto", alert_count=inc.alert_count)
         audit.record(db, "ai.request", actor="system", object_type="incident", object_id=str(inc.id),
                      details={"ai_request_id": row.id, "purpose": row.purpose, "trigger": "auto",
@@ -110,6 +111,31 @@ def run_once() -> str:
     return f"summarised incident {iid}"
 
 
+_next_refresh = 0.0
+REFRESH_EVERY = 300
+
+
+def knowledge_round(force: bool = False) -> dict | None:
+    """Keep the knowledge index current (module 6). Runs only when no summary is waiting."""
+    global _next_refresh
+    s = get_settings()
+    if not s.ai_enabled or (not force and time.monotonic() < _next_refresh):
+        return None
+    from . import knowledge
+    db = _sessionmaker()()
+    try:
+        r = knowledge.refresh(db, budget=64)
+    except ai.AiUnavailable as e:
+        log.info("knowledge index not updated: %s", e)
+        r = None
+    finally:
+        db.close()
+    _next_refresh = time.monotonic() + (0 if r and r["pending"] else REFRESH_EVERY)
+    if r and (r["embedded"] or r["removed"]):
+        log.info("knowledge index: %s", r)
+    return r
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if "--health" in argv:
@@ -119,6 +145,7 @@ def main(argv: list[str]) -> int:
             return 1
     if "--once" in argv:
         print(run_once())
+        print(knowledge_round(force=True))
         return 0
     log.info("automatic incident summaries: every %s s, one at a time", INTERVAL)
     while True:
@@ -127,6 +154,8 @@ def main(argv: list[str]) -> int:
             result = run_once()
             if result.startswith("summarised"):
                 log.info(result)
+            elif result == "idle":
+                knowledge_round()
         except Exception:  # keep running; the next round retries
             log.exception("AI worker round failed")
         HEARTBEAT.touch()

@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     ai_models: str = ""            # comma-separated allowlist for the gateway; empty = every installed model
     ai_timeout_seconds: int = 300  # CPU inference can be slow
     ollama_url: str = "http://172.31.40.1:11434"
+    ai_embed_model: str = ""        # module 6: embedding model for the knowledge search (e.g. qwen3-embedding:0.6b)
     ai_auto_summary: bool = True     # cs-ai-worker summarises new and growing open incidents
 
     # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.

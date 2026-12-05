@@ -9,6 +9,8 @@ import { Intel } from "./pages/Intel";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
 import { Overview, PlatformHealth } from "./pages/Overview";
 import { SignIn } from "./pages/SignIn";
+import { AiAnalyst } from "./pages/AiAnalyst";
+import { AiAdmin } from "./pages/admin/AiAdmin";
 import { Audit } from "./pages/admin/Audit";
 import { Users } from "./pages/admin/Users";
 
@@ -17,6 +19,8 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/soc/noise": AlertNoise,
   "/incidents": Incidents,
   "/intel": Intel,
+  "/ai": AiAnalyst,
+  "/admin/ai": AiAdmin,
   "/admin/users": Users,
   "/admin/audit": Audit,
   "/admin/health": PlatformHealth,

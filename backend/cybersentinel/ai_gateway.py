@@ -67,6 +67,20 @@ def allowed_models() -> list[str]:
     return [m for m in listed if m in have] if listed else have  # listed order: the first is the default
 
 
+def embed_model() -> str | None:
+    """The approved embedding model if it is installed (module 6, knowledge search)."""
+    name = get_settings().ai_embed_model.strip()
+    if not name:
+        return None
+    have = installed_models()
+    return name if name in have or f"{name}:latest" in have else None
+
+
+class EmbedIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    texts: list[str] = Field(min_length=1, max_length=64)
+
+
 def _check_token(token: str | None) -> None:
     expected = _read_secret(get_settings().ai_gateway_token_file) or ""
     if not expected or not token or not hmac.compare_digest(token, expected):
@@ -88,7 +102,8 @@ def health():
 def models(x_gateway_token: str | None = Header(default=None)):
     _check_token(x_gateway_token)
     try:
-        return {"models": allowed_models()}
+        return {"models": [m for m in allowed_models() if m != get_settings().ai_embed_model],
+                "embed_model": embed_model()}
     except (OSError, ValueError) as e:
         raise HTTPException(503, f"local model server not reachable: {type(e).__name__}") from None
 
@@ -135,3 +150,27 @@ def generate(body: GenerateIn, x_gateway_token: str | None = Header(default=None
         "completion_tokens": r.get("eval_count"),
         "duration_ms": int((time.monotonic() - started) * 1000),
     }
+
+
+@app.post("/v1/embed")
+def embed(body: EmbedIn, x_gateway_token: str | None = Header(default=None)):
+    _check_token(x_gateway_token)
+    if any(len(t) > 8000 for t in body.texts):
+        raise HTTPException(413, "text too long")
+    try:
+        model = embed_model()
+    except (OSError, ValueError) as e:
+        raise HTTPException(503, f"local model server not reachable: {type(e).__name__}") from None
+    if not model:
+        raise HTTPException(409, "no approved embedding model installed")
+    try:
+        r = _ollama("POST", "/api/embed", {"model": model, "input": body.texts},
+                    timeout=get_settings().ai_timeout_seconds)
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, f"model server answered {e.code}") from None
+    except (OSError, ValueError) as e:
+        raise HTTPException(504, f"model call failed: {type(e).__name__}") from None
+    vectors = r.get("embeddings") or []
+    if len(vectors) != len(body.texts):
+        raise HTTPException(502, "model server returned the wrong number of embeddings")
+    return {"model": model, "embeddings": vectors}
