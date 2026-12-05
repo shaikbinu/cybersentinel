@@ -122,3 +122,27 @@ def test_card_validates_ids_and_requests_the_two_hosts(db, client, login_as):
     assert db.get(Integration, "m365").settings["tenant_id"] == T
     assert {e.host for e in db.query(EgressHost).all()} == {"login.microsoftonline.com", "graph.microsoft.com"}
     assert integrations.approved_hosts(db) == []          # never on the intel worker's list
+
+
+def test_test_button_takes_a_fresh_token_and_names_the_endpoint(db, monkeypatch):
+    from cybersentinel import vault
+    _setup(db)
+    tokens = iter(["old", "new"])
+    seen = []
+
+    def fake_http(method, url, headers=None, body=None, max_bytes=0):
+        if "oauth2" in url:
+            return 200, json.dumps({"access_token": next(tokens), "expires_in": 3600}).encode()
+        seen.append(headers["Authorization"])
+        if "/auditLogs/" in url:
+            return 403, json.dumps({"error": {"message": "Insufficient privileges to complete the operation."}}).encode()
+        return 200, json.dumps({"value": [{"displayName": "Corp"}]}).encode()
+
+    monkeypatch.setattr(m365, "http", fake_http)
+    monkeypatch.setattr(vault, "read_kv", lambda path: {"client_secret": "s"})
+    m365._token["value"] = None
+    m365._token_for({"client_secret": "s"}, {"tenant_id": T, "client_id": C})        # cached before consent
+    ok, msg, _ = m365.connection_test(db)
+    assert ok and set(seen) == {"Bearer new"}                                         # the test never reuses it
+    assert "sign-in logs (403 on /auditLogs/signIns: Insufficient privileges" in msg and "Connected to Corp" in msg
+    assert m365._token["value"] is None                                               # a 403 drops the cached token

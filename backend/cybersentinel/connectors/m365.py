@@ -181,13 +181,13 @@ def normalise_signin(s: dict) -> dict | None:
 
 # -- Graph -------------------------------------------------------------------------------------------------------------
 
-def _token_for(creds: dict, s: dict) -> str:
+def _token_for(creds: dict, s: dict, fresh: bool = False) -> str:
     tenant, client = str(s.get("tenant_id") or "").lower(), str(s.get("client_id") or "").lower()
     secret = creds.get("client_secret") or ""
     if not (_GUID.match(tenant) and _GUID.match(client) and secret):
         raise PermissionError("Enter the tenant ID, the application (client) ID and the client secret")
     key = (tenant, client, secret[:6])
-    if _token["value"] and _token["key"] == key and time.monotonic() < _token["until"]:
+    if not fresh and _token["value"] and _token["key"] == key and time.monotonic() < _token["until"]:
         return _token["value"]
     body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": client, "client_secret": secret,
                                    "scope": "https://graph.microsoft.com/.default"}).encode()
@@ -218,7 +218,10 @@ def _get(token: str, url: str) -> dict:
             msg = (json.loads(data).get("error") or {}).get("message", "")
         except ValueError:
             msg = ""
-        raise NotPermitted(f"{status} {clean(msg, 160)}")
+        # A token issued before admin consent carries no roles until it expires: fetch a new one next time
+        _token["value"] = None
+        path = urllib.parse.urlsplit(url).path.removeprefix("/v1.0")
+        raise NotPermitted(f"{status} on {path}: {clean(msg, 160)}")
     if status == 429:
         raise RuntimeError("Microsoft Graph rate limit (429): will retry")
     if status != 200:
@@ -398,10 +401,13 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     except VaultError as e:
         return False, str(e), {}
     try:
-        token = _token_for(creds, s)
-        org = _list(token, "/organization", {"$select": "displayName"}, pages=1)
-    except (ServiceError, PermissionError, NotPermitted, RuntimeError) as e:
+        token = _token_for(creds, s, fresh=True)      # always a new token: permissions granted since are included
+    except (ServiceError, PermissionError, RuntimeError) as e:
         return False, str(e)[:480], {}
+    try:
+        org = _list(token, "/organization", {"$select": "displayName"}, pages=1)
+    except (NotPermitted, ServiceError, RuntimeError):
+        org = []                                      # the tenant name is only cosmetic
     name = clean((org[0] if org else {}).get("displayName"), 80) or "the tenant"
     checks, missing = [], []
     since = _iso(datetime.now(UTC) - timedelta(days=1))
@@ -413,13 +419,13 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
         try:
             _list(token, path, params, pages=1)
             checks.append(label)
-        except NotPermitted:
-            missing.append(label)
+        except NotPermitted as e:
+            missing.append(f"{label} ({str(e)[:120]})")
         except (ServiceError, RuntimeError) as e:
             missing.append(f"{label} ({str(e)[:80]})")
     if not checks:
         return False, (f"Signed in to {name}, but the app may read nothing yet: grant the permissions on the card "
-                       "and press Grant admin consent"), {}
+                       "and press Grant admin consent. " + "; ".join(missing))[:480], {}
     gap = f" Not readable (permission or licence missing): {', '.join(missing)}." if missing else ""
     return True, f"Connected to {name} read-only. Readable: {', '.join(checks)}.{gap}", {}
 
