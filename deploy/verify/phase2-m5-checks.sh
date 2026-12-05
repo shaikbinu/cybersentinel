@@ -12,6 +12,7 @@ model=${CS_AI_MODEL:-qwen3:30b}
 echo "== AI Gateway"
 chk "database migrations at head"               sh -c "docker exec cs-api alembic current 2>/dev/null | grep -q '(head)'"
 chk "cs-ai-gateway healthy"                     sh -c "[ \"\$(docker inspect -f '{{.State.Health.Status}}' cs-ai-gateway)\" = healthy ]"
+chk "cs-ai-worker healthy (automatic summaries)" sh -c "[ \"\$(docker inspect -f '{{.State.Health.Status}}' cs-ai-worker)\" = healthy ]"
 chk "gateway refuses requests without token"    py "
 import urllib.request, urllib.error
 try:

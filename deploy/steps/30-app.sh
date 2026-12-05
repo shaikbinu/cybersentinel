@@ -40,7 +40,7 @@ log "updating configuration (NGINX routes, egress proxy allowlist for the threat
 log "updating the firewall guard (container egress rules)"
 "$CS_REPO_DIR/deploy/steps/14-firewall.sh"
 
-containers=(cs-api cs-intel cs-ai-gateway)
+containers=(cs-api cs-intel cs-ai-gateway cs-ai-worker)
 if [[ -s $CS_SECRETS/wazuh_role_id && -s $CS_SECRETS/wazuh_secret_id ]]; then
   export COMPOSE_PROFILES=wazuh
   containers+=(cs-wazuh)

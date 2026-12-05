@@ -20,7 +20,7 @@ def _out(r: AiRequest, full: bool = False) -> dict:
     d = {"id": r.id, "created_at": r.created_at, "finished_at": r.finished_at, "username": r.username,
          "purpose": r.purpose, "object_type": r.object_type, "object_id": r.object_id, "status": r.status,
          "model": r.model, "response": r.response, "error": r.error, "prompt_tokens": r.prompt_tokens,
-         "completion_tokens": r.completion_tokens, "duration_ms": r.duration_ms}
+         "completion_tokens": r.completion_tokens, "duration_ms": r.duration_ms, "trigger": r.trigger}
     if full:
         d |= {"prompt": r.prompt, "prompt_sha256": r.prompt_sha256}
     return d
@@ -55,7 +55,8 @@ def request_incident_summary(iid: int, request: Request, tasks: BackgroundTasks,
     if not st["available"]:
         raise Problem(409, f"AI is not available: {st['detail']}")
     row = ai.start(db, user_id=p.user.id, username=p.user.username, purpose=ai.PURPOSE_INCIDENT_SUMMARY,
-                   object_type="incident", object_id=str(iid), prompt=ai.incident_prompt(db, inc))
+                   object_type="incident", object_id=str(iid), prompt=ai.incident_prompt(db, inc),
+                   alert_count=inc.alert_count)
     audit.record(db, "ai.request", actor_id=p.user.id, actor=p.user.username, object_type="incident",
                  object_id=str(iid), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
                  details={"ai_request_id": row.id, "purpose": row.purpose, "prompt_sha256": row.prompt_sha256,

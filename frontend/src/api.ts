@@ -153,5 +153,5 @@ export interface AiRequestRow {
   id: number; created_at: string; finished_at: string | null; username: string; purpose: string;
   object_type: string | null; object_id: string | null; status: "running" | "ok" | "error"; model: string | null;
   response: string | null; error: string | null; prompt_tokens: number | null; completion_tokens: number | null;
-  duration_ms: number | null;
+  duration_ms: number | null; trigger?: "user" | "auto";
 }

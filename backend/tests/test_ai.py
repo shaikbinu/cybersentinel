@@ -185,3 +185,51 @@ def test_cli_ai_check(gateway, capsys):
     fake.answer = "READY"
     assert cli.main(["ai-check"]) == 0
     assert "AI check ok: model qwen3:30b answered 'READY'" in capsys.readouterr().out
+
+
+def test_worker_summarises_new_incidents_once_then_on_growth(db, gateway, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    inc = _incident(db)
+    assert ai_worker.run_once() == f"summarised incident {inc.id}"
+    row = db.query(AiRequest).one()
+    assert row.trigger == "auto" and row.username == "system" and row.status == "ok" and row.alert_count == 2
+    log = db.query(AuditLog).filter(AuditLog.action == "ai.request").one()
+    assert log.actor == "system" and log.details["trigger"] == "auto"
+    assert ai_worker.run_once() == "idle"                     # summarised, nothing new
+    inc.alert_count = 40
+    db.commit()
+    assert ai_worker.run_once() == "idle"                     # grown, but inside the 1 h cooldown
+    db.query(AiRequest).update({AiRequest.created_at: datetime.now(UTC) - timedelta(hours=2)})
+    db.commit()
+    assert ai_worker.run_once() == f"summarised incident {inc.id}"
+    assert db.query(AiRequest).count() == 2
+
+
+def test_worker_does_nothing_when_ai_is_off_or_unavailable(db, gateway, monkeypatch):
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    _incident(db)
+    monkeypatch.setattr(get_settings(), "ai_enabled", False)
+    assert ai_worker.run_once() == "off"
+    monkeypatch.setattr(get_settings(), "ai_enabled", True)
+    fake.models = []
+    assert ai_worker.run_once() == "unavailable"
+    assert db.query(AiRequest).count() == 0                   # nothing recorded; retried next round
+
+
+def test_worker_retries_failed_summary_after_a_pause(db, gateway):
+    from datetime import UTC, datetime, timedelta
+
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    fake.answer = "not json"
+    _incident(db)
+    ai_worker.run_once()
+    assert db.query(AiRequest).one().status == "error"
+    assert ai_worker.run_once() == "idle"
+    db.query(AiRequest).update({AiRequest.created_at: datetime.now(UTC) - timedelta(minutes=20)})
+    db.commit()
+    assert ai_worker.run_once().startswith("summarised")

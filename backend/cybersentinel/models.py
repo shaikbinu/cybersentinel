@@ -323,3 +323,5 @@ class AiRequest(Base):
     prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
+    trigger: Mapped[str] = mapped_column(String(8), default="user")   # user | auto
+    alert_count: Mapped[int | None] = mapped_column(Integer)          # incident size when summarised

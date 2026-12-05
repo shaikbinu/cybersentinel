@@ -23,6 +23,12 @@ Status: accepted, 4 Dec 2026 (SB approved model downloads for the staging Ollama
   started only while step 33 runs. Squid lets that address alone reach `registry.ollama.ai` and Ollama's file host
   (`deploy/config/squid/ollama-registry.txt`). Each downloaded file is checked against its SHA-256 digest before it
   is copied to the production Ollama, and the manifest digest is written to `/etc/cybersentinel/ai-models.lock`.
+- **Automatic summaries** (`cs-ai-worker`): every 30 s it summarises at most one open incident (active in the
+  last 3 days, highest severity first) that has no summary yet, or has at least doubled in alerts (and 10 more)
+  since its last one, with a 1 hour cooldown, at most 6 automatic summaries per incident per day, and a 15 minute
+  pause after a failure. One request at a time; it waits while an analyst's request runs. Recorded as username
+  `system`, trigger `auto`. It never blocks ingestion or incident creation, and does nothing while AI is off or
+  unavailable. `CS_AI_AUTO_SUMMARY=false` turns only this off; the manual button stays.
 - **AI off**: `CS_AI_ENABLED=false` hides AI in the console and refuses AI requests; everything else is unchanged.
   AI never opens, closes or changes incidents.
 

@@ -155,10 +155,10 @@ def incident_prompt(db: Session, inc: Incident) -> str:
     return f"<incident_data>\n{body}\n</incident_data>"
 
 
-def start(db: Session, *, user_id, username: str, purpose: str, object_type: str, object_id: str,
-          prompt: str) -> AiRequest:
+def start(db: Session, *, user_id, username: str, purpose: str, object_type: str | None, object_id: str | None,
+          prompt: str, trigger: str = "user", alert_count: int | None = None) -> AiRequest:
     row = AiRequest(user_id=user_id, username=username, purpose=purpose, object_type=object_type,
-                    object_id=object_id, status="running", prompt=prompt,
+                    object_id=object_id, status="running", prompt=prompt, trigger=trigger, alert_count=alert_count,
                     prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
     db.add(row)
     db.flush()

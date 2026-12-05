@@ -61,12 +61,13 @@ function AiSummary({ id }: { id: number }) {
       {!status.available && <p className="muted small">Local AI is not available: {status.detail}</p>}
       {error && <p role="alert" className="error">{error}</p>}
       {running && <p className="muted small">The local model is reading the incident. On this server that can take a minute or two.</p>}
+      {!req && status.available && <p className="muted small">A summary is written automatically for new incidents within a few minutes.</p>}
       {req?.status === "error" && <p role="alert" className="error">AI summary failed: {req.error}</p>}
       {req?.status === "ok" && (
         <>
           <div className="ai-text">{req.response}</div>
           <p className="muted small">
-            {req.model} · asked by {req.username} · {fmtDateTime(req.finished_at ?? req.created_at)}
+            {req.model} · {req.trigger === "auto" ? "automatic" : `asked by ${req.username}`} · {fmtDateTime(req.finished_at ?? req.created_at)}
             {req.duration_ms ? ` · ${Math.round(req.duration_ms / 1000)} s` : ""} · AI-generated from this incident's alerts and notes
           </p>
         </>

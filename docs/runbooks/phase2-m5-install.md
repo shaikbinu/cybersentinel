@@ -24,7 +24,8 @@ Another model: `deploy/steps/33-ai-models.sh <name:tag>` (it becomes `CS_AI_MODE
 
 ## Using it
 
-Incidents > open an incident > **Summarise with local AI** (roles with `ai.investigate`). The summary is labelled
+New open incidents are summarised automatically within a few minutes (`cs-ai-worker`, one at a time), and again
+when an incident doubles in alerts. Incidents > open an incident > **Summarise with local AI** (roles with `ai.investigate`). The summary is labelled
 as AI-generated; check it against the alerts below it. Auditors see every AI request and answer at
 `/api/v1/ai/requests`. To switch AI off: `CS_AI_ENABLED=false` in site.env and re-run step 30.
 
