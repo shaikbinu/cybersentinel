@@ -375,3 +375,20 @@ button.danger { color: var(--bad); border-color: var(--bad); }
 .integration-row .test { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
 .internet-access { margin-bottom: 1rem; }
 .internet-access input { width: 8rem; }
+
+/* Active Directory assessment (module 7) */
+.findings { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.25rem; }
+.finding { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: var(--radius); padding: 0.6rem 0.9rem; }
+.finding.sev-critical { border-left-color: var(--sev-critical); }
+.finding.sev-high { border-left-color: var(--sev-high); }
+.finding.sev-medium { border-left-color: var(--sev-medium); }
+.finding.sev-low { border-left-color: var(--sev-low); }
+.finding summary { cursor: pointer; display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+.finding summary .sev { min-width: 4.5rem; }
+.finding .finding-title { font-weight: 600; flex: 1; min-width: 12rem; }
+.finding[open] summary { margin-bottom: 0.5rem; }
+.finding p { margin: 0.4rem 0; }
+.good-text { color: var(--good); }
+.score-good { color: var(--good); }
+.score-warn { color: var(--warn); }
+.score-bad { color: var(--bad); }

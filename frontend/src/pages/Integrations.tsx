@@ -12,6 +12,11 @@ interface FieldDef {
   required: boolean; help: string; min: number | null; max: number | null; vault: boolean;
   default: string | number | null; options: string[];
 }
+// "indexer_fingerprint" -> "indexer"; "cert_172_16_30_20" -> "DC 172.16.30.20"
+function certLabel(k: string): string {
+  return k.startsWith("cert_") ? `DC ${k.slice(5).replace(/_/g, ".")}` : k.replace("_fingerprint", "");
+}
+
 interface TestResult { ok: boolean; message: string; at: string; requested_at: string | null; presented?: Record<string, string>; pinned_match?: boolean }
 interface Card {
   name: string; template: string; label: string; category: string; about: string; available: boolean; removable: boolean;
@@ -19,6 +24,7 @@ interface Card {
   secrets_set: string[]; secret_updated_at: string | null; secret_updated_by: string | null; test_requested_at: string | null;
   test_result: TestResult | null; egress: { host: string; status: "pending" | "approved" | "rejected" }[];
   lookups: string[]; feed: boolean;
+  firewall?: { applied: string[]; applied_at: string | null; ports: number[]; in_sync: boolean } | null;
   status: { last_success: string | null; last_attempt: string | null; last_error: string | null; items?: number; lookups_24h?: number; detail?: Record<string, unknown> } | null;
 }
 interface Template {
@@ -113,7 +119,17 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
     const v: Record<string, string | number> = Object.fromEntries(settingFields.filter((f) => values[f.key] !== undefined && values[f.key] !== "")
       .map((f) => [f.key, toValue(f, values[f.key])]));
     if (label && label !== c.label) v.label = label;
-    if (await call("/settings", "PUT", { values: v }, "Settings saved")) { setValues({}); setLabel(""); }
+    if (c.template === "active_directory" && v.protocol === "ldap" && c.settings.protocol !== "ldap" &&
+        !window.confirm("Use plain LDAP without encryption? The account signs in with NTLM, so its password is not sent, " +
+          "but everything read from the directory crosses the network unencrypted. Proof of concept only, with a Domain Users " +
+          "account. It may not work if the domain controllers require LDAP signing.")) return;
+    let code: string | undefined;
+    if (c.template === "active_directory" && v.dcs !== undefined && String(v.dcs).trim() !== String(c.settings.dcs ?? "")) {
+      // The server firewall follows this list, so a change needs a fresh authentication code.
+      code = window.prompt("Changing the domain controller addresses also changes the server firewall. Enter a current code from your authenticator app:")?.trim();
+      if (!code) return;
+    }
+    if (await call("/settings", "PUT", { values: v, ...(code ? { code } : {}) }, "Settings saved")) { setValues({}); setLabel(""); }
   };
   const remove = async () => {
     if (!window.confirm(`Remove ${c.label}? Its stored credentials and the indicators it imported are deleted. Lookup results already shown in incidents stay.`)) return;
@@ -134,6 +150,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       <div className="irow">
         <span className="iname">{c.label}</span>
         <span className={`pill ${pill}`}>{state}</span>
+        {c.template === "active_directory" && c.settings.protocol === "ldap" && <span className="pill bad">Not encrypted (POC)</span>}
         <span className="muted small ilast">{lastData}</span>
         <label className="check">
           <input type="checkbox" role="switch" aria-label={`Collect from ${c.label}`} checked={c.enabled}
@@ -184,6 +201,13 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
             <FieldInput key={f.key} f={f} value={current(f)} placeholder={f.default != null ? `Default ${f.default}` : "Default"}
               onChange={(v) => setValues({ ...values, [f.key]: v })} />
           ))}
+          {c.firewall && (
+            <p className="muted small" role="note">
+              Firewall: {c.firewall.in_sync
+                ? (c.firewall.applied.length ? `the collector may reach ${c.firewall.applied.join(", ")} on TCP ${c.firewall.ports.join(" and ")} only` : "no domain controller allowed yet")
+                : "updating to the addresses above (within a minute)…"}
+            </p>
+          )}
           <button className="ghost" disabled={!settingsChanged} onClick={() => void saveSettings()}>Save settings</button>
         </fieldset>
       )}
@@ -197,11 +221,11 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
             {c.test_result.ok ? "Test passed" : "Test failed"} ({fmtDateTime(c.test_result.at)}): {c.test_result.message}
             {c.test_result.presented && c.test_result.pinned_match === false && (
               <div className="certs">
-                <p className="muted small">Certificates Wazuh presents now (SHA-256). Compare them on the Wazuh server before trusting them.</p>
+                <p className="muted small">Certificates presented now (SHA-256). Compare them {c.template === "active_directory" ? "with each domain controller's certificate" : `on the ${c.label} server`} before trusting them.</p>
                 <dl className="kv mono small">
-                  {Object.entries(c.test_result.presented).map(([k, v]) => (<Fragment key={k}><dt>{k.replace("_fingerprint", "")}</dt><dd>{v}</dd></Fragment>))}
+                  {Object.entries(c.test_result.presented).map(([k, v]) => (<Fragment key={k}><dt>{certLabel(k)}</dt><dd>{v}</dd></Fragment>))}
                 </dl>
-                <button onClick={() => { if (window.confirm("Trust these certificates? Only if they match the Wazuh server.")) void call("/trust-certificates", "POST"); }}>Trust these certificates</button>
+                <button onClick={() => { if (window.confirm(`Trust these certificates? Only if they match ${c.template === "active_directory" ? "the domain controllers" : `the ${c.label} server`}.`)) void call("/trust-certificates", "POST"); }}>Trust these certificates</button>
               </div>
             )}
           </div>

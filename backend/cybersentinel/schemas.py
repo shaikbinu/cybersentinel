@@ -250,6 +250,7 @@ class IntegrationSwitchIn(In):
 
 class IntegrationValuesIn(In):
     values: dict[str, bool | int | str] = Field(max_length=20)
+    code: str | None = Field(default=None, min_length=6, max_length=8)   # fresh MFA code for network changes
 
 
 class IntegrationCreateIn(In):
