@@ -8,6 +8,7 @@ import { AlertNoise } from "./pages/AlertNoise";
 import { Incidents } from "./pages/Incidents";
 import { Integrations } from "./pages/Integrations";
 import { Intel } from "./pages/Intel";
+import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
 import { Overview, PlatformHealth } from "./pages/Overview";
 import { SignIn } from "./pages/SignIn";
@@ -21,6 +22,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/soc/noise": AlertNoise,
   "/incidents": Incidents,
   "/intel": Intel,
+  "/network": Network,
   "/ai": AiAnalyst,
   "/integrations": Integrations,
   "/ad": ActiveDirectory,

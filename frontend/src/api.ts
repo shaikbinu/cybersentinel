@@ -120,7 +120,7 @@ export interface FeedEntry {
   url?: string | null;
 }
 
-export interface NoiseRule { rule_id: string; description: string | null; level: number; suppressed: boolean; count: number; agents: number }
+export interface NoiseRule { source?: string; rule_id: string; description: string | null; level: number; suppressed: boolean; count: number; agents: number }
 export interface NoiseAgent { agent: string; count: number; suppressed: number; rules: number }
 export interface AgentHealthIssue { agent: string | null; rule_id: string; description: string | null; count: number; last: string }
 export interface Noise {
@@ -145,6 +145,7 @@ export interface IncidentDetail {
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
     src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null }[];
   notes: { id: number; ts: string; author: string; kind: string; text: string }[];
+  playbooks?: { id: string; title: string; steps: string[] }[];
 }
 
 export interface AiStatus { enabled: boolean; available: boolean; models: string[]; embed_model?: string | null; detail: string | null }

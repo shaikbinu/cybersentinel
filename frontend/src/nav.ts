@@ -41,7 +41,7 @@ export const NAV: NavGroup[] = [
     title: "Threat",
     items: [
       { label: "Threat Intelligence", path: "/intel", icon: "intel", anyOf: SOC, live: true, about: "MISP, CISA KEV, NVD and ATT&CK, matched against your events" },
-      { label: "Network Security", path: "/network", icon: "network", anyOf: SOC, live: false, about: "FortiGate and network detection activity" },
+      { label: "Network Security", path: "/network", icon: "network", anyOf: SOC, live: true, about: "FortiGate and network detection activity" },
       { label: "Endpoint Security", path: "/endpoints", icon: "endpoint", anyOf: SOC, live: false, about: "Wazuh and EDR coverage, agent health and endpoint alerts" },
     ],
   },

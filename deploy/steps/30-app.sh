@@ -55,6 +55,10 @@ fi
 if [[ -s $CS_SECRETS/ad_bao_role_id && -s $CS_SECRETS/ad_bao_secret_id ]]; then
   profiles+=(ad); containers+=(cs-ad)
 fi
+# FortiGate and Clear NDR connectors (module 8): once step 34 (run by step 37) has issued their AppRoles
+if [[ -s $CS_SECRETS/fortigate_bao_role_id && -s $CS_SECRETS/ndr_bao_role_id && -s $CS_SECRETS/s1_bao_role_id ]]; then
+  profiles+=(network); containers+=(cs-fortigate cs-ndr cs-s1)
+fi
 COMPOSE_PROFILES=$(IFS=,; echo "${profiles[*]}"); export COMPOSE_PROFILES
 log "building and starting: ${containers[*]}"
 compose -f app.yml build --pull
@@ -84,7 +88,8 @@ WantedBy=timers.target
 UNIT
 systemctl daemon-reload; systemctl enable --now cs-egress-sync.timer >/dev/null
 
-# Host helper: applies the domain controller addresses set on the Integrations page to the firewall (every minute)
+# Host helper: applies the domain controller, FortiGate and Clear NDR addresses set on the Integrations page to the
+# firewall (every minute)
 install -m 0755 "$CS_REPO_DIR/deploy/systemd/cs-firewall-sync.sh" /usr/local/sbin/cs-firewall-sync
 cat > /etc/systemd/system/cs-firewall-sync.service <<UNIT
 [Unit]

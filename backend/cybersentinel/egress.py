@@ -2,9 +2,12 @@
 
     python -m cybersentinel.egress list                     pending and approved hosts, tab-separated
     python -m cybersentinel.egress decide HOST approved|rejected BY
-    python -m cybersentinel.egress approved                 approved hosts, one per line (the proxy allowlist)
+    python -m cybersentinel.egress approved [sentinelone]   approved hosts, one per line (the intel worker's proxy
+                                                            allowlist, or the SentinelOne connector's)
     python -m cybersentinel.egress ad-dcs                   AD domain controllers set on the Integrations page
     python -m cybersentinel.egress ad-applied [IP ...]      the host helper applied these to the firewall
+    python -m cybersentinel.egress lan-targets NAME         FortiGate / Clear NDR address(es): "IP PORT" per line
+    python -m cybersentinel.egress lan-applied NAME [IP:PORT ...]   the host helper applied these
 
 Hosts are approved on the Integrations page (administrator, fresh MFA code, a second administrator when there is
 one) or with step 35 on the server. The host helper copies only valid, approved host names (at most
@@ -32,13 +35,33 @@ def main(argv: list[str]) -> int:
                           f"\t{e.requested_by}")
             return 0
         if argv[:1] == ["approved"]:
-            for h in ig.approved_hosts(db):
+            for h in ig.approved_hosts(db, argv[1] if len(argv) > 1 else None):
                 print(h)
             return 0
         if argv[:1] == ["ad-dcs"]:
             from .connectors import ad
             for d in ad.wanted_dcs(db):
                 print(d)
+            return 0
+        if argv[:1] == ["lan-targets"] and len(argv) == 2:
+            from .connectors import lan
+            if argv[1] not in lan.TARGETS:
+                print(f"unknown connector {argv[1]}", file=sys.stderr)
+                return 2
+            for ip, port in lan.wanted(db, argv[1]):
+                print(f"{ip} {port}")
+            return 0
+        if argv[:1] == ["lan-applied"] and len(argv) >= 2:
+            from .connectors import lan
+            if argv[1] not in lan.TARGETS:
+                print(f"unknown connector {argv[1]}", file=sys.stderr)
+                return 2
+            pairs = []
+            for x in argv[2:]:
+                ip, _, port = x.partition(":")
+                if port.isdigit():
+                    pairs.append((ip, int(port)))
+            lan.record_applied(db, argv[1], pairs)
             return 0
         if argv[:1] == ["ad-applied"]:
             from .connectors import ad

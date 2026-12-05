@@ -180,6 +180,7 @@ class OverviewOut(BaseModel):
 
 
 class SuppressionIn(In):
+    source: Literal["wazuh", "fortigate", "clear_ndr", "sentinelone"] = "wazuh"
     rule_id: str | None = Field(default=None, max_length=32, pattern=r"^[0-9A-Za-z_.-]+$")
     agent_name: str | None = Field(default=None, max_length=128)
     rule_group: str | None = Field(default=None, max_length=64)

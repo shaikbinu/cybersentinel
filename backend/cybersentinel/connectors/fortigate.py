@@ -1,0 +1,372 @@
+"""FortiGate connector (container cs-fortigate, module 8). Read-only: GET requests with a REST API token whose
+administrator profile has read access only.
+
+Every minute it reads the FortiGate's own logs through the REST API (log source chosen on the Integrations page:
+disk, memory or the FortiAnalyzer the FortiGate sends to) and keeps the security-relevant entries as alerts:
+
+- IPS and anomaly (DoS) detections at or above the chosen severity
+- antivirus detections
+- visits to malicious, phishing or spam sites (web filter), blocked or let through
+- failed SSL VPN, administrator and firewall-authentication logins (they feed the brute-force rules)
+- a successful SSL VPN login, only from an address that failed to sign in within 24 hours or is on a known-bad list
+
+Everything else (traffic logs, allowed web visits, routine events) stays on the FortiGate. Device status (model,
+firmware, serial) is shown on the Integrations page. Nothing is ever changed on the FortiGate.
+
+Run:  python -m cybersentinel.connectors.fortigate            (loop)
+      python -m cybersentinel.connectors.fortigate --health   (exit 0 if the loop is alive)
+"""
+
+import json
+import logging
+import sys
+import urllib.parse
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..feeds import clean
+from ..models import Alert, ConnectorStatus
+from . import lan
+from .wazuh import PinError, PinnedClient
+
+log = logging.getLogger("cybersentinel.connectors.fortigate")
+NAME = "fortigate"
+ROWS = 500
+MAX_PAGES = 10            # per log type and pass
+MAX_RAW = 16 * 1024
+BACKFILL = timedelta(hours=1)
+
+# (type, subtype) read every pass
+LOG_TYPES = (("utm", "ips"), ("utm", "anomaly"), ("utm", "virus"), ("utm", "webfilter"),
+             ("event", "vpn"), ("event", "system"), ("event", "user"))
+# API path per log type, in the order tried. FortiOS serves security-profile logs at /log/<source>/<type> (ips,
+# virus, webfilter, anomaly) and event logs at /log/<source>/event/<subtype>; "utm/<type>" is the older form.
+PATHS = {"utm/ips": ("ips", "utm/ips"), "utm/anomaly": ("anomaly", "utm/anomaly"), "utm/virus": ("virus", "utm/virus"),
+         "utm/webfilter": ("webfilter", "utm/webfilter"), "event/vpn": ("event/vpn",),
+         "event/system": ("event/system",), "event/user": ("event/user",)}
+
+
+class NotAvailable(RuntimeError):
+    """This log type is not served from this log source (HTTP 404): skipped, the others are still read."""
+
+
+BLOCKED = {"dropped", "blocked", "reset", "reset_client", "reset_server", "drop_session", "clear_session",
+           "block", "deny", "quarantined", "pass_session_blocked"}
+MALICIOUS_WEB = {"malicious websites", "phishing", "spam urls"}
+SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
+
+
+def _ms(entry: dict) -> int | None:
+    """Event time in milliseconds: eventtime (s, ms, us or ns), else _metadata.timestamp, else date + time + tz."""
+    v = entry.get("eventtime")
+    try:
+        n = int(v)
+        while n > 10**13:
+            n //= 1000
+        return n * 1000 if n < 10**11 else n
+    except (TypeError, ValueError):
+        pass
+    meta = entry.get("_metadata") or {}
+    if isinstance(meta, dict) and str(meta.get("timestamp", "")).isdigit():
+        return int(meta["timestamp"])
+    if entry.get("date") and entry.get("time"):
+        tz = str(entry.get("tz") or "+0000").replace('"', "")
+        try:
+            dt = datetime.strptime(f"{entry['date']} {entry['time']} {tz}", "%Y-%m-%d %H:%M:%S %z")
+            return int(dt.timestamp() * 1000)
+        except ValueError:
+            return None
+    return None
+
+
+def _raw(entry: dict) -> dict:
+    raw = {k: v for k, v in entry.items() if not k.startswith("_")}
+    if len(json.dumps(raw, default=str)) > MAX_RAW:
+        raw = {k: (v[:500] if isinstance(v, str) else v) for k, v in list(raw.items())[:80]}
+    return raw
+
+
+VPN_OK = "fgt-vpn-login-ok"
+VPN_SUCCESS = {"tunnel-up", "ssl-login-success"}     # SSL VPN "tunnel up" event: the user signed in
+
+
+def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
+    """Successful SSL VPN logins are routine; keep one as an alert (level 12, opens an incident) only when its address
+    failed to sign in within the previous 24 hours or is on a known-bad list. Failures must be stored first."""
+    from ..intel import Matcher
+    out, m = [], None
+    for r in rows:
+        if r["rule_id"] != VPN_OK:
+            out.append(r)
+            continue
+        ip = r["src_ip"]
+        fails = db.execute(select(func.count()).select_from(Alert).where(
+            Alert.source == NAME, Alert.rule_id == "fgt-vpn-login-fail", Alert.src_ip == ip,
+            Alert.ts <= r["ts"], Alert.ts >= r["ts"] - timedelta(hours=24))).scalar_one() if ip else 0
+        m = m or Matcher.load(db)
+        listed = m.match(ip) if ip else None
+        if not fails and not listed:
+            continue
+        why = (f"after {fails} failed login(s) from the same address in 24 hours" if fails else "") + \
+              (" and " if fails and listed else "") + ("from an address on a known-bad list" if listed else "")
+        r["rule_description"] = clean(f"SSL VPN login succeeded from {ip} {why}", 300)
+        out.append(r)
+    return out
+
+
+def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, list[str]] | None:
+    """(level, rule id, description, groups) for a log entry worth an alert, else None. Pure function."""
+    action = str(e.get("action") or "").lower()
+    blocked = action in BLOCKED
+    if kind in ("utm/ips", "utm/anomaly"):
+        sev = str(e.get("severity") or e.get("crlevel") or "").lower()
+        if sev not in SEVERITY_ORDER or SEVERITY_ORDER.index(sev) > SEVERITY_ORDER.index(min_ips):
+            return None
+        level = {"critical": (12, 10), "high": (10, 8), "medium": (7, 6), "low": (5, 4), "info": (3, 3)}[sev][blocked]
+        what = "IPS" if kind == "utm/ips" else "Anomaly"
+        rid = f"fgt-{'ips' if kind == 'utm/ips' else 'dos'}-{e.get('attackid') or clean(e.get('attack'), 20)}"
+        return level, rid, f"{what}: {clean(e.get('attack'), 200) or 'detection'} ({action or 'detected'})", \
+            ["fortigate", "ips" if kind == "utm/ips" else "dos", sev]
+    if kind == "utm/virus":
+        name = clean(e.get("virus"), 160) or clean(e.get("msg"), 160) or "malware"
+        return (10 if blocked else 12), f"fgt-av-{e.get('virusid') or 'x'}", \
+            f"Malware: {name} ({action or 'detected'})", ["fortigate", "malware"]
+    if kind == "utm/webfilter":
+        cat = str(e.get("catdesc") or "").lower()
+        if cat not in MALICIOUS_WEB:
+            return None
+        site = clean(e.get("hostname") or e.get("url"), 200)
+        if blocked:
+            return 8, f"fgt-web-{e.get('cat') or cat[:12]}", f"Blocked {clean(e.get('catdesc'), 40)} site: {site}", \
+                ["fortigate", "web", "malicious_site"]
+        # Logged but let through (web filter in monitor mode or an override): an internal host reached the site
+        return 10, f"fgt-webok-{e.get('cat') or cat[:12]}", \
+            f"Allowed visit to {clean(e.get('catdesc'), 40)} site: {site}", \
+            ["fortigate", "web", "malicious_site", "allowed"]
+    if kind == "event/vpn":
+        # User names stay in the alert's data (raw.user), never in the title: they are attacker-chosen text.
+        if action == "ssl-login-fail":
+            return 5, "fgt-vpn-login-fail", "SSL VPN login failed", ["fortigate", "vpn", "authentication_failed"]
+        if action in VPN_SUCCESS:
+            # Kept only from an address with recent failed logins or on a known-bad list (see keep_successes)
+            return 12, VPN_OK, "SSL VPN login succeeded", ["fortigate", "vpn", "authentication_success"]
+        return None
+    if kind == "event/system":
+        desc = str(e.get("logdesc") or "").lower()
+        if desc == "admin login disabled":
+            return 10, "fgt-admin-locked", "FortiGate administrator account locked out", \
+                ["fortigate", "admin", "authentication_failures"]
+        if desc != "admin login failed":
+            return None
+        return 7, "fgt-admin-login-fail", "FortiGate administrator login failed", \
+            ["fortigate", "admin", "authentication_failed"]
+    if kind == "event/user":
+        status = str(e.get("status") or "").lower()
+        if status not in ("failure", "failed") or "auth" not in action:
+            return None
+        return 5, "fgt-auth-fail", "Firewall user authentication failed", \
+            ["fortigate", "authentication_failed"]
+    return None
+
+
+def normalise(kind: str, e: dict, device: str, min_ips: str = "high") -> dict | None:
+    c = classify(kind, e, min_ips)
+    ms = _ms(e)
+    if c is None or ms is None:
+        return None
+    level, rule_id, desc, groups = c
+    if str(e.get("action") or "").lower() in BLOCKED:
+        groups = [*groups, "blocked"]
+    src = e.get("remip") if kind == "event/vpn" else e.get("srcip")
+    dst = e.get("dstip")
+    port = e.get("dstport")
+    where = f"{src or '?'} -> {dst}{':' + str(port) if port else ''}" if dst else None
+    return {
+        "source": NAME,
+        "external_id": lan.external_id(kind, e.get("logid"), e.get("eventtime") or ms, e.get("sessionid"), src,
+                                       e.get("attackid") or e.get("user")),
+        "ts": datetime.fromtimestamp(ms / 1000, UTC),
+        "severity": "critical" if level >= 12 else "high" if level >= 8 else "medium" if level >= 5 else "low",
+        "level": level,
+        "rule_id": clean(rule_id, 32),
+        "rule_description": clean(desc, 300),
+        "rule_groups": groups,
+        "mitre_ids": [],
+        "mitre_tactics": [],
+        "agent_id": None,
+        "agent_name": clean(e.get("devname") or device, 128) or None,
+        "agent_ip": None,
+        "src_ip": clean(src, 64) or None,
+        "location": clean(where, 300) or None,
+        "raw": {"log_type": kind, **_raw(e)},
+    }
+
+
+def _get(c: PinnedClient, token: str, path: str, params: dict) -> Any:
+    status, body = c.request("GET", f"{path}?{urllib.parse.urlencode(params)}", {"Authorization": f"Bearer {token}"})
+    if status in (401, 403):
+        raise PermissionError(f"FortiGate refused the API token ({status}): check the token, its read-only profile "
+                              "and its trusted hosts (this server's address)")
+    if status == 404:
+        raise NotAvailable(f"FortiGate answered 404 for {path}")
+    if status != 200:
+        raise RuntimeError(f"FortiGate answered {status} for {path}")
+    return body
+
+
+def read_logs(c: PinnedClient, token: str, source: str, vdom: str, kind: str, since_ms: int,
+              paths: dict | None = None) -> list[dict]:
+    """Entries of one log type since since_ms. paths (optional) remembers which API path worked for each type.
+    Raises NotAvailable when no path for this type exists on this log source."""
+    out: list[dict] = []
+    known = (paths or {}).get(kind)
+    candidates = [known] if known else list(PATHS.get(kind, (kind,)))
+    path = ""
+    for page in range(MAX_PAGES):
+        params = {"vdom": vdom, "rows": ROWS, "start": page * ROWS, "filter": f"_metadata.timestamp>={since_ms}"}
+        if page == 0:
+            for i, cand in enumerate(candidates):
+                path = f"/api/v2/log/{source}/{cand}"
+                try:
+                    body = _get(c, token, path, params)
+                except NotAvailable:
+                    if i == len(candidates) - 1:
+                        raise
+                    continue
+                if paths is not None:
+                    paths[kind] = cand
+                break
+        else:
+            body = _get(c, token, path, params)
+        for _ in range(5):   # disk and FortiAnalyzer searches may run in the background
+            if not isinstance(body, dict) or not body.get("session_id") or int(body.get("completed") or 100) >= 100:
+                break
+            body = _get(c, token, path, {**params, "session_id": body["session_id"]})
+        rows = (body.get("results") or []) if isinstance(body, dict) else []
+        out += [r for r in rows if isinstance(r, dict)]
+        if len(rows) < ROWS:
+            break
+    return out
+
+
+def device_status(c: PinnedClient, token: str, vdom: str) -> dict:
+    body = _get(c, token, "/api/v2/monitor/system/status", {"vdom": vdom})
+    res = body.get("results") or {}
+    return {"hostname": clean(res.get("hostname"), 64), "model": clean(res.get("model_name") or res.get("model"), 64),
+            "version": clean(body.get("version"), 32), "build": body.get("build"),
+            "serial": clean(body.get("serial"), 32)}
+
+
+def _config(db: Session) -> dict:
+    from .. import integrations
+    s = integrations.settings(db, NAME)
+    return {"vdom": str(s.get("vdom") or "root"), "log_source": str(s.get("log_source") or "disk"),
+            "min_ips": str(s.get("ips_min_severity") or "high")}
+
+
+def poll(db: Session, creds: dict) -> dict:
+    cfg = _config(db)
+    targets = [x for x in lan.wanted(db, NAME) if x in lan.applied(db, NAME)]
+    if not targets:
+        raise RuntimeError("the firewall does not allow the FortiGate address yet")
+    token = creds.get("api_token") or ""
+    if not token:
+        raise PermissionError("API token missing")
+    prev = db.get(ConnectorStatus, NAME)
+    cursors = dict(((prev.detail or {}).get("cursors") or {}) if prev else {})
+    last_err: Exception | None = None
+    for ip, port in targets:   # the second address is the HA partner or a fallback
+        try:
+            c = lan.client(ip, port, creds)
+            dev = device_status(c, token, cfg["vdom"])
+            break
+        except (OSError, PinError, PermissionError, RuntimeError) as e:
+            last_err = e
+    else:
+        raise last_err or RuntimeError("FortiGate not reachable")
+    floor = int((datetime.now(UTC) - BACKFILL).timestamp() * 1000)
+    new, read = 0, 0
+    paths: dict[str, str] = dict(((prev.detail or {}).get("paths") or {}) if prev else {})
+    if prev and (prev.detail or {}).get("log_source") != cfg["log_source"]:
+        paths = {}
+    unavailable: list[str] = []
+    for t, sub in LOG_TYPES:
+        kind = f"{t}/{sub}"
+        since = int(cursors.get(kind) or floor)
+        try:
+            entries = read_logs(c, token, cfg["log_source"], cfg["vdom"], kind, since, paths)
+        except NotAvailable:
+            unavailable.append(sub)      # not kept in this log source: the other types are still read
+            continue
+        read += len(entries)
+        rows = [r for r in (normalise(kind, e, dev["hostname"], cfg["min_ips"]) for e in entries) if r]
+        rows = list({r["external_id"]: r for r in rows}.values())
+        ok = [r for r in rows if r["rule_id"] == VPN_OK]
+        new += lan.store_alerts(db, [r for r in rows if r["rule_id"] != VPN_OK])
+        db.commit()
+        if ok:                         # after the failures of this batch are stored
+            new += lan.store_alerts(db, keep_successes(db, ok))
+            db.commit()
+        stamps = [m for m in (_ms(e) for e in entries) if m]
+        if stamps:
+            cursors[kind] = max(stamps)
+    lan.incidents_after(db, new)
+    if len(unavailable) == len(LOG_TYPES):
+        raise RuntimeError(f"the FortiGate serves none of the log types from its {cfg['log_source']} log: choose "
+                           "another log source on the card")
+    return {"new_alerts": new, "logs_read": read, "device": dev, "address": f"{ip}:{port}",
+            "log_source": cfg["log_source"], "cursors": cursors, "paths": paths, "unavailable": unavailable}
+
+
+def connection_test(db: Session) -> tuple[bool, str, dict]:
+    from ..vault import VaultError, read_kv
+    try:
+        creds = read_kv(f"connectors/{NAME}")
+    except VaultError as e:
+        creds, vault_err = {}, str(e)
+    else:
+        vault_err = ""
+    ok, msg, extra, targets = lan.precheck(db, NAME, creds)
+    if not ok:
+        return False, (msg + (f" ({vault_err})" if vault_err and "trust" not in msg else "")), extra
+    if not creds.get("api_token"):
+        return False, "Certificate trusted. Now enter the API token and save", extra
+    cfg = _config(db)
+    ip, port = targets[0]
+    c = lan.client(ip, port, creds, timeout=15)
+    try:
+        dev = device_status(c, creds["api_token"], cfg["vdom"])
+        since = int((datetime.now(UTC) - timedelta(hours=24)).timestamp() * 1000)
+        counts, missing = {}, []
+        for t, sub in LOG_TYPES:   # one page each: which log types this log source serves
+            try:
+                counts[sub] = len(read_logs(c, creds["api_token"], cfg["log_source"], cfg["vdom"], f"{t}/{sub}",
+                                            since)[:ROWS])
+            except NotAvailable:
+                missing.append(sub)
+    except (OSError, PinError, PermissionError, RuntimeError, ValueError) as e:
+        return False, str(e)[:480], extra
+    if not counts:
+        return False, (f"Connected to {dev['hostname']}, but its {cfg['log_source']} log serves none of the log types: "
+                       "choose another log source"), {**extra, "device": dev}
+    tail = f" {msg}." if msg else ""
+    seen = ", ".join(f"{k} {v}{'+' if v >= ROWS else ''}" for k, v in counts.items())
+    gap = f" Not in this log source (skipped): {', '.join(missing)}." if missing else ""
+    return (True, (f"Connected to {dev['hostname']} ({dev['model']}, FortiOS {dev['version']}) read-only. "
+                   f"Entries in the {cfg['log_source']} log in the last 24 hours: {seen}.{gap}{tail}"),
+            {**extra, "device": dev})
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if "--health" in argv:
+        return 0 if lan.healthy(NAME) else 1
+    lan.loop(NAME, poll, connection_test, poll_seconds=60)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

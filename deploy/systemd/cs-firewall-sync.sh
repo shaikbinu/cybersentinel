@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# cs-firewall-sync (root, every minute): apply the domain controller addresses set on the Integrations page
-# (administrator + fresh MFA code, audited) to the firewall set that the AD collector may reach.
+# cs-firewall-sync (root, every minute): apply the addresses set on the Integrations page (administrator + fresh MFA
+# code, audited) to the firewall sets of the connectors that reach devices on the LAN: the AD collector (domain
+# controllers, set ad_dcs) and, from module 8, the FortiGate and Clear NDR connectors (address and port pairs, sets
+# fgt_targets and ndr_targets; TCP only, rules fixed by step 14).
 #
 # Guardrails, checked again here whatever the console accepted: private IPv4 only (10/8, 172.16/12, 192.168/16),
 # never this server's container networks (172.31/16), at most 4 addresses. Anything else stops the sync and leaves
@@ -10,11 +12,44 @@ set -uo pipefail
 # shellcheck source=../lib/common.sh
 source /opt/cybersentinel/src/deploy/lib/common.sh 2>/dev/null || source "$(dirname "$(readlink -f "$0")")/../lib/common.sh"
 set +e
+trap - ERR
 state=/etc/cybersentinel/ad-dcs.txt
 log() { logger -t cs-firewall-sync "$*"; }
 
-nft list set inet cs_guard ad_dcs >/dev/null 2>&1 || exit 0          # step 14 not run with module 7 yet
 docker inspect -f '{{.State.Running}}' cs-api 2>/dev/null | grep -q true || exit 0
+
+# FortiGate and Clear NDR (module 8): "IP PORT" from the console -> "IP . PORT" set elements
+lan_sync() { # set-name connector max label
+  local set=$1 name=$2 max=$3 label=$4 raw wanted current elements file=/etc/cybersentinel/$1.txt
+  nft list set inet cs_guard "$set" >/dev/null 2>&1 || return 0      # step 14 not run with module 8 yet
+  raw=$(timeout 60 docker exec cs-api python -m cybersentinel.egress lan-targets "$name") || { log "could not read the $label address"; return 0; }
+  wanted=$(valid_target_list "$max" <<<"$raw") || { log "refused: $label address not private or too many; firewall unchanged"; return 1; }
+  current=$(nft -j list set inet cs_guard "$set" | python3 -c '
+import json, sys
+s = [x["set"] for x in json.load(sys.stdin)["nftables"] if "set" in x][0]
+out = []
+for e in s.get("elem", []):
+    c = e.get("concat") if isinstance(e, dict) else None
+    if c:
+        out.append(f"{c[0]} . {c[1]}")
+print("\n".join(sorted(out)))')
+  if [[ "$(sort <<<"$wanted" | sed '/^$/d')" != "$(sed '/^$/d' <<<"$current")" ]]; then
+    elements=$(paste -sd, - <<<"$wanted")
+    {
+      echo "flush set inet cs_guard $set"
+      if [[ -n $elements ]]; then echo "add element inet cs_guard $set { $elements }"; fi
+    } | nft -f - || { log "nft update failed for $set; firewall unchanged"; return 1; }
+    log "$label connector may now reach: ${elements:-nothing} (TCP)"
+  fi
+  printf '%s\n' "$wanted" > "$file.new" && mv "$file.new" "$file"
+  # shellcheck disable=SC2046  # one argument per pair
+  timeout 60 docker exec cs-api python -m cybersentinel.egress lan-applied "$name" $(sed 's/ \. /:/' <<<"$wanted") >/dev/null \
+    || log "could not report the applied $label list"
+}
+lan_sync fgt_targets fortigate 2 FortiGate
+lan_sync ndr_targets clear_ndr 1 "Clear NDR"
+
+nft list set inet cs_guard ad_dcs >/dev/null 2>&1 || exit 0          # step 14 not run with module 7 yet
 raw=$(timeout 60 docker exec cs-api python -m cybersentinel.egress ad-dcs) || { log "could not read the DC list"; exit 0; }
 wanted=$(valid_dc_list <<<"$raw") || { log "refused: DC list has a non-private address or more than 4; firewall unchanged"; exit 1; }
 
@@ -26,7 +61,7 @@ if [[ "$(sort <<<"$wanted" | sed '/^$/d')" != "$(sed '/^$/d' <<<"$current")" ]];
   elements=$(paste -sd, - <<<"$wanted")
   {
     echo "flush set inet cs_guard ad_dcs"
-    [[ -n $elements ]] && echo "add element inet cs_guard ad_dcs { $elements }"
+    if [[ -n $elements ]]; then echo "add element inet cs_guard ad_dcs { $elements }"; fi
   } | nft -f - || { log "nft update failed; firewall unchanged"; exit 1; }
   log "AD collector may now reach: ${elements:-no domain controller} (TCP 389, 636)"
 fi

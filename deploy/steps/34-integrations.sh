@@ -6,6 +6,9 @@
 #  - creates the intel worker's AppRole "cs-intel": it may read kv/connectors/* except Wazuh (API keys of services
 #    added on the Integrations page, such as VirusTotal), from the data network only
 #  - creates the AD collector's AppRole "cs-ad" (module 7): reads kv/connectors/active_directory only
+#  - creates the FortiGate, Clear NDR and SentinelOne connectors' AppRoles "cs-fortigate", "cs-ndr" and "cs-s1"
+#    (module 8): each reads
+#    only its own kv/connectors/<name>
 #  - creates the Wazuh connector's read-only AppRole if it does not exist yet, so Wazuh can be set up from the
 #    console without step 31
 # Run once, then step 30. Re-running is safe; it issues new secret ids and updates the policies.
@@ -44,14 +47,26 @@ ok "AppRole cs-api ready (writes, reads and removes kv/connectors/* only, from t
 
 approle cs-intel 'path "kv/data/connectors/*" { capabilities = ["read"] }
 path "kv/data/connectors/wazuh" { capabilities = ["deny"] }
-path "kv/data/connectors/active_directory" { capabilities = ["deny"] }'
+path "kv/data/connectors/active_directory" { capabilities = ["deny"] }
+path "kv/data/connectors/fortigate" { capabilities = ["deny"] }
+path "kv/data/connectors/clear_ndr" { capabilities = ["deny"] }
+path "kv/data/connectors/sentinelone" { capabilities = ["deny"] }'
 issue cs-intel intel_bao
-ok "AppRole cs-intel ready (reads API keys of added services; never the Wazuh or Active Directory credentials)"
+ok "AppRole cs-intel ready (reads API keys of added services; never Wazuh, AD, FortiGate, Clear NDR or SentinelOne)"
 
 # AD collector (module 7): reads only the AD service account and the trusted DC certificates
 approle cs-ad 'path "kv/data/connectors/active_directory" { capabilities = ["read"] }'
 issue cs-ad ad_bao
 ok "AppRole cs-ad ready (reads kv/connectors/active_directory only)"
+
+# FortiGate and Clear NDR connectors (module 8): each reads only its own API token and trusted certificate
+approle cs-fortigate 'path "kv/data/connectors/fortigate" { capabilities = ["read"] }'
+issue cs-fortigate fortigate_bao
+approle cs-ndr 'path "kv/data/connectors/clear_ndr" { capabilities = ["read"] }'
+issue cs-ndr ndr_bao
+approle cs-s1 'path "kv/data/connectors/sentinelone" { capabilities = ["read"] }'
+issue cs-s1 s1_bao
+ok "AppRoles cs-fortigate, cs-ndr and cs-s1 ready (each reads only its own kv/connectors/<name>)"
 
 if [[ ! -s $CS_SECRETS/wazuh_role_id || ! -s $CS_SECRETS/wazuh_secret_id ]]; then
   approle cs-wazuh 'path "kv/data/connectors/wazuh" { capabilities = ["read"] }'

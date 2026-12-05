@@ -29,6 +29,8 @@ from ..vault import VaultError, delete_kv, write_kv
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 _AD_USER = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,200}|[A-Za-z0-9.-]{1,64}\\[A-Za-z0-9._-]{1,64}")
 PERM = "connectors.manage"
+# LAN devices polled over HTTPS; the server firewall follows their address (connectors/lan.py)
+_LAN = ("fortigate", "clear_ndr")
 
 
 def _field(f: ig.Field) -> dict:
@@ -59,10 +61,12 @@ def _card(db: Session, name: str, k: ig.Kind, r: ig.Integration | None) -> dict:
         "test_requested_at": r.test_requested_at if r else None,
         "test_result": r.test_result if r else None,
         "status": ig.status(db, k, name) if k.available else None,
-        "egress": [{"host": h, "status": s} for h, s in ig.egress_state(db, hosts).items()] if k.addable else [],
+        "egress": ([{"host": h, "status": s} for h, s in ig.egress_state(db, hosts).items()]
+                   if k.addable or k.name in ig.OWN_EGRESS else []),
         "lookups": list(k.lookup_kinds), "feed": k.feed,
         "created_by": r.created_by if r else None, "created_at": r.created_at if r else None,
-        "firewall": _firewall(r) if k.name == "active_directory" else None,
+        "firewall": (_firewall(r) if k.name == "active_directory"
+                     else _lan_firewall(db, k.name) if k.name in _LAN else None),
     }
 
 
@@ -77,6 +81,16 @@ def _firewall(r: ig.Integration | None) -> dict:
     applied = list(st.get("firewall_dcs") or [])
     return {"applied": applied, "applied_at": st.get("firewall_at"), "ports": [389, 636],
             "in_sync": sorted(wanted) == sorted(applied)}
+
+
+def _lan_firewall(db: Session, name: str) -> dict:
+    """What the server firewall allows for a LAN connector (FortiGate, Clear NDR), reported by cs-firewall-sync."""
+    from ..connectors import lan
+    r = db.get(ig.Integration, name)
+    st = (r.settings or {}) if r else {}
+    applied = lan.applied(db, name)
+    return {"applied": [f"{ip}:{p}" for ip, p in applied], "applied_at": st.get("firewall_at"), "ports": [],
+            "in_sync": sorted(lan.configured(db, name)) == sorted(applied)}
 
 
 def _get(db: Session, name: str) -> tuple[ig.Kind, ig.Integration | None]:
@@ -214,10 +228,20 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, f"{f.label} must be one of {', '.join(f.options)}")
             if f.kind == "url" and v:
                 v = _url(v)
+            if k.name == "sentinelone" and f.key == "console_url" and v:
+                host = (urllib.parse.urlsplit(v).hostname or "").lower()
+                if not host.endswith(".sentinelone.net"):
+                    raise Problem(400, "Enter the SentinelOne console address, for example "
+                                       "https://usea1-company.sentinelone.net")
+                v = f"https://{host}"
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
             if k.name == "active_directory" and f.key == "dcs":
                 v = _dcs(v)
+            if k.name in _LAN and f.key == "address":
+                v = _lan_address(k.name, v)
+            if f.key == "vdom" and v and not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", v):
+                raise Problem(400, "The VDOM name may only contain letters, digits, dots, dashes and underscores")
             if k.name == "active_directory" and f.key == "domain":
                 v = v.lower().strip(".")
                 if not ig.HOST_RE.match(v) and not re.fullmatch(r"[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+", v):
@@ -244,6 +268,25 @@ def _dcs(value: str) -> str:
     if len(dcs) > ad.MAX_DCS:
         raise Problem(400, f"At most {ad.MAX_DCS} domain controllers")
     return ", ".join(dcs)
+
+
+def _lan_address(name: str, value: str) -> str:
+    """A LAN device address: private IPv4 only, optional :port, at most the connector's limit."""
+    from ..connectors import lan
+    t = lan.TARGETS[name]
+    try:
+        targets = lan.parse_targets(value, t.default_port)
+    except ValueError:
+        raise Problem(400, "Enter the address as an IP address, with :port if it is not 443") from None
+    if not targets:
+        raise Problem(400, f"Enter the {t.label} address")
+    bad = [ip for ip, _ in targets if not lan.ip_allowed(ip)]
+    if bad:
+        raise Problem(400, "Only private network addresses (10.x, 172.16-31.x, 192.168.x) are allowed: "
+                           + ", ".join(bad))
+    if len(targets) > t.max:
+        raise Problem(400, f"At most {t.max} address{'es' if t.max > 1 else ''}")
+    return lan.fmt(targets)
 
 
 def _fresh_mfa(db: Session, request: Request, p: Principal, code: str | None, name: str, action: str) -> None:
@@ -387,16 +430,21 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
     if k.name == "active_directory" and "dcs" in changes:
         # The firewall follows this list (cs-firewall-sync on the server): administrator plus a fresh MFA code.
         _fresh_mfa(db, request, p, body.code, name, "integration.ad_dcs_changed")
+    if k.name in _LAN and "address" in changes:
+        _fresh_mfa(db, request, p, body.code, name, "integration.address_changed")
     if changes:
         r.settings = {**(r.settings or {}), **values}
         r.updated_at, r.updated_by = datetime.now(UTC), p.user.username
-        if k.addable:
+        if k.addable or k.name in ig.OWN_EGRESS:
             ig.request_egress(db, ig.hosts_for(k, ig.settings(db, name)), p.user.username)
             r.test_requested_at, r.test_requested_by = r.updated_at, p.user.username
         _audit(db, request, p, "integration.settings", name, changes)
         if k.name == "active_directory" and "dcs" in changes:
             _audit(db, request, p, "integration.ad_dcs_changed", name,
                    {"from": changes["dcs"][0], "to": changes["dcs"][1], "mfa": True, "ports": [389, 636]})
+        if k.name in _LAN and "address" in changes:
+            _audit(db, request, p, "integration.address_changed", name,
+                   {"from": changes["address"][0], "to": changes["address"][1], "mfa": True, "protocol": "tcp"})
         if k.name == "active_directory" and "protocol" in changes and changes["protocol"][1] == "ldap":
             _audit(db, request, p, "integration.unencrypted_connection", name,
                    {"protocol": "ldap", "note": "plain LDAP chosen: directory data is not encrypted"})

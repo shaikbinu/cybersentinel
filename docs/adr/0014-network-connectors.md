@@ -1,0 +1,57 @@
+# ADR 0014: FortiGate and Clear NDR connectors (module 8, part 1)
+
+Date: 5 Dec 2026. Status: accepted (SB: "go" on module 8, order FortiGate and Clear NDR first).
+
+## Decision
+
+Both devices are read **by API, polled from this server**, not by syslog:
+- FortiGate: REST API with a token of a REST API administrator whose profile is read-only and whose trusted host is
+  this server. Logs are read from the FortiGate's own log store (disk, memory, or its FortiAnalyzer), every minute,
+  per log type with a time filter: `GET /api/v2/log/<source>/<type>/<subtype>`; device status from
+  `/api/v2/monitor/system/status`.
+- Clear NDR: the Scirius REST API inside Clear NDR, with a user token (`Authorization: Token`):
+  `GET /rest/rules/es/alerts_tail/?from_date=<ms>&ordering=@timestamp&page=...`, oldest first from the last alert seen.
+
+Why not syslog: no new listening port on this server, no change to the devices' log settings, one read-only
+credential per device that is set and tested on the Integrations page, and the same certificate pinning and firewall
+pattern as Wazuh and AD. Trade-off: a FortiGate with memory-only logging keeps a small buffer; the card says where the
+logs are read from, and disk or FortiAnalyzer is preferred.
+
+## What is kept
+
+Only security-relevant entries become alerts; the rest stays on the device:
+- FortiGate: IPS and DoS detections at or above the chosen severity (blocked ones one step lower), antivirus,
+  blocked malicious, phishing and spam sites, failed SSL VPN, administrator and firewall-authentication logins
+  (tagged `authentication_failed`, so the existing brute-force and password-spraying correlations use them).
+- Clear NDR: Suricata alerts at severity 1 (level 10, high) and 2 (level 7, medium) by default; 3 optional.
+- Levels follow the Wazuh scale so the incident policy (ADR 0008) applies unchanged: a single alert opens an incident
+  only at level 12+ (an IPS critical or malware that was not blocked); everything else through correlations.
+- Suppressions on the Alert noise page now carry the source.
+
+## Guardrails
+
+- Address on the Integrations page, private IPv4 only (optional :port), FortiGate at most 2 (HA), Clear NDR 1.
+  Changing it needs an administrator and a fresh MFA code, and is audited (`integration.address_changed`).
+- The firewall follows the address: root helper cs-firewall-sync copies it into nftables sets `fgt_targets` and
+  `ndr_targets` (ipv4_addr . inet_service); cs-fortigate (172.31.10.22) and cs-ndr (172.31.10.23) may open TCP to
+  those pairs only. No internet, no UDP.
+- Certificates pinned per address and port; no token is sent before the presented certificate matches.
+- Tokens in OpenBao (kv/connectors/fortigate, kv/connectors/clear_ndr); each connector's AppRole reads only its own
+  path; the intel worker is denied both.
+- GET requests only. Device content is untrusted: strings cleaned and length-limited, payloads dropped.
+
+## SentinelOne (part 2, same PR)
+
+- Cloud console API (`/web/api/v2.1/threats`, `/agents`, `Authorization: ApiToken`), token of a service user with the
+  Viewer role. Threats every minute, oldest first (`createdAt__gt`, `sortBy=createdAt`), agents every 15 minutes into
+  the endpoints table. Malicious and not mitigated = level 12 (opens an incident); malicious mitigated 10; suspicious
+  8 or 6; analyst false positives skipped.
+- Container cs-s1 (172.31.20.31) reaches the internet only through Squid, with its own ACL and list
+  (`sentinelone-egress.txt`), holding only the console host once an administrator approved it under Internet access
+  (same approval as other integrations: MFA, second administrator when there is one). The console address must be
+  `https://<name>.sentinelone.net`. The intel worker's list leaves that host out, and the intel worker cannot read the
+  token.
+
+## Later in module 8
+
+Microsoft 365 / Entra ID (optional, Graph API).

@@ -164,11 +164,57 @@ CATALOGUE: tuple[Kind, ...] = (
          worker="cs-intel", addable=True, multiple=True, feed=True,
          notes=("Advisories appear on the Threat Intelligence page. Nothing is sent to the feed except the request.",)),
 
-    Kind("clear_ndr", "Clear NDR", "Network", "Network detections from Clear NDR Community.", False, planned="module 8"),
-    Kind("fortigate", "FortiGate", "Network", "Firewall, VPN and IPS events by syslog over TLS.", False,
-         planned="module 8"),
-    Kind("sentinelone", "SentinelOne", "Endpoint and SIEM", "EDR threats and agent status through the API.", False,
-         planned="module 8"),
+    Kind("clear_ndr", "Clear NDR", "Network",
+         "Suricata network detections from Clear NDR, read-only through its API.", True,
+         (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
+                "not 443, for example 172.16.30.169. Changing it asks for your authentication code; the server firewall "
+                "follows within a minute."),
+          Field("api_token", "API token", secret=True, kind="password",
+                help="In Clear NDR: account menu (top right), Account settings, Edit token, Regenerate. Use a user that "
+                     "can only view events."),
+          Field("min_severity", "Lowest alert severity copied", kind="select", required=False, default="2 (medium)",
+                options=("1 (high)", "2 (medium)", "3 (low)"),
+                help="Suricata severity: 1 is the most serious. Lower-severity alerts stay in Clear NDR.")),
+         worker="cs-ndr",
+         notes=("Read-only: the connector only reads alerts; it never changes rules or settings in Clear NDR.",
+                "The certificate is pinned: a test shows the certificate Clear NDR presents, and an administrator trusts it.",
+                "The firewall lets only this connector reach the Clear NDR address, over TCP to that port only.")),
+    Kind("fortigate", "FortiGate", "Network",
+         "IPS, antivirus, malicious web and failed login events from the FortiGate's own logs, read-only through its REST API.",
+         True,
+         (Field("address", "FortiGate management address", help="Private IP address of the FortiGate's HTTPS "
+                "administration, with :port if not 443 (for example 172.16.30.1:8443). Add the HA partner's address "
+                "after a comma if it has its own. Changing it asks for your authentication code; the server firewall "
+                "follows within a minute."),
+          Field("api_token", "REST API token", secret=True, kind="password",
+                help="System, Administrators, Create New, REST API Admin, with a read-only administrator profile and "
+                     "this server's address as the only trusted host. The token is shown once on the FortiGate."),
+          Field("vdom", "VDOM", required=False, default="root"),
+          Field("log_source", "Read logs from", kind="select", required=False, default="disk",
+                options=("disk", "memory", "fortianalyzer"),
+                help="Where the FortiGate keeps its logs (Log & Report, Log Settings). fortianalyzer = the FortiGate "
+                     "asks its FortiAnalyzer."),
+          Field("ips_min_severity", "Lowest IPS severity copied", kind="select", required=False, default="high",
+                options=("critical", "high", "medium"))),
+         worker="cs-fortigate",
+         notes=("Read-only: the token's profile needs read access only (Log & Report, System); nothing is changed on the FortiGate.",
+                "Kept as alerts: IPS and DoS detections, antivirus, blocked malicious, phishing and spam sites, and failed "
+                "VPN, administrator and firewall logins. Traffic logs stay on the FortiGate.",
+                "The certificate is pinned: a test shows the certificate the FortiGate presents, and an administrator trusts it.",
+                "The firewall lets only this connector reach the FortiGate address, over TCP to that port only.")),
+    Kind("sentinelone", "SentinelOne", "Endpoint and SIEM",
+         "EDR threats and agent status from the SentinelOne management console, read-only through its API.", True,
+         (Field("console_url", "Management console address", kind="url",
+                help="The address you sign in to, for example https://usea1-company.sentinelone.net. Saving it asks "
+                     "for internet access to that host, which an administrator approves under Internet access."),
+          Field("api_token", "API token", secret=True, kind="password",
+                help="Settings, Users, Service Users, Create New: role Viewer, scope Account or Site, then copy the "
+                     "token (shown once). Service user tokens expire: note the date.")),
+         worker="cs-s1",
+         notes=("Read-only: a Viewer service user can only read; the connector never mitigates, isolates or changes anything.",
+                "Kept as alerts: threats (malicious and not mitigated opens an incident on its own). The agent list "
+                "appears with the endpoints.",
+                "Requests go through the egress proxy, to the approved console host only.")),
     Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud", "Sign-ins, audit and security alerts.", False,
          planned="module 8"),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
@@ -198,6 +244,8 @@ CATALOGUE: tuple[Kind, ...] = (
 BY_NAME = {k.name: k for k in CATALOGUE}
 
 
+# Built-in integrations with their own connector container and their own proxy allowlist (only their hosts)
+OWN_EGRESS = ("sentinelone",)
 MAX_EGRESS_HOSTS = 25      # approved internet destinations for added integrations, at most
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -253,8 +301,9 @@ def settings(db: Session, name: str) -> dict:
 
 def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
     """Internet destinations an integration needs: fixed per template, or the host of a feed URL."""
-    if kind.name in ("feed", "advisory_feed"):
-        host = (urllib.parse.urlsplit(str(values.get("url") or "")).hostname or "").lower()
+    if kind.name in ("feed", "advisory_feed", "sentinelone"):
+        key = "console_url" if kind.name == "sentinelone" else "url"
+        host = (urllib.parse.urlsplit(str(values.get(key) or "")).hostname or "").lower()
         return (host,) if host else ()
     return kind.hosts
 
@@ -279,17 +328,28 @@ def egress_host_allowed(host: str) -> str | None:
     return None if kind == "domain" else "Only public host names can be approved"
 
 
-def approved_hosts(db: Session) -> list[str]:
-    """The proxy allowlist for added integrations: approved, valid hosts only, capped."""
-    rows = db.execute(select(EgressHost.host).where(EgressHost.status == "approved")
-                      .order_by(EgressHost.decided_at, EgressHost.host)).scalars()
+def approved_hosts(db: Session, only: str | None = None) -> list[str]:
+    """The proxy allowlist: approved, valid hosts only, capped. only=None: the intel worker's list (hosts used only
+    by a connector with its own allowlist are left out); only=<name>: that connector's approved hosts."""
+    rows = list(db.execute(select(EgressHost.host).where(EgressHost.status == "approved")
+                           .order_by(EgressHost.decided_at, EgressHost.host)).scalars())
+    own = {n: set(hosts_for(k, settings(db, n))) for n, k, _ in instances(db) if k.name in OWN_EGRESS}
+    if only is not None:
+        rows = [h for h in rows if h in own.get(only, set())]
+    else:
+        other = set()
+        for n, k, _ in instances(db):
+            if k.addable:
+                other |= set(hosts_for(k, settings(db, n)))
+        exclusive = set().union(*own.values()) - other if own else set()
+        rows = [h for h in rows if h not in exclusive]
     return [h for h in rows if egress_host_allowed(h) is None][:MAX_EGRESS_HOSTS]
 
 
 def egress_users(db: Session) -> dict[str, list[str]]:
     users: dict[str, list[str]] = {}
     for name, k, r in instances(db):
-        if k.addable:
+        if k.addable or k.name in OWN_EGRESS:
             for h in hosts_for(k, settings(db, name)):
                 users.setdefault(h, []).append(r.label if r and r.label else k.label)
     return users
