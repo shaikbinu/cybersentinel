@@ -40,7 +40,18 @@ Only security-relevant entries become alerts; the rest stays on the device:
   path; the intel worker is denied both.
 - GET requests only. Device content is untrusted: strings cleaned and length-limited, payloads dropped.
 
+## SentinelOne (part 2, same PR)
+
+- Cloud console API (`/web/api/v2.1/threats`, `/agents`, `Authorization: ApiToken`), token of a service user with the
+  Viewer role. Threats every minute, oldest first (`createdAt__gt`, `sortBy=createdAt`), agents every 15 minutes into
+  the endpoints table. Malicious and not mitigated = level 12 (opens an incident); malicious mitigated 10; suspicious
+  8 or 6; analyst false positives skipped.
+- Container cs-s1 (172.31.20.31) reaches the internet only through Squid, with its own ACL and list
+  (`sentinelone-egress.txt`), holding only the console host once an administrator approved it under Internet access
+  (same approval as other integrations: MFA, second administrator when there is one). The console address must be
+  `https://<name>.sentinelone.net`. The intel worker's list leaves that host out, and the intel worker cannot read the
+  token.
+
 ## Later in module 8
 
-SentinelOne (EDR threats and agents, cloud API through the egress proxy, host approved by SB) and Microsoft 365 /
-Entra ID (optional, Graph API).
+Microsoft 365 / Entra ID (optional, Graph API).

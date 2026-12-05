@@ -1,4 +1,4 @@
-# Phase 2, module 8 (part 1): FortiGate and Clear NDR
+# Phase 2, module 8: FortiGate, Clear NDR and SentinelOne
 
 ## 1. On the FortiGate (once)
 
@@ -12,6 +12,11 @@ Check under Log & Report, Log Settings where logs are kept (disk, memory or Fort
 
 Create a user that can only view events (or use an existing read-only user), sign in as that user, account menu (top
 right), Account settings, **Edit token**, Regenerate, copy the token.
+
+## 2b. In SentinelOne (once)
+
+Settings, Users, Service Users, Create New: role **Viewer**, scope Account (or the Site to watch), expiry as your
+policy allows. Copy the token (shown once) and note the expiry date.
 
 ## 3. Deploy step 37 (once, on VM2 as root)
 
@@ -29,6 +34,9 @@ the firewall. No new listening port; the two connectors can reach nothing until 
    the admin certificate; Clear NDR: the browser's certificate viewer), then **Trust these certificates**.
 3. API token: paste it and save. The test runs again and should say "Connected ... read-only".
 4. FortiGate options: VDOM (root), log source, lowest IPS severity. Clear NDR: lowest severity.
+
+SentinelOne: Integrations, SentinelOne, Edit: console address (https://<name>.sentinelone.net), Save. Then
+Integrations, Internet access: approve that host (authentication code). Then the API token, Save, Test.
 
 ## 5. Checks
 

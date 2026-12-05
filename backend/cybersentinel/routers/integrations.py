@@ -61,7 +61,8 @@ def _card(db: Session, name: str, k: ig.Kind, r: ig.Integration | None) -> dict:
         "test_requested_at": r.test_requested_at if r else None,
         "test_result": r.test_result if r else None,
         "status": ig.status(db, k, name) if k.available else None,
-        "egress": [{"host": h, "status": s} for h, s in ig.egress_state(db, hosts).items()] if k.addable else [],
+        "egress": ([{"host": h, "status": s} for h, s in ig.egress_state(db, hosts).items()]
+                   if k.addable or k.name in ig.OWN_EGRESS else []),
         "lookups": list(k.lookup_kinds), "feed": k.feed,
         "created_by": r.created_by if r else None, "created_at": r.created_at if r else None,
         "firewall": (_firewall(r) if k.name == "active_directory"
@@ -227,6 +228,12 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, f"{f.label} must be one of {', '.join(f.options)}")
             if f.kind == "url" and v:
                 v = _url(v)
+            if k.name == "sentinelone" and f.key == "console_url" and v:
+                host = (urllib.parse.urlsplit(v).hostname or "").lower()
+                if not host.endswith(".sentinelone.net"):
+                    raise Problem(400, "Enter the SentinelOne console address, for example "
+                                       "https://usea1-company.sentinelone.net")
+                v = f"https://{host}"
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
             if k.name == "active_directory" and f.key == "dcs":
@@ -428,7 +435,7 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
     if changes:
         r.settings = {**(r.settings or {}), **values}
         r.updated_at, r.updated_by = datetime.now(UTC), p.user.username
-        if k.addable:
+        if k.addable or k.name in ig.OWN_EGRESS:
             ig.request_egress(db, ig.hosts_for(k, ig.settings(db, name)), p.user.username)
             r.test_requested_at, r.test_requested_by = r.updated_at, p.user.username
         _audit(db, request, p, "integration.settings", name, changes)

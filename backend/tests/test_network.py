@@ -199,3 +199,68 @@ def test_suppression_per_source_and_incident_text(client, login_as, db):
     assert db.query(AlertSuppression).filter(AlertSuppression.source == "fortigate").count() == 1
     assert client.post("/api/v1/alerts/suppressions", headers=H, json={"source": "nope", "rule_id": "1", "reason": "xxxxx"}).status_code == 422
     assert incidents.SOURCE_LABELS["clear_ndr"] == "Clear NDR"
+
+
+def _threat(i: int, when: datetime, confidence="malicious", status="not_mitigated", verdict="undefined"):
+    return {"id": f"t{i}", "threatInfo": {"threatName": f"evil{i}.exe", "classification": "Trojan", "confidenceLevel": confidence,
+                                          "mitigationStatus": status, "analystVerdict": verdict, "createdAt": when.isoformat().replace("+00:00", "Z"),
+                                          "sha1": "a" * 40, "filePath": "C:\\Users\\bob\\evil.exe"},
+            "agentRealtimeInfo": {"agentComputerName": "WS-BOB", "agentId": "123"},
+            "agentDetectionInfo": {"agentIpV4": "172.16.30.77,10.0.0.1"},
+            "indicators": [{"tactics": [{"name": "Execution", "techniques": [{"name": "T1059", "link": "x"}]}]}]}
+
+
+def test_sentinelone_normalisation():
+    from cybersentinel.connectors import sentinelone as s1
+    now = datetime.now(UTC)
+    r = s1.normalise(_threat(1, now))
+    assert r["level"] == 12 and r["severity"] == "critical" and r["agent_name"] == "WS-BOB" and r["agent_ip"] == "172.16.30.77"
+    assert r["mitre_ids"] == ["T1059"] and r["mitre_tactics"] == ["Execution"] and r["external_id"] == "t1"
+    assert s1.normalise(_threat(2, now, status="mitigated"))["level"] == 10
+    assert s1.normalise(_threat(3, now, confidence="suspicious"))["level"] == 8
+    assert s1.normalise(_threat(4, now, verdict="false_positive")) is None
+
+
+def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
+    from cybersentinel.connectors import sentinelone as s1
+    from cybersentinel.models import EgressHost
+    login_as(["platform_admin"])
+    url = "/api/v1/integrations/sentinelone/settings"
+    assert client.put(url, headers=H, json={"values": {"console_url": "https://evil.example.com"}}).status_code == 400
+    r = client.put(url, headers=H, json={"values": {"console_url": "https://usea1-acme.sentinelone.net/login"}})
+    assert r.status_code == 200 and r.json()["egress"] == [{"host": "usea1-acme.sentinelone.net", "status": "pending"}]
+    assert not s1.ready(db)
+    ok, msg, _ = s1.connection_test(db)
+    assert not ok and "approval" in msg
+    e = db.get(EgressHost, "usea1-acme.sentinelone.net")
+    e.status = "approved"
+    db.commit()
+    from cybersentinel import integrations as ig
+    assert ig.approved_hosts(db, "sentinelone") == ["usea1-acme.sentinelone.net"]
+    assert "usea1-acme.sentinelone.net" not in ig.approved_hosts(db)      # not on the intel worker's list
+    r = db.get(Integration, "sentinelone")
+    r.secret_fields = ["api_token"]
+    db.commit()
+    assert s1.ready(db)
+
+    import json as _json
+    now = datetime.now(UTC)
+    calls = []
+
+    def fake_http(method, u, headers=None, body=None, max_bytes=0):
+        assert method == "GET" and u.startswith("https://usea1-acme.sentinelone.net/web/api/v2.1/")
+        calls.append((u, headers))
+        if "/threats" in u:
+            page = [_threat(1, now - timedelta(minutes=5)), _threat(2, now - timedelta(minutes=4), verdict="false_positive")]
+            return 200, _json.dumps({"data": page, "pagination": {"nextCursor": None, "totalItems": 2}}).encode()
+        return 200, _json.dumps({"data": [{"id": "a1", "computerName": "WS-BOB", "isActive": True, "osName": "Windows 11",
+                                           "agentVersion": "24.1", "lastIpToMgmt": "172.16.30.77", "siteName": "HQ"}],
+                                 "pagination": {"nextCursor": None, "totalItems": 1}}).encode()
+    monkeypatch.setattr(s1, "http", fake_http)
+    d = s1.poll(db, {"api_token": "tok"})
+    assert d["new_alerts"] == 1 and d["agents"] == 1 and d["console"] == "https://usea1-acme.sentinelone.net"
+    assert all(h["Authorization"] == "ApiToken tok" for _, h in calls)
+    assert "createdAt__gt=" in calls[0][0] and "sortOrder=asc" in calls[0][0]
+    from cybersentinel.models import Endpoint
+    assert db.get(Endpoint, ("sentinelone", "a1")).status == "active"
+

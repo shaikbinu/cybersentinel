@@ -221,10 +221,11 @@ def healthy(name: str) -> bool:
         return False
 
 
-def loop(name: str, poll, test, poll_seconds: int = 60) -> None:
+def loop(name: str, poll, test, poll_seconds: int = 60, ready=None) -> None:
     """Answer connection tests, re-read credentials after a change, and poll while switched on.
 
-    poll(db, creds) -> dict (status detail);  test(db) -> (ok, message, extra)."""
+    poll(db, creds) -> dict (status detail);  test(db) -> (ok, message, extra);  ready(db) -> bool (default: a LAN
+    address is set)."""
     from .. import integrations
     from ..db import _sessionmaker
     from ..vault import VaultError, read_kv
@@ -250,7 +251,7 @@ def loop(name: str, poll, test, poll_seconds: int = 60) -> None:
                 version = row.secret_updated_at if row else None
                 if version != state["version"]:
                     state["version"], state["creds"] = version, None
-                on = bool(row and row.enabled and row.secret_fields and wanted(db, name))
+                on = bool(row and row.enabled and row.secret_fields and (ready(db) if ready else wanted(db, name)))
                 if on and time.monotonic() - last_poll >= poll_seconds:
                     last_poll = time.monotonic()
                     try:

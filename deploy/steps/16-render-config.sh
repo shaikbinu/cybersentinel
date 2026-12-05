@@ -40,6 +40,9 @@ cp -r "$CS_REPO_DIR/deploy/config/." "$CS_CONFIG/"
 [[ -e $CS_CONFIG/squid/integration-egress.txt ]] \
   || printf '# Approved by an administrator with deploy/steps/35-egress.sh; one host per line\n' \
      > "$CS_CONFIG/squid/integration-egress.txt"
+[[ -e $CS_CONFIG/squid/sentinelone-egress.txt ]] \
+  || printf '# SentinelOne console host approved on the Integrations page; written by cs-egress-sync\n' \
+     > "$CS_CONFIG/squid/sentinelone-egress.txt"
 find "$CS_CONFIG" -type d -exec chmod 0755 {} + ; find "$CS_CONFIG" -type f -exec chmod 0644 {} +
 chmod 0700 "$CS_SECRETS" "$CS_PKI"
 ok "configuration in $CS_CONFIG"

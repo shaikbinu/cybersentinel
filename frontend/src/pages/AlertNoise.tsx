@@ -6,7 +6,7 @@ import { ago, fmtDateTime } from "../time";
 // Alert noise control. Suppressed alerts are still stored and counted; they are only hidden from the SOC
 // stream and from incident creation. Every change to the list is recorded in the audit log.
 
-const SOURCES: Record<string, string> = { wazuh: "Wazuh", fortigate: "FortiGate", clear_ndr: "Clear NDR" };
+const SOURCES: Record<string, string> = { wazuh: "Wazuh", fortigate: "FortiGate", clear_ndr: "Clear NDR", sentinelone: "SentinelOne" };
 const CATEGORY: Record<string, string> = { noise: "Noise", agent_health: "Host and agent health", operational: "Operational event" };
 
 function IssueTable({ label, rows }: { label: string; rows: AgentHealthIssue[] }) {

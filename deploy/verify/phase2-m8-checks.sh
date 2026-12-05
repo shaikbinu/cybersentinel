@@ -8,7 +8,7 @@ pass=0; fail=0
 chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "$d"; pass=$((pass + 1)); else printf '  FAIL  %s\n' "$d"; fail=$((fail + 1)); fi; }
 
 echo "== Connectors and firewall"
-for c in cs-fortigate cs-ndr; do
+for c in cs-fortigate cs-ndr cs-s1; do
   chk "$c running and healthy"                  sh -c "[ \$(docker inspect -f '{{.State.Health.Status}}' $c) = healthy ]"
 done
 chk "cs-fortigate has the fixed address $CS_FGT_CONN_IP" sh -c "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' cs-fortigate | grep -qw $CS_FGT_CONN_IP"
@@ -16,8 +16,9 @@ chk "cs-ndr has the fixed address $CS_NDR_CONN_IP"       sh -c "docker inspect -
 chk "firewall: FortiGate connector only to @fgt_targets"  sh -c "nft list table inet cs_guard | grep -q 'ip saddr $CS_FGT_CONN_IP ip daddr . tcp dport != @fgt_targets'"
 chk "firewall: Clear NDR connector only to @ndr_targets"  sh -c "nft list table inet cs_guard | grep -q 'ip saddr $CS_NDR_CONN_IP ip daddr . tcp dport != @ndr_targets'"
 chk "firewall helper runs cleanly"                        /usr/local/sbin/cs-firewall-sync
-for c in cs-fortigate cs-ndr; do
-  chk "$c has no internet access"                         docker exec "$c" python -c "
+chk "proxy: SentinelOne connector limited to its own host list" grep -q 'http_access allow s1_connector s1_egress' /opt/cybersentinel/config/squid/squid.conf
+for c in cs-fortigate cs-ndr cs-s1; do
+  chk "$c has no direct internet access"                         docker exec "$c" python -c "
 import socket
 try:
     socket.create_connection(('1.1.1.1', 443), 4).close()
@@ -28,7 +29,7 @@ else:
 done
 
 echo "== OpenBao"
-chk "AppRole files present (step 34)"           sh -c "[ -s $CS_SECRETS/fortigate_bao_role_id ] && [ -s $CS_SECRETS/ndr_bao_role_id ]"
+chk "AppRole files present (step 34)"           sh -c "[ -s $CS_SECRETS/fortigate_bao_role_id ] && [ -s $CS_SECRETS/ndr_bao_role_id ] && [ -s $CS_SECRETS/s1_bao_role_id ]"
 chk "FortiGate connector cannot read the AD account" docker exec cs-fortigate python -c "
 from cybersentinel import vault
 try:
@@ -57,10 +58,10 @@ else:
 echo "== Console"
 chk "console has the FortiGate and Clear NDR cards" docker exec cs-api python -c "
 from cybersentinel import integrations as ig
-assert ig.BY_NAME['fortigate'].available and ig.BY_NAME['clear_ndr'].available"
+assert all(ig.BY_NAME[n].available for n in ('fortigate', 'clear_ndr', 'sentinelone'))"
 
-echo "== After the console set-up (Integrations, FortiGate and Clear NDR)"
-for n in fortigate clear_ndr; do
+echo "== After the console set-up (Integrations: FortiGate, Clear NDR, SentinelOne; skip what you do not use)"
+for n in fortigate clear_ndr sentinelone; do
   chk "$n: connection test passed"              docker exec cs-api python -c "
 from cybersentinel.db import _sessionmaker
 from cybersentinel.models import Integration

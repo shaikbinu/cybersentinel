@@ -202,8 +202,19 @@ CATALOGUE: tuple[Kind, ...] = (
                 "VPN, administrator and firewall logins. Traffic logs stay on the FortiGate.",
                 "The certificate is pinned: a test shows the certificate the FortiGate presents, and an administrator trusts it.",
                 "The firewall lets only this connector reach the FortiGate address, over TCP to that port only.")),
-    Kind("sentinelone", "SentinelOne", "Endpoint and SIEM", "EDR threats and agent status through the API.", False,
-         planned="module 8"),
+    Kind("sentinelone", "SentinelOne", "Endpoint and SIEM",
+         "EDR threats and agent status from the SentinelOne management console, read-only through its API.", True,
+         (Field("console_url", "Management console address", kind="url",
+                help="The address you sign in to, for example https://usea1-company.sentinelone.net. Saving it asks "
+                     "for internet access to that host, which an administrator approves under Internet access."),
+          Field("api_token", "API token", secret=True, kind="password",
+                help="Settings, Users, Service Users, Create New: role Viewer, scope Account or Site, then copy the "
+                     "token (shown once). Service user tokens expire: note the date.")),
+         worker="cs-s1",
+         notes=("Read-only: a Viewer service user can only read; the connector never mitigates, isolates or changes anything.",
+                "Kept as alerts: threats (malicious and not mitigated opens an incident on its own). The agent list "
+                "appears with the endpoints.",
+                "Requests go through the egress proxy, to the approved console host only.")),
     Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud", "Sign-ins, audit and security alerts.", False,
          planned="module 8"),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
@@ -233,6 +244,8 @@ CATALOGUE: tuple[Kind, ...] = (
 BY_NAME = {k.name: k for k in CATALOGUE}
 
 
+# Built-in integrations with their own connector container and their own proxy allowlist (only their hosts)
+OWN_EGRESS = ("sentinelone",)
 MAX_EGRESS_HOSTS = 25      # approved internet destinations for added integrations, at most
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -288,8 +301,9 @@ def settings(db: Session, name: str) -> dict:
 
 def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
     """Internet destinations an integration needs: fixed per template, or the host of a feed URL."""
-    if kind.name in ("feed", "advisory_feed"):
-        host = (urllib.parse.urlsplit(str(values.get("url") or "")).hostname or "").lower()
+    if kind.name in ("feed", "advisory_feed", "sentinelone"):
+        key = "console_url" if kind.name == "sentinelone" else "url"
+        host = (urllib.parse.urlsplit(str(values.get(key) or "")).hostname or "").lower()
         return (host,) if host else ()
     return kind.hosts
 
@@ -314,17 +328,28 @@ def egress_host_allowed(host: str) -> str | None:
     return None if kind == "domain" else "Only public host names can be approved"
 
 
-def approved_hosts(db: Session) -> list[str]:
-    """The proxy allowlist for added integrations: approved, valid hosts only, capped."""
-    rows = db.execute(select(EgressHost.host).where(EgressHost.status == "approved")
-                      .order_by(EgressHost.decided_at, EgressHost.host)).scalars()
+def approved_hosts(db: Session, only: str | None = None) -> list[str]:
+    """The proxy allowlist: approved, valid hosts only, capped. only=None: the intel worker's list (hosts used only
+    by a connector with its own allowlist are left out); only=<name>: that connector's approved hosts."""
+    rows = list(db.execute(select(EgressHost.host).where(EgressHost.status == "approved")
+                           .order_by(EgressHost.decided_at, EgressHost.host)).scalars())
+    own = {n: set(hosts_for(k, settings(db, n))) for n, k, _ in instances(db) if k.name in OWN_EGRESS}
+    if only is not None:
+        rows = [h for h in rows if h in own.get(only, set())]
+    else:
+        other = set()
+        for n, k, _ in instances(db):
+            if k.addable:
+                other |= set(hosts_for(k, settings(db, n)))
+        exclusive = set().union(*own.values()) - other if own else set()
+        rows = [h for h in rows if h not in exclusive]
     return [h for h in rows if egress_host_allowed(h) is None][:MAX_EGRESS_HOSTS]
 
 
 def egress_users(db: Session) -> dict[str, list[str]]:
     users: dict[str, list[str]] = {}
     for name, k, r in instances(db):
-        if k.addable:
+        if k.addable or k.name in OWN_EGRESS:
             for h in hosts_for(k, settings(db, name)):
                 users.setdefault(h, []).append(r.label if r and r.label else k.label)
     return users

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Step 37 (phase 2, module 8): FortiGate and Clear NDR connectors. Run once:  deploy/steps/37-network.sh
-#  - OpenBao (step 34, asks for an OpenBao administrator login): AppRoles "cs-fortigate" and "cs-ndr", each reading
-#    only its own kv/connectors/<name>; the threat-intel worker is denied both paths
+# Step 37 (phase 2, module 8): FortiGate, Clear NDR and SentinelOne connectors. Run once:  deploy/steps/37-network.sh
+#  - OpenBao (step 34, asks for an OpenBao administrator login): AppRoles "cs-fortigate", "cs-ndr" and "cs-s1", each
+#    reading only its own kv/connectors/<name>; the threat-intel worker is denied these paths
+#  - SentinelOne (cs-s1, 172.31.20.31) reaches the internet only through the egress proxy, and only the console host
+#    approved on the Integrations page (cs-egress-sync writes it to its own proxy list)
 #  - rebuilds and starts the application with the two connectors (step 30), which also:
 #      * updates the firewall (step 14): cs-fortigate (172.31.10.22) and cs-ndr (172.31.10.23) may open TCP only to
 #        the address and port pairs in the sets "fgt_targets" and "ndr_targets", which start empty. No UDP, no
@@ -20,9 +22,11 @@ log "rebuilding and starting the application with the FortiGate and Clear NDR co
 
 wait_healthy cs-fortigate 30
 wait_healthy cs-ndr 30
+wait_healthy cs-s1 30
 for s in fgt_targets ndr_targets; do
   nft list set inet cs_guard "$s" >/dev/null && ok "firewall set $s present" || die "firewall set $s missing"
 done
 systemctl is-active --quiet cs-firewall-sync.timer && ok "cs-firewall-sync timer active" || die "cs-firewall-sync timer not active"
 /usr/local/sbin/cs-firewall-sync && ok "firewall in step with the console"
 ok "next: console, Integrations, FortiGate and Clear NDR, Edit: address (asks for your MFA code), Test, trust the certificate, then the API token"
+ok "SentinelOne: console address, approve its host under Internet access (MFA), then the API token"

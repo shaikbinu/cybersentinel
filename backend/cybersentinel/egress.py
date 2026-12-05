@@ -2,7 +2,8 @@
 
     python -m cybersentinel.egress list                     pending and approved hosts, tab-separated
     python -m cybersentinel.egress decide HOST approved|rejected BY
-    python -m cybersentinel.egress approved                 approved hosts, one per line (the proxy allowlist)
+    python -m cybersentinel.egress approved [sentinelone]   approved hosts, one per line (the intel worker's proxy
+                                                            allowlist, or the SentinelOne connector's)
     python -m cybersentinel.egress ad-dcs                   AD domain controllers set on the Integrations page
     python -m cybersentinel.egress ad-applied [IP ...]      the host helper applied these to the firewall
     python -m cybersentinel.egress lan-targets NAME         FortiGate / Clear NDR address(es): "IP PORT" per line
@@ -34,7 +35,7 @@ def main(argv: list[str]) -> int:
                           f"\t{e.requested_by}")
             return 0
         if argv[:1] == ["approved"]:
-            for h in ig.approved_hosts(db):
+            for h in ig.approved_hosts(db, argv[1] if len(argv) > 1 else None):
                 print(h)
             return 0
         if argv[:1] == ["ad-dcs"]:
