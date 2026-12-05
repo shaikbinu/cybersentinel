@@ -427,6 +427,7 @@ class AdAssessment(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     status: Mapped[str] = mapped_column(String(16), default="requested")
+    kind: Mapped[str] = mapped_column(String(16), default="standard")       # standard | deep (on demand only)
     trigger: Mapped[str] = mapped_column(String(16), default="schedule")
     requested_by: Mapped[str] = mapped_column(String(64), default="system")
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

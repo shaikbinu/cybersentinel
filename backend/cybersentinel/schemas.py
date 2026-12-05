@@ -260,6 +260,10 @@ class IntegrationCreateIn(In):
     credentials: dict[str, str] = Field(default_factory=dict, max_length=10)
 
 
+class CodeIn(In):
+    code: str = Field(min_length=6, max_length=8)
+
+
 class EgressApproveIn(In):
     code: str = Field(min_length=6, max_length=8)
 

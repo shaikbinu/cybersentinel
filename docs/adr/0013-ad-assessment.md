@@ -69,3 +69,26 @@ the internet-access approvals (ADR 0012):
 
 Later connectors with fixed LAN addresses (Clear NDR, FortiGate, SentinelOne on-premises, and Wazuh if moved)
 should use the same mechanism: one nftables set per connector container, filled by this helper.
+
+## Addendum: on-demand deep assessment (5 Dec 2026)
+
+SB wants a deeper AD audit on the dashboard that runs only when started, never on the schedule. It is a
+configuration assessment, not a penetration test: it reads more of the directory and reports what a permission or
+setting would allow, and how to remove it. Nothing is ever tried.
+- Start: Active Directory page, **Run deep assessment** (`connectors.manage` only). The console first shows the
+  scope (domain, DCs, what is checked, what is never done), then asks for a fresh authenticator code; each code
+  works once. Requests are audited (`ad.deep_assessment_requested`, also failed codes). One run at a time.
+- Read, with the same read-only account and connection: owner and DACL (`nTSecurityDescriptor` through the SD
+  flags control 0x05, readable by any signed-in user) of the domain object, AdminSDHolder, the Domain Controllers
+  OU, the administrator groups, the GPOs linked to the domain or the DC OU, the Certificate Services containers, CAs
+  and templates; dSHeuristics; Pre-Windows 2000, DnsAdmins, Schema/Enterprise Admins membership; the presence (not
+  the value) of userPassword/unixUserPassword; SPNs.
+- Checks (`ad_deep.py`, pure functions): DCSync rights for non-administrators; control of the domain object,
+  AdminSDHolder, administrator groups, DC OU and those GPOs; key objects owned by non-administrators; AD CS ESC1,
+  ESC2, ESC3, ESC4, ESC9 and control of CA/PKI objects (ESC5/ESC7); anonymous LDAP; Everyone/Anonymous in
+  Pre-Windows 2000; readable password attributes; DnsAdmins members; permanent forest administrators; duplicate SPNs.
+- Stored as an assessment with `kind = 'deep'` (migration 0015), with the scheduled checks too. The score stays the
+  score of the scheduled checks so the trend is comparable; deep findings have their own counts. The page shows
+  the report by area and prints it (Print or save as PDF).
+- Known limits, shown in the report: deny entries are not subtracted, and paths are one step deep (who, which right,
+  which key object). SYSVOL content (TCP 445, approved by SB for later) is not read yet.

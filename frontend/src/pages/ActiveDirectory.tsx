@@ -13,7 +13,7 @@ export interface AdFinding {
   recommendation: string; objects: AdObject[]; previous_count: number | null;
 }
 export interface AdAssessment {
-  id: number; status: string; trigger: string; requested_by: string; requested_at: string; started_at: string | null;
+  id: number; status: string; kind?: string; trigger: string; requested_by: string; requested_at: string; started_at: string | null;
   finished_at: string | null; domain: string | null; dc: string | null; score: number | null;
   counts: Record<string, number>; error: string | null;
 }
@@ -21,12 +21,16 @@ export interface AdSummary {
   config: { enabled: boolean; dcs: string; domain: string; protocol: string; encrypted: boolean; account_set: boolean; interval_hours: number;
             stale_days: number; status: { last_error: string | null } | null };
   latest: AdAssessment | null; findings: AdFinding[]; active: AdAssessment | null; last_run: AdAssessment | null;
-  history: AdAssessment[];
+  history: AdAssessment[]; deep?: AdAssessment | null; deep_findings?: AdFinding[];
 }
+interface DeepScope { domain: string; dcs: string; protocol: string; account_set: boolean; covers: string[]; safety: string[] }
 
 const CATEGORIES: Record<string, string> = {
   privileged: "Privileged accounts", kerberos: "Kerberos", delegation: "Delegation", password: "Passwords",
   hygiene: "Hygiene", configuration: "Domain configuration",
+};
+const DEEP_AREAS: Record<string, string> = {
+  permissions: "Who can take over the domain", certificates: "Certificate Services", exposure: "Exposure",
 };
 
 function scoreClass(s: number | null): string {
@@ -41,15 +45,15 @@ function Change({ f }: { f: AdFinding }) {
   return <span className={`small ${d > 0 ? "error" : "good-text"}`}>{d > 0 ? `+${d}` : d} since last run</span>;
 }
 
-export function FindingList({ findings, empty }: { findings: AdFinding[]; empty: string }) {
+export function FindingList({ findings, empty, open }: { findings: AdFinding[]; empty: string; open?: boolean }) {
   const [more, setMore] = useState<Record<string, boolean>>({});
   if (findings.length === 0) return <p className="muted">{empty}</p>;
   return (
     <div className="findings">
       {findings.map((f) => {
-        const shown = more[f.check_id] ? f.objects : f.objects.slice(0, 25);
+        const shown = more[f.check_id] || open ? f.objects : f.objects.slice(0, 25);
         return (
-          <details key={f.check_id} className={`finding sev-${f.severity}`}>
+          <details key={f.check_id} className={`finding sev-${f.severity}`} open={open || undefined}>
             <summary>
               <span className="sev">{f.severity}</span>
               <span className="finding-title">{f.title}</span>
@@ -148,6 +152,106 @@ function NotSetUp({ data }: { data: AdSummary }) {
   );
 }
 
+// On-demand deep assessment: administrators only, the scope is shown first and every run needs a fresh code from
+// the authenticator app. Read-only, like the scheduled assessment; nothing is tried against the directory.
+function DeepAssessment({ data, load }: { data: AdSummary; load: () => Promise<void> }) {
+  const { me } = useAuth();
+  const admin = can(me, "connectors.manage");
+  const [scope, setScope] = useState<DeepScope | null>(null);
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const deep = data.deep ?? null;
+  const findings = data.deep_findings ?? [];
+  const running = data.active?.kind === "deep" ? data.active : null;
+  const ready = data.config.enabled && !!data.config.dcs && data.config.account_set;
+
+  useEffect(() => {
+    if (!printing) return;
+    document.body.classList.add("print-deep");
+    window.print();
+    document.body.classList.remove("print-deep");
+    setPrinting(false);
+  }, [printing]);
+
+  if (!admin && !deep) return null;
+  const open = async () => {
+    setErr("");
+    try { setScope(await api<DeepScope>("/ad/deep/scope")); } catch (e) { setErr((e as Error).message); }
+  };
+  const confirm = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await api("/ad/deep", { method: "POST", body: { code } });
+      setScope(null);
+      setCode("");
+      await load();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dc = (deep?.counts as unknown as { deep?: Record<string, number> } | undefined)?.deep ?? {};
+  return (
+    <section className="deep-report" aria-label="Deep assessment">
+      <div className="row-between">
+        <h2>Deep assessment (on demand)</h2>
+        <div className="row-actions no-print">
+          {deep && findings.length > 0 && <button className="ghost" onClick={() => setPrinting(true)}>Print or save as PDF</button>}
+          {admin && ready && !scope && <button disabled={!!data.active} onClick={() => void open()}>Run deep assessment</button>}
+        </div>
+      </div>
+      <p className="muted">
+        Checks who could take over the domain through permissions, Certificate Services templates and exposed settings.
+        It only runs when an administrator starts it. {admin ? "" : "Administrators start it."}
+      </p>
+      {admin && !ready && <p className="muted small">Set up Active Directory first (see above).</p>}
+      {err && <p role="alert" className="error">{err}</p>}
+      {scope && (
+        <div className="card notice no-print" role="dialog" aria-label="Confirm deep assessment">
+          <h3>Before you start</h3>
+          <p>Domain <strong>{scope.domain || "?"}</strong>, domain controllers <span className="mono">{scope.dcs}</span> over {scope.protocol}.</p>
+          <p><strong>What it checks</strong></p>
+          <ul>{scope.covers.map((c) => <li key={c}>{c}</li>)}</ul>
+          <p><strong>What it never does</strong></p>
+          <ul>{scope.safety.map((c) => <li key={c}>{c}</li>)}</ul>
+          <p className="small muted">The run is recorded in the audit log with your name. It usually takes one to a few minutes.</p>
+          <div className="row-actions">
+            <input aria-label="Authentication code" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+              value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="6-digit code" />
+            <button disabled={code.length !== 6 || busy} onClick={() => void confirm()}>Start deep assessment</button>
+            <button className="ghost" onClick={() => { setScope(null); setCode(""); }}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {running && <p className="muted" role="status"><span className="chip warn">{running.status === "running" ? "Deep assessment running…" : "Deep assessment queued…"}</span> requested by {running.requested_by}</p>}
+      {deep && (
+        <>
+          <p className="muted small" role="note">
+            Last deep assessment: {fmtDateTime(deep.finished_at ?? deep.requested_at)} ({ago(deep.finished_at ?? deep.requested_at)}),
+            domain {deep.domain}, through {deep.dc}, started by {deep.requested_by}.
+            {" "}{dc.critical ?? 0} critical, {dc.high ?? 0} high, {dc.medium ?? 0} medium, {dc.low ?? 0} low.
+          </p>
+          {Object.entries(DEEP_AREAS).map(([k, label]) => (
+            <div key={k}>
+              <h3>{label}</h3>
+              <FindingList findings={findings.filter((f) => f.category === k)} empty="Nothing found in this area." open={printing} />
+            </div>
+          ))}
+          <p className="small muted">
+            Limits: deny entries are not subtracted, so a listed permission may already be blocked; takeover paths are one
+            step deep (who, which right, which key object).
+          </p>
+        </>
+      )}
+      {admin && !deep && !running && ready && <p className="muted">No deep assessment has been run yet.</p>}
+    </section>
+  );
+}
+
 export function ActiveDirectory() {
   const { data, error, setError, load } = useAdSummary();
   const [cat, setCat] = useState("all");
@@ -203,6 +307,7 @@ export function ActiveDirectory() {
           <FindingList findings={findings} empty="No findings in this area." />
         </>
       )}
+      {data && <DeepAssessment data={data} load={load} />}
       {data && data.history.length > 0 && (
         <>
           <h2>Assessment history</h2>
@@ -212,7 +317,7 @@ export function ActiveDirectory() {
               <tbody>
                 {data.history.map((a) => (
                   <tr key={a.id}>
-                    <td>{fmtDateTime(a.started_at ?? a.requested_at)}</td>
+                    <td>{fmtDateTime(a.started_at ?? a.requested_at)}{a.kind === "deep" && <> <span className="pill">deep</span></>}</td>
                     <td><span className={`chip ${a.status === "done" ? "good" : a.status === "failed" ? "bad" : "warn"}`}>{a.status}</span>
                       {a.error && <span className="small muted"> {a.error}</span>}</td>
                     <td>{a.score ?? ""}</td>

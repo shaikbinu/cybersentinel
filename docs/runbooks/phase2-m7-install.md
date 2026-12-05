@@ -56,3 +56,11 @@ deploy/verify/phase2-m7-checks.sh
 ```
 
 The last two checks (test passed, assessment completed) pass after step 3.
+
+## 5. Deep assessment (on demand)
+
+After `git pull` and `deploy/steps/30-app.sh` (migration 0015 runs by itself), an administrator opens
+**Active Directory**, scrolls to **Deep assessment (on demand)**, clicks **Run deep assessment**, reads the scope,
+enters a current authenticator code and starts it. It uses the same read-only account; no extra rights, ports or
+scripts on the DCs. The result appears in the same section within a few minutes; **Print or save as PDF** gives
+the report.

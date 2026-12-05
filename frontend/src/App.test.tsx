@@ -559,6 +559,54 @@ describe("console", () => {
     expect(screen.getByText(/never reads/)).toBeInTheDocument();
   });
 
+  it("runs the deep assessment on demand after showing the scope and asking for a code", async () => {
+    const t = new Date(now).toISOString();
+    const done = { id: 2, status: "done", kind: "standard", trigger: "schedule", requested_by: "system", requested_at: t, started_at: t, finished_at: t,
+      domain: "corp.example", dc: "172.16.30.20", score: 62, counts: { users: 10, critical: 0, high: 0 }, error: null };
+    let active: unknown = null;
+    let deep: unknown = null;
+    const deepFindings = [
+      { check_id: "dcsync_rights", category: "permissions", severity: "critical", title: "Accounts that can copy every password hash (DCSync rights)", count: 1,
+        summary: "Replication rights.", recommendation: "Remove them.", objects: [{ name: "svc-sync", info: "Replicating Directory Changes + All" }], previous_count: null },
+      { check_id: "adcs_esc1", category: "certificates", severity: "critical", title: "Certificate templates that let any user request a certificate for someone else (ESC1)", count: 1,
+        summary: "Any user.", recommendation: "Turn it off.", objects: [{ name: "WebUser" }], previous_count: null },
+    ];
+    let posted: unknown = null;
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read", "assessments.run", "connectors.manage"] } }),
+      "GET /api/v1/ad/summary": () => ({ status: 200, body: {
+        config: { enabled: true, dcs: "172.16.30.20", domain: "corp.example", protocol: "ldaps", encrypted: true, account_set: true, interval_hours: 24, stale_days: 90, status: null },
+        latest: done, findings: [], active, last_run: done, history: [done], deep, deep_findings: deep ? deepFindings : [] } }),
+      "GET /api/v1/ad/deep/scope": () => ({ status: 200, body: { domain: "corp.example", dcs: "172.16.30.20", protocol: "ldaps", account_set: true,
+        covers: ["Who can take over the domain"], safety: ["Read-only: nothing in the directory is changed"] } }),
+      "POST /api/v1/ad/deep": (init?: RequestInit) => {
+        posted = JSON.parse(String(init?.body));
+        active = { ...done, id: 3, kind: "deep", status: "requested", trigger: "user", requested_by: "jdoe" };
+        return { status: 202, body: active };
+      },
+    };
+    window.history.pushState({}, "", "/ad");
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Run deep assessment" }));
+    expect(await screen.findByText("Read-only: nothing in the directory is changed")).toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "Start deep assessment" });
+    expect(start).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Authentication code"), "123456");
+    await userEvent.click(start);
+    expect(await screen.findByText("Deep assessment queued…")).toBeInTheDocument();
+    expect(posted).toEqual({ code: "123456" });
+
+    cleanup();
+    active = null;
+    deep = { ...done, id: 3, kind: "deep", trigger: "user", requested_by: "jdoe", counts: { ...done.counts, deep: { critical: 2, high: 0, medium: 0, low: 0 } } };
+    render(<App />);
+    expect(await screen.findByText(/DCSync rights/)).toBeInTheDocument();
+    expect(screen.getByText(/ESC1/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Certificate Services" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print or save as PDF" })).toBeInTheDocument();
+    expect(document.body.textContent).toContain("2 critical");
+  });
+
   it("asks to connect Active Directory before the first assessment", async () => {
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),

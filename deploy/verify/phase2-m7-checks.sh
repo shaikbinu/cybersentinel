@@ -10,7 +10,7 @@ url="https://$CS_FQDN"
 first_dc=$(head -1 /etc/cybersentinel/ad-dcs.txt 2>/dev/null)
 
 echo "== Collector and firewall"
-chk "database migrations at head (0014 AD tables)" sh -c "docker exec cs-api alembic current 2>/dev/null | grep -q '0014 (head)'"
+chk "database migrations at head (0015 AD deep assessment)" sh -c "docker exec cs-api alembic current 2>/dev/null | grep -q '0015 (head)'"
 chk "firewall helper timer active"              systemctl is-active --quiet cs-firewall-sync.timer
 chk "firewall helper runs cleanly"              /usr/local/sbin/cs-firewall-sync
 chk "cs-ad collector running and healthy"       sh -c "[ \$(docker inspect -f '{{.State.Health.Status}}' cs-ad) = healthy ]"
@@ -76,6 +76,8 @@ assert 'unicodepwd' in ad.FORBIDDEN and 'ms-mcs-admpwd' in ad.FORBIDDEN"
 echo "== Console and API"
 chk "AD API needs sign-in (401)"                sh -c "[ \$(curl -s -o /dev/null -w '%{http_code}' --resolve '$CS_FQDN:443:$CS_HOST_IP' $url/api/v1/ad/summary) = 401 ]"
 chk "console has the Active Directory page"     sh -c "grep -rqs 'Run assessment now' /opt/cybersentinel/console/assets"
+chk "deep assessment API needs sign-in (401)"   sh -c "[ \$(curl -s -o /dev/null -w '%{http_code}' --resolve '$CS_FQDN:443:$CS_HOST_IP' -X POST -H 'X-CS-Request: 1' -H 'Content-Type: application/json' -d '{\"code\":\"000000\"}' $url/api/v1/ad/deep) = 401 ]"
+chk "console has the deep assessment button"    sh -c "grep -rqs 'Run deep assessment' /opt/cybersentinel/console/assets"
 chk "firewall matches the console's DC list"    docker exec cs-api python -c "
 from cybersentinel.connectors import ad
 from cybersentinel.db import _sessionmaker

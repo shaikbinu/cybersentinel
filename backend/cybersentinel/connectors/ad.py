@@ -287,15 +287,16 @@ def connect(dcs: list[str], protocol: str, creds: dict, timeout: float = 10) -> 
     raise ADError("; ".join(errors) or "no domain controller configured")
 
 
-def _search(conn, base: str, flt: str, attrs: list[str], scope: str = "SUBTREE") -> Iterator[dict]:
+def _search(conn, base: str, flt: str, attrs: list[str], scope: str = "SUBTREE", controls=None) -> Iterator[dict]:
     import ldap3
     bad = [a for a in attrs if a.lower() in FORBIDDEN]
     if bad:
         raise ADError(f"refusing to read {', '.join(bad)}")
     n = 0
     sc = {"SUBTREE": ldap3.SUBTREE, "BASE": ldap3.BASE, "LEVEL": ldap3.LEVEL}[scope]
+    extra = {"controls": controls} if controls else {}
     for e in conn.extend.standard.paged_search(base, flt, search_scope=sc, attributes=attrs, paged_size=PAGE,
-                                               generator=True):
+                                               generator=True, **extra):
         if e.get("type") != "searchResEntry":
             continue
         n += 1
@@ -352,8 +353,103 @@ def collect(conn, domain: str) -> dict:
         data["recycle_bin"] = bool(rb and _all(rb["raw"], "msDS-EnabledFeatureBL"))
     except ADError:
         data["recycle_bin"] = None   # not readable: no finding
-    data["base_dn"] = base
+    data["base_dn"], data["config_dn"], data["domain_sid"] = base, config, domain_sid
     return data
+
+
+def _sd_control():
+    from ldap3.protocol.microsoft import security_descriptor_control
+    return security_descriptor_control(sdflags=0x05)   # owner and DACL only: readable by any signed-in user
+
+
+def _with_sd(conn, base: str, flt: str = "(objectClass=*)", attrs: list[str] | None = None,
+             scope: str = "BASE") -> list[dict]:
+    from .. import ad_deep
+    try:
+        rows = list(_search(conn, base, flt, ["nTSecurityDescriptor", *(attrs or [])], scope=scope,
+                            controls=_sd_control()))
+    except ADError:
+        return []
+    for r in rows:
+        r["sd"] = ad_deep.parse_sd(_first(r["raw"], "nTSecurityDescriptor"))
+    return rows
+
+
+def collect_deep(conn, data: dict) -> dict:
+    """What the deep assessment needs, read-only: owner and permissions of the objects that control the domain,
+    Certificate Services templates and objects, and a few exposure settings. Never reads secrets."""
+    base, config, dsid = data["base_dn"], data["config_dn"], data["domain_sid"]
+    objects: list[dict] = []
+
+    def add(rows: list[dict], kind: str, label: str | None = None) -> None:
+        for r in rows:
+            objects.append({"kind": kind, "dn": r["dn"], "label": label or r["dn"].split(",")[0][3:], "sd": r["sd"]})
+
+    dom_rows = _with_sd(conn, base, attrs=["gPLink"])
+    add(dom_rows, "domain", "the domain")
+    add(_with_sd(conn, f"CN=AdminSDHolder,CN=System,{base}"), "adminsdholder", "AdminSDHolder")
+    dc_ou = _with_sd(conn, f"OU=Domain Controllers,{base}", attrs=["gPLink"])
+    add(dc_ou, "ou", "the Domain Controllers OU")
+    for label, ref in ad_checks.PRIVILEGED.items():
+        sid = ref if ref.startswith("S-") else dsid + ref
+        add(_with_sd(conn, base, f"(objectSid={sid})", scope="SUBTREE"), "group", label)
+    links = []   # group policies linked to the domain or to the Domain Controllers OU
+    for r in [*dom_rows, *dc_ou]:
+        for part in (_str(r["raw"], "gPLink") or "").split("]"):
+            if "LDAP://" in part:
+                links.append(part.split("LDAP://", 1)[1].split(";")[0])
+    for dn in dict.fromkeys(links):
+        rows = _with_sd(conn, dn, attrs=["displayName"])
+        for r in rows:
+            objects.append({"kind": "gpo", "dn": r["dn"], "label": f"GPO {_str(r['raw'], 'displayName') or r['dn']}",
+                            "sd": r["sd"]})
+    pks = f"CN=Public Key Services,CN=Services,{config}"
+    published: set[str] = set()
+    pki_objects: list[dict] = []
+    for r in _with_sd(conn, f"CN=Enrollment Services,{pks}", "(objectClass=pKIEnrollmentService)",
+                      ["certificateTemplates", "dNSHostName", "cn"], scope="LEVEL"):
+        published |= {v.decode("utf-8", "replace").lower() for v in _all(r["raw"], "certificateTemplates")}
+        pki_objects.append({"label": f"CA {_str(r['raw'], 'cn')}", "dn": r["dn"], "sd": r["sd"]})
+    for dn, label in ((pks, "Public Key Services"), (f"CN=Certificate Templates,{pks}", "the template container"),
+                      (f"CN=NTAuthCertificates,{pks}", "NTAuthCertificates")):
+        pki_objects += [{"label": label, "dn": r["dn"], "sd": r["sd"]} for r in _with_sd(conn, dn)]
+    templates = []
+    for r in _with_sd(conn, f"CN=Certificate Templates,{pks}", "(objectClass=pKICertificateTemplate)",
+                      ["cn", "displayName", "msPKI-Certificate-Name-Flag", "msPKI-Enrollment-Flag",
+                       "msPKI-RA-Signature", "pKIExtendedKeyUsage", "msPKI-Certificate-Application-Policy"],
+                      scope="LEVEL"):
+        raw = r["raw"]
+        name = _str(raw, "cn") or r["dn"]
+        ekus = {v.decode() for v in _all(raw, "pKIExtendedKeyUsage")} | {
+            v.decode() for v in _all(raw, "msPKI-Certificate-Application-Policy")}
+        templates.append({"name": name, "display": _str(raw, "displayName"), "published": name.lower() in published,
+                          "name_flag": (_int(raw, "msPKI-Certificate-Name-Flag") or 0) & 0xFFFFFFFF,
+                          "enroll_flag": (_int(raw, "msPKI-Enrollment-Flag") or 0) & 0xFFFFFFFF,
+                          "ra_sigs": _int(raw, "msPKI-RA-Signature") or 0, "ekus": sorted(ekus), "sd": r["sd"]})
+    extra: dict = {}
+    ds = next(_search(conn, f"CN=Directory Service,CN=Windows NT,CN=Services,{config}", "(objectClass=*)",
+                      ["dSHeuristics"], scope="BASE"), None)
+    extra["dsheuristics"] = _str(ds["raw"], "dSHeuristics") if ds else None
+    pw2k = next(_search(conn, base, "(objectSid=S-1-5-32-554)", ["member"]), None)
+    extra["prewin2000"] = [m.decode("utf-8", "replace") for m in _all(pw2k["raw"], "member")] if pw2k else []
+    dns = next(_search(conn, base, "(&(objectClass=group)(sAMAccountName=DnsAdmins))", ["distinguishedName"]), None)
+    extra["dnsadmins"] = members(conn, base, dns["dn"]) if dns else []
+    # presence only: the filter matches accounts where the attribute is set; its value is never requested
+    extra["userpassword"] = [(_str(e["raw"], "sAMAccountName") or e["dn"], e["dn"]) for e in _search(
+        conn, base, "(&(objectCategory=person)(|(userPassword=*)(unixUserPassword=*)))", ["sAMAccountName"])]
+    for g in ("Schema Admins", "Enterprise Admins"):
+        extra[g] = list((data.get("privileged") or {}).get(g, []))
+    extra["spns"] = [(u["name"], u.get("spns") or []) for u in data.get("users", []) if u.get("spns")]
+    # names for every SID that holds a right or owns a key object
+    sids = {a.sid for o in [*objects, *pki_objects, *templates] for a in o["sd"]["aces"]}
+    sids |= {o["sd"]["owner"] for o in [*objects, *pki_objects] if o["sd"].get("owner")}
+    names: dict[str, str] = {}
+    for sid in sorted(s for s in sids if s.startswith("S-1-5-21-"))[:500]:
+        e = next(_search(conn, base, f"(objectSid={sid})", ["sAMAccountName"]), None)
+        if e is not None:
+            names[sid] = _str(e["raw"], "sAMAccountName") or e["dn"]
+    return {"domain_sid": dsid, "names": names, "objects": objects, "templates": templates,
+            "pki_objects": pki_objects, "extra": extra}
 
 
 def members(conn, base: str, group_dn: str) -> list[str]:
@@ -511,9 +607,12 @@ def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAs
         conn, dc = connect(cfg["dcs"], cfg["protocol"], creds)
         try:
             data = collect(conn, cfg["domain"])
+            deep = collect_deep(conn, data) if a.kind == "deep" else None
         finally:
             conn.unbind()
         findings = ad_checks.run(data, stale_days=cfg["stale_days"])
+        from .. import ad_deep
+        deep_findings = ad_deep.run(deep) if deep is not None else []
     except Exception as e:
         db.rollback()
         a.status, a.finished_at, a.error = "failed", datetime.now(UTC), f"{type(e).__name__}: {e}"[:500]
@@ -521,7 +620,7 @@ def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAs
         set_status(db, error=a.error)
         raise
     db.execute(delete(AdFinding).where(AdFinding.assessment_id == a.id))
-    for f in findings:
+    for f in [*findings, *deep_findings]:
         db.add(AdFinding(assessment_id=a.id, check_id=f.check_id, category=f.category, severity=f.severity,
                          title=f.title[:300], count=f.count, summary=f.summary[:1000],
                          recommendation=f.recommendation[:1000], objects=f.objects))
@@ -530,6 +629,9 @@ def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAs
     a.counts = {"users": len(users), "enabled_users": sum(1 for u in users if ad_checks._enabled(u)),
                 "computers": len(data["computers"]), "privileged": len({dn for v in data["privileged"].values()
                                                                         for dn in v}), **sev}
+    if a.kind == "deep":
+        a.counts["deep"] = {s: sum(1 for f in deep_findings if f.severity == s)
+                            for s in ("critical", "high", "medium", "low")}
     a.status, a.finished_at, a.dc, a.domain = "done", datetime.now(UTC), dc, cfg["domain"] or data["base_dn"]
     a.score = ad_checks.score(findings)
     db.commit()
