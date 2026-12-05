@@ -176,8 +176,9 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind("active_directory", "Active Directory", "Identity and cloud",
          "Read-only security assessment of the domain: privileged accounts, Kerberos, delegation, passwords and hygiene.",
          True,
-         (Field("dcs", "Domain controller addresses", help="IP addresses, comma-separated, in the order to try "
-                "(the next one is used when one is down). Each must be allowed by deploy step 36."),
+         (Field("dcs", "Domain controller addresses", help="Private IP addresses, comma-separated, at most 4, in the "
+                "order to try (the next one is used when one is down). Changing them asks for your authentication code; "
+                "the server firewall follows within a minute."),
           Field("domain", "Domain name", help="DNS name of the domain, for example corp.example.com"),
           Field("protocol", "Connection", kind="select", required=False, default="ldaps", options=("ldaps", "starttls", "ldap"),
                 help="ldaps = LDAPS on port 636; starttls = LDAP on port 389 upgraded to TLS (both need a certificate on "

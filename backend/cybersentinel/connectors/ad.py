@@ -268,7 +268,8 @@ def connect(dcs: list[str], protocol: str, creds: dict, timeout: float = 10) -> 
             pin = (creds.get(pin_key(dc)) or "").replace(":", "").lower()
             if fp != pin:
                 conn.unbind()
-                errors.append(f"{dc}: certificate does not match the trusted one")
+                errors.append(f"{dc}: certificate does not match the trusted one (run Test connection on the "
+                              "Integrations page and trust the certificate shown)")
                 continue
             conn.user, conn.password = creds["bind_user"], creds["bind_password"]
         else:
@@ -540,6 +541,21 @@ def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAs
     return a
 
 
+def _fixed_since(db: Session, when: datetime) -> bool:
+    from .. import integrations
+    r = db.get(integrations.Integration, NAME)
+    if r is None:
+        return False
+    changed = [t for t in (r.updated_at, r.secret_updated_at) if t is not None]
+    test = r.test_result or {}
+    if test.get("ok") and test.get("at"):
+        try:
+            changed.append(datetime.fromisoformat(test["at"]))
+        except ValueError:
+            pass
+    return any(t > when for t in changed)
+
+
 def next_assessment(db: Session, cfg: dict) -> AdAssessment | None:
     """A requested run, or a scheduled one when the last finished more than interval_hours ago."""
     a = db.execute(select(AdAssessment).where(AdAssessment.status == "requested")
@@ -551,7 +567,10 @@ def next_assessment(db: Session, cfg: dict) -> AdAssessment | None:
     due = last is None or (last.finished_at or last.requested_at) < datetime.now(UTC) - timedelta(
         hours=cfg["interval_hours"])
     if last is not None and last.status == "failed":
-        due = (last.finished_at or last.requested_at) < datetime.now(UTC) - timedelta(hours=1)   # retry hourly
+        failed_at = last.finished_at or last.requested_at
+        # retry hourly, or at once when something was fixed since: settings, credentials, trusted certificates or a
+        # connection test that passed
+        due = failed_at < datetime.now(UTC) - timedelta(hours=1) or _fixed_since(db, failed_at)
     if not due:
         return None
     a = AdAssessment(status="requested", trigger="schedule", requested_by="system", requested_at=datetime.now(UTC))

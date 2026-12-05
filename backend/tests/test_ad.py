@@ -318,6 +318,20 @@ def test_connection_test_refuses_addresses_the_firewall_blocks(monkeypatch):
     assert ok and "read-only" in msg
 
 
+def test_failed_assessment_retries_at_once_after_a_fix(db):
+    from cybersentinel import integrations as ig
+    r = ig.row(db, "active_directory")
+    db.commit()
+    a = AdAssessment(status="failed", trigger="schedule", requested_by="system", requested_at=datetime.now(UTC),
+                     finished_at=datetime.now(UTC), error="certificate does not match the trusted one")
+    db.add(a)
+    db.commit()
+    assert ad.next_assessment(db, {"interval_hours": 24}) is None                 # nothing changed: wait an hour
+    r.test_result = {"ok": True, "message": "Signed in", "at": (datetime.now(UTC) + timedelta(seconds=1)).isoformat()}
+    db.commit()
+    assert ad.next_assessment(db, {"interval_hours": 24}).trigger == "schedule"   # certificates trusted, test passed
+
+
 def test_schedule(db):
     cfg = {"interval_hours": 24}
     a = ad.next_assessment(db, cfg)
