@@ -136,7 +136,7 @@ export interface Suppression {
 export type IncidentStatus = "new" | "acknowledged" | "investigating" | "resolved" | "false_positive";
 export interface Incident {
   id: number; title: string; severity: string; status: IncidentStatus; rule: string; summary: string;
-  agent_name: string | null; src_ip: string | null; mitre_ids: string[]; alert_count: number;
+  code?: string | null; subject?: string | null; agent_name: string | null; src_ip: string | null; mitre_ids: string[]; alert_count: number;
   first_seen: string; last_seen: string; assignee: string | null; resolution: string | null;
   created_by: string; created_at: string; updated_at: string; closed_at: string | null;
 }
@@ -147,6 +147,8 @@ export interface IncidentDetail {
   notes: { id: number; ts: string; author: string; kind: string; text: string }[];
   playbooks?: { id: string; title: string; steps: string[] }[];
   evidence?: SigninEvidence | null;
+  about?: { code: string; name: string; about: string; steps: string[] } | null;
+  facts?: { first: string | null; last: string | null; hosts: string[]; addresses: string[]; countries: string[]; rules: { rule: string; count: number }[] };
 }
 
 export interface AiStatus { enabled: boolean; available: boolean; models: string[]; embed_model?: string | null; detail: string | null }

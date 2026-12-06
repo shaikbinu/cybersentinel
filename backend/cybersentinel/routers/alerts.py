@@ -33,6 +33,84 @@ def _out(db: Session, s: AlertSuppression, since: datetime) -> SuppressionOut:
                           created_at=s.created_at, matched_24h=_matched(db, s, since))
 
 
+CATEGORY = {"ID": "Identity", "NET": "Network", "EP": "Endpoint"}
+SOURCE = {"ID": "Microsoft 365", "NET-01": "FortiGate", "NET-02": "FortiGate", "NET-03": "FortiGate",
+          "NET-04": "Clear NDR", "EP-05": "SentinelOne", "EP": "Wazuh"}
+M365_CHECK_CODES = {"mfa_policy": "PS-01", "legacy_auth": "PS-02", "defaults": "PS-03", "user_mfa": "PS-04",
+                    "admin_mfa": "PS-05", "sync_accounts": "PS-06", "global_admins": "PS-07"}
+SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+
+
+def _findings(db: Session) -> list[dict]:
+    """Posture gaps (not attacks): failed Microsoft 365 checks and the latest Active Directory assessment."""
+    from ..connectors import m365
+    from ..models import AdAssessment, AdFinding, ConnectorStatus
+    from .identity import checks
+    out = []
+    st = db.get(ConnectorStatus, m365.NAME)
+    posture = ((st.detail or {}) if st else {}).get("posture") or {}
+    for c in checks(posture):
+        if c["status"] == "pass":
+            continue
+        out.append({"code": M365_CHECK_CODES.get(c["key"], "PS-00"), "severity": "high" if c["status"] == "fail"
+                    else "medium", "category": "Identity", "source": "Microsoft 365", "subject": "tenant",
+                    "title": c["text"], "steps": c.get("steps"), "seen": posture.get("at"), "link": "/identity"})
+    a = db.execute(select(AdAssessment).where(AdAssessment.status == "done").order_by(AdAssessment.id.desc())
+                   .limit(1)).scalars().first()
+    if a is not None:
+        for f in db.execute(select(AdFinding).where(AdFinding.assessment_id == a.id,
+                                                    AdFinding.severity.in_(("critical", "high", "medium")))
+                            ).scalars():
+            out.append({"code": f"AD-{f.check_id}"[:24], "severity": f.severity, "category": "Active Directory",
+                        "source": "Active Directory", "subject": f"{f.count} object(s)" if f.count else a.domain,
+                        "title": f.title, "steps": f.recommendation, "seen": a.finished_at, "link": "/ad"})
+    return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
+
+
+def _prefix(code: str | None) -> str:
+    return (code or "EP").split("-")[0]
+
+
+@router.get("/queue")
+def queue(status: str = Query("open", pattern="^(open|closed|all)$"),
+          severity: str | None = Query(None, pattern="^(critical|high|medium|low)$"),
+          category: str | None = Query(None, max_length=32), q: str | None = Query(None, max_length=100),
+          p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The Alerts page: threats to act on (incidents, with rule code and subject), posture findings, and the
+    grouped alert stream of the last 24 hours. One call, filtered here so the counts match the filters."""
+    from .. import incidents
+    from ..models import Incident
+    from .system import _grouped_alerts
+    query = select(Incident)
+    if status == "open":
+        query = query.where(Incident.status.in_(incidents.OPEN))
+    elif status == "closed":
+        query = query.where(Incident.status.in_(incidents.CLOSED))
+    rows = db.execute(query.order_by(Incident.last_seen.desc()).limit(500)).scalars().all()
+    needle = (q or "").strip().lower()
+
+    def keep(sev, cat, *text):
+        return ((not severity or sev == severity) and (not category or cat == category)
+                and (not needle or any(needle in str(t or "").lower() for t in text)))
+    threats = []
+    for i in rows:
+        pre = _prefix(i.code)
+        cat = CATEGORY.get(pre, "Endpoint")
+        if keep(i.severity, cat, i.code, i.subject, i.title):
+            threats.append({"id": i.id, "code": i.code, "severity": i.severity, "category": cat,
+                            "source": SOURCE.get(i.code or "", SOURCE.get(pre, "Wazuh")), "subject": i.subject,
+                            "title": i.title, "status": i.status, "owner": i.assignee, "alerts": i.alert_count,
+                            "first_seen": i.first_seen, "last_seen": i.last_seen})
+    threats.sort(key=lambda t: (-SEV_RANK.get(t["severity"], 0), -t["last_seen"].timestamp()))
+    findings = [f for f in _findings(db) if keep(f["severity"], f["category"], f["code"], f["subject"], f["title"])]
+    stream = [a for a in _grouped_alerts(db, datetime.now(UTC) - timedelta(hours=24), limit=200)
+              if keep(a["severity"], None, a["rule_id"], a["agent"], a["rule"])] if not category else []
+    counts = {s: sum(1 for i in rows if i.severity == s and i.status in incidents.OPEN)
+              for s in ("critical", "high", "medium", "low")}
+    return {"counts": counts, "threats": threats, "findings": findings, "alerts": stream,
+            "categories": sorted(set(CATEGORY.values()) | {"Active Directory"})}
+
+
 @router.get("/noise")
 def alert_noise(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require("incidents.read")),
                 db: Session = Depends(get_db)):

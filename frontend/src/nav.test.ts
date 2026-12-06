@@ -7,7 +7,7 @@ describe("navigation", () => {
   it("covers every area from the design, grouped by SOC function", () => {
     expect(NAV.map((g) => g.title)).toEqual(["Operations", "Threat", "Identity", "Exposure", "Governance", "Administration"]);
     const all = ALL_ITEMS.map((i) => i.label);
-    for (const area of ["Overview", "SOC Operations", "Incidents", "AI Analyst", "Threat Hunting", "Active Directory",
+    for (const area of ["Overview", "Alerts", "Incidents", "AI Analyst", "Threat Hunting", "Active Directory",
       "Password Audit", "Identity Security", "Network Security", "Endpoint Security", "Vulnerabilities", "Attack Surface",
       "Email Security", "Backup Security", "Threat Intelligence", "Compliance", "Security Validation", "Response",
       "Reports", "Integrations", "Users and roles", "Audit log"]) {

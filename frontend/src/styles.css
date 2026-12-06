@@ -420,3 +420,16 @@ section[aria-label="What to do"] li { margin: 0.25rem 0; }
 .top-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem 1.5rem; }
 .top-lists h4 { margin: 0.25rem 0; font-size: 0.85rem; }
 .top-lists ol { margin: 0; padding-left: 1.25rem; }
+
+.evidence .playbook { border: 1px solid var(--good, #2e7d32); border-radius: 8px; padding: 0.6rem 0.9rem; margin-bottom: 0.75rem; }
+.evidence .playbook ol, .about-rule ol { margin: 0.35rem 0 0; padding-left: 1.25rem; }
+.plain-list { list-style: none; padding: 0; margin: 0.25rem 0 0; }
+.about-rule { margin-top: 1rem; }
+.queue-summary { font-size: 1rem; margin: 0.25rem 0 0.75rem; }
+.tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--line); margin: 0.75rem 0; flex-wrap: wrap; }
+.tabs button { background: transparent; color: var(--text); border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-weight: 500; }
+.tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--hover, rgba(127,127,127,0.08)); }
+.code-chip { font-family: var(--mono, monospace); font-size: 0.8rem; white-space: nowrap; }
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1rem; }

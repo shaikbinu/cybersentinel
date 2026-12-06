@@ -276,6 +276,8 @@ class Incident(Base):
     severity: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(24), default="new")
     rule: Mapped[str] = mapped_column(String(64))
+    code: Mapped[str | None] = mapped_column(String(16))          # rule code shown on the Alerts page, e.g. ID-01
+    subject: Mapped[str | None] = mapped_column(String(256))      # the account, host or address it is about
     dedup_key: Mapped[str] = mapped_column(String(300))
     summary: Mapped[str] = mapped_column(String(1000), default="")
     agent_name: Mapped[str | None] = mapped_column(String(128))

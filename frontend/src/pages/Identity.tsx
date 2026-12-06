@@ -22,6 +22,11 @@ interface Summary {
   };
   days: number;
   rules: { rule_id: string; description: string; level: number; count: number; addresses: number; last: string }[];
+  analytics?: {
+    accounts_signed_in: number; addresses_signed_in: number; failed: number; failed_accounts: number; legacy_failed: number;
+    top_ips: { ip: string; country: string | null; failed: number; accounts_failed: number; accounts_signed_in: number; organisation: string | null }[];
+    top_users: { account: string; failed: number; failed_from: number; signed_in_from: number; last: string | null }[];
+  };
   organisation_addresses: { address: string; accounts: number | null; source: string }[];
   failed_signins: { total: number; addresses: number; accounts: number; top_countries: Top[]; top_accounts: Top[] };
   recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
@@ -83,6 +88,47 @@ export function Identity() {
                 <li key={u}>{u}{/^sync_.*\.onmicrosoft\.com$/i.test(u) && <span className="muted"> (directory sync account, Entra Connect: no MFA by design)</span>}</li>
               ))}</ul>
             </>
+          )}
+
+          {d.analytics && (
+            <section aria-label="Sign-in analytics">
+              <h2>Sign-ins ({d.days} days)</h2>
+              <div className="tiles">
+                <div className="tile"><div><small>Signed in</small><strong>{d.analytics.accounts_signed_in}</strong><small>accounts from {d.analytics.addresses_signed_in} addresses</small></div></div>
+                <div className="tile status-degraded"><div><small>Failed</small><strong>{d.analytics.failed}</strong><small>for {d.analytics.failed_accounts} accounts</small></div></div>
+                <div className="tile"><div><small>Legacy authentication</small><strong>{d.analytics.legacy_failed}</strong><small>failed attempts (IMAP, POP, SMTP, ActiveSync)</small></div></div>
+              </div>
+              <div className="two-col">
+                <div className="table-wrap">
+                  <h3>Top addresses <small className="muted">click to filter</small></h3>
+                  <table className="compact" aria-label="Top addresses">
+                    <thead><tr><th>Address</th><th>Country</th><th>Failed</th><th>Accounts failed</th><th>Accounts signed in</th></tr></thead>
+                    <tbody>
+                      {d.analytics.top_ips.map((r) => (
+                        <tr key={r.ip} className="clickable" onClick={() => setFilter(r.ip)}>
+                          <td className="mono small">{r.ip}{r.organisation && <span className="muted" title={r.organisation}> (organisation)</span>}</td>
+                          <td>{r.country ?? ""}</td><td>{r.failed}</td><td>{r.accounts_failed}</td><td>{r.accounts_signed_in}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="table-wrap">
+                  <h3>Top users <small className="muted">click to filter</small></h3>
+                  <table className="compact" aria-label="Top users">
+                    <thead><tr><th>Account</th><th>Failed</th><th>Failed from</th><th>Signed in from</th><th>Last</th></tr></thead>
+                    <tbody>
+                      {d.analytics.top_users.map((r) => (
+                        <tr key={r.account} className="clickable" onClick={() => setFilter(r.account)}>
+                          <td className="mono small">{r.account}</td><td>{r.failed}</td><td>{r.failed_from} address(es)</td>
+                          <td>{r.signed_in_from} address(es)</td><td>{r.last ? ago(r.last) : ""}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
           )}
 
           <h2>Failed sign-ins ({d.days} days)</h2>

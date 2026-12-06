@@ -217,6 +217,8 @@ class IncidentOut(BaseModel):
     severity: str
     status: str
     rule: str
+    code: str | None = None
+    subject: str | None = None
     summary: str
     agent_name: str | None
     src_ip: str | None

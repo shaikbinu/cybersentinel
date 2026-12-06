@@ -308,6 +308,9 @@ describe("console", () => {
           { key: "mfa_policy", status: "pass", text: "A Conditional Access policy requires MFA for all users", steps: null }],
         posture: { mfa: { users: 10, without_mfa: 1, admins: 2, admins_without_mfa: ["admin@corp.example", "Sync_DC01_1@corp.onmicrosoft.com"] }, roles: null, conditional_access: null, security_defaults: null },
         organisation_addresses: [{ address: "2.50.5.121", accounts: 40, source: "learned" }],
+        analytics: { accounts_signed_in: 900, addresses_signed_in: 60, failed: 40, failed_accounts: 9, legacy_failed: 4,
+          top_ips: [{ ip: "185.220.101.4", country: "DE", failed: 12, accounts_failed: 3, accounts_signed_in: 0, organisation: null }],
+          top_users: [{ account: "bob@corp.example", failed: 8, failed_from: 5, signed_in_from: 1, last: t }] },
         days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
         failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
         recent: [],
@@ -336,6 +339,50 @@ describe("console", () => {
     expect(screen.getByRole("link", { name: "Export CSV" })).toHaveAttribute("href", "/api/v1/identity/failed-signins?days=7&format=csv");
     await userEvent.type(screen.getByLabelText("Filter"), "locked");
     expect(table).not.toHaveTextContent("info@corp.example");
+    expect(screen.getByLabelText("Sign-in analytics")).toHaveTextContent("900");
+    await userEvent.click(within(screen.getByRole("table", { name: "Top users" })).getByText("bob@corp.example"));
+    expect(screen.getByLabelText("Filter")).toHaveValue("bob@corp.example");
+  });
+
+  it("lists threats and findings on Alerts and opens a threat with its evidence", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 21, title: "Account under attack has no MFA: bob@corp.example - 3 failed sign-ins from 3 addresses in 3 countries (24 h)",
+      severity: "high", status: "new", rule: "m365_account", code: "ID-01", subject: "bob@corp.example", summary: "Correlation (24 hours, one account): 3 failed sign-ins.",
+      agent_name: "Microsoft 365", src_ip: null, mitre_ids: [], alert_count: 3, first_seen: t, last_seen: t, assignee: null, resolution: null,
+      created_by: "system", created_at: t, updated_at: t, closed_at: null };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/alerts/queue": () => ({ status: 200, body: {
+        counts: { critical: 0, high: 1, medium: 0, low: 0 }, categories: ["Active Directory", "Endpoint", "Identity", "Network"],
+        threats: [{ id: 21, code: "ID-01", severity: "high", category: "Identity", source: "Microsoft 365", subject: "bob@corp.example",
+          title: inc.title, status: "new", owner: null, alerts: 3, first_seen: t, last_seen: t }],
+        findings: [{ code: "PS-01", severity: "high", category: "Identity", source: "Microsoft 365", subject: "tenant",
+          title: "No enabled Conditional Access policy requires MFA for all users", steps: "Create the policy from the template", seen: t, link: "/identity" }],
+        alerts: [],
+      } }),
+      "GET /api/v1/incidents/21": () => ({ status: 200, body: { incident: inc, alerts: [], notes: [], playbooks: [],
+        about: { code: "ID-01", name: "Microsoft 365 account under attack", about: "Somebody is trying passwords.", steps: ["Check MFA."] },
+        facts: { first: t, last: t, hosts: [], addresses: ["45.9.20.1", "45.9.20.2", "45.9.20.3"], countries: ["BR", "US", "FR"], rules: [] } } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [], detail: null } }),
+    };
+    window.history.pushState({}, "", "/soc");
+    render(<App />);
+    expect(await screen.findByLabelText("Open threats")).toHaveTextContent("1 high");
+    const threats = await screen.findByRole("table", { name: "Threats" });
+    expect(threats).toHaveTextContent("ID-01");
+    expect(threats).toHaveTextContent("bob@corp.example");
+    await userEvent.click(screen.getByRole("tab", { name: /Findings/ }));
+    const findings = screen.getByRole("table", { name: "Findings" });
+    await userEvent.click(within(findings).getByText("PS-01"));
+    expect(findings).toHaveTextContent("How to fix: Create the policy from the template");
+    await userEvent.click(screen.getByRole("tab", { name: /Threats/ }));
+    await userEvent.click(within(screen.getByRole("table", { name: "Threats" })).getByText(/Account under attack/));
+    const ev = await screen.findByLabelText("Evidence");
+    expect(ev).toHaveTextContent("Check MFA.");
+    expect(ev).toHaveTextContent("45.9.20.3");
+    expect(screen.getByLabelText("About this rule")).toHaveTextContent("About ID-01: Microsoft 365 account under attack");
   });
 
   it("asks the local model for an incident summary, labelled as AI", async () => {
