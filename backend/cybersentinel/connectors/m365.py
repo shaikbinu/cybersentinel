@@ -676,7 +676,10 @@ def posture(token: str) -> dict:
         return {"users": len(members), "without_mfa": sum(not r.get("isMfaRegistered") for r in members),
                 "admins": len(admins),
                 "admins_without_mfa": sorted(clean(r.get("userPrincipalName"), 128) for r in admins
-                                             if not r.get("isMfaRegistered"))[:50]}
+                                             if not r.get("isMfaRegistered"))[:50],
+                # per account, for alert titles ("has no MFA"); not shown as a list on the page
+                "users_without_mfa": sorted(clean(r.get("userPrincipalName"), 256).lower() for r in members
+                                            if not r.get("isMfaRegistered") and r.get("userPrincipalName"))[:20000]}
 
     def roles():
         rs = _list(token, "/directoryRoles", {"$expand": "members"}, pages=2)

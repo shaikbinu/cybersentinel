@@ -103,7 +103,7 @@ def test_poll_reads_graph_skips_unlicensed_parts_and_flags_a_success_after_failu
     spray = db.query(Incident).filter(Incident.rule == "cloud_spray").one()
     assert spray.severity == "high" and "user0" not in spray.title + spray.summary
     acct = db.query(Incident).filter(Incident.rule == "m365_account").one()
-    assert acct.severity == "critical" and "user3" not in acct.title + acct.summary
+    assert acct.severity == "critical" and "user3@corp.example" in acct.title
 
 
 def test_identity_page(db, client, login_as):
@@ -307,7 +307,9 @@ def test_slow_attempts_on_one_account_open_one_incident_then_escalate_on_success
     assert blocked.raw["reason"] == "blocked: malicious address"
     incidents.run(db)
     inc = db.query(Incident).filter(Incident.rule == "m365_account").one()               # staff1 has none
-    assert inc.severity == "medium" and "itsupport" not in inc.title + inc.summary and "3 address(es)" in inc.title
+    assert inc.severity == "medium" and inc.dedup_key.count(":") == 1
+    assert inc.title == ("Account under attack: itsupport@corp.example - 3 failed sign-ins from 3 addresses in 3 "
+                         "countries (24 h)")
     assert "smart lockout" in inc.summary and "malicious address" in inc.summary
     # a success from an outside address without MFA: critical, same incident
     rows = m365.judge_successes(db, [ok("45.9.20.1", "itsupport@corp.example", minutes=1)], {})
@@ -318,7 +320,7 @@ def test_slow_attempts_on_one_account_open_one_incident_then_escalate_on_success
     incidents.run(db)
     db.refresh(inc)
     assert db.query(Incident).filter(Incident.rule == "m365_account").count() == 1
-    assert inc.severity == "critical" and "Suspicious successful" in inc.title
+    assert inc.severity == "critical" and inc.title.startswith("Suspicious sign-in to itsupport@corp.example: succeeded from an outside")
     # with MFA satisfied the same success is high, not critical
     mfa = ok("45.9.20.2", "itsupport@corp.example")
     mfa["status"]["additionalDetails"] = "MFA requirement satisfied by claim in the token"
@@ -375,3 +377,25 @@ def test_card_validates_emergency_accounts(db, client, login_as):
     assert client.put(url, headers=H, json={"values": {"never_use_accounts": "a b"}}).status_code == 400
     assert client.put(url, headers=H, json={"values": {"never_use_accounts": "Emergency, bg1@corp.example"}}).status_code == 200
     assert db.get(Integration, "m365").settings["never_use_accounts"] == "emergency, bg1@corp.example"
+
+
+def test_account_titles_mfa_unknown_names_and_merge_of_daily_duplicates(db):
+    from cybersentinel.models import ConnectorStatus as CS
+    db.add(CS(name="m365", detail={"posture": {"mfa": {"users_without_mfa": ["victim@corp.example"]}}}))
+    lan.store_alerts(db, [fail_at(f"45.9.20.{i}", "victim@corp.example", 30 + i, 50126, c) for i, c in enumerate("BR US FR".split())]
+                     + [fail_at(f"45.9.21.{i}", "zz-made-up@corp.example", 30 + i, 50034, c) for i, c in enumerate("BR US".split())])
+    now = datetime.now(UTC)
+    old = Incident(title="old", severity="medium", status="new", rule="m365_account",
+                   dedup_key=f"m365_account:{incidents.external_ref('victim@corp.example')}:2026-12-05", summary="",
+                   agent_name="Microsoft 365", mitre_ids=[], alert_count=0, first_seen=now - timedelta(days=1),
+                   last_seen=now - timedelta(hours=30), created_by="system", created_at=now, updated_at=now)
+    db.add(old)
+    db.commit()
+    incidents.run(db)
+    incs = {i.title: i for i in db.query(Incident).filter(Incident.status == "new").all()}
+    v = next(i for t, i in incs.items() if "victim" in t)
+    assert v.id == old.id and v.severity == "high"                       # merged into the existing one, kept open
+    assert v.title.startswith("Account under attack has no MFA: victim@corp.example - 3 failed sign-ins")
+    u = next(i for t, i in incs.items() if "does not exist" in t)
+    assert "zz-made-up" not in u.title and u.severity == "medium"
+    assert db.query(Incident).filter(Incident.rule == "m365_account").count() == 2

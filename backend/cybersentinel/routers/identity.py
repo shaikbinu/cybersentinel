@@ -180,8 +180,8 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
         "configured": bool(row and row.secret_fields), "enabled": bool(row and row.enabled),
         "last_success": st.last_success if st else None, "last_error": st.last_error if st else None,
         "skipped": d.get("skipped") or [], "posture_at": posture.get("at"), "missing": posture.get("missing") or [],
-        "checks": checks(posture), "posture": {k: posture.get(k) for k in ("mfa", "roles", "conditional_access",
-                                                                            "security_defaults")},
+        "checks": checks(posture), "posture": {k: _lean(posture.get(k)) for k in ("mfa", "roles", "conditional_access",
+                                                                                  "security_defaults")},
         "days": days, "rules": rules, "organisation_addresses": _org_list(db),
         "failed_signins": {"total": len(fails), "addresses": len({a.src_ip for a in fails if a.src_ip}),
                            "accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
@@ -192,6 +192,13 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                     "src_ip": a.src_ip, "country": (a.raw or {}).get("country"), "device": a.agent_name,
                     "url": (a.raw or {}).get("url")} for a in recent],
     }
+
+
+def _lean(part):
+    """Posture part without the long per-account lists kept for alert titles."""
+    if isinstance(part, dict):
+        return {k: v for k, v in part.items() if k not in ("users_without_mfa", "global_admin_upns")}
+    return part
 
 
 def _org_list(db: Session) -> list[dict]:
