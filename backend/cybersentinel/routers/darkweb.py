@@ -1,3 +1,4 @@
+# ruff: noqa: E501  (CSV column lists)
 """Dark Web Monitoring detail: infostealer credentials, access for sale, leaks and mentions (imported reports and
 the free infostealer domain summary). Reading needs assessments.read; importing and deleting is administrator only
 and audited. Passwords in an imported report are never stored."""
@@ -47,8 +48,15 @@ def own_domains(db: Session) -> set[str]:
 
 @router.get("/detail")
 def detail(p: Principal = Depends(require(READ)), db: Session = Depends(get_db)):
+    from .. import exposure
+    from .. import integrations as ig
     imports = db.execute(select(DarkwebImport).order_by(DarkwebImport.imported_at.desc())).scalars().all()
-    return {**darkweb.overview(db), "own_domains": sorted(own_domains(db)),
+    prog = []
+    for r in ig.added(db):
+        if r.template == "hudsonrock":
+            st = ig.settings(db, r.name)
+            prog.append({**darkweb.progress(db, r.name, exposure.domains(st), st), "enabled": r.enabled})
+    return {**darkweb.overview(db), "own_domains": sorted(own_domains(db)), "progress": prog,
             "imports": [{"id": i.id, "filename": i.filename, "label": i.label, "by": i.imported_by,
                          "at": i.imported_at, "rows": i.rows, "accepted": i.accepted, "skipped": i.skipped}
                         for i in imports]}
@@ -103,6 +111,29 @@ def delete_import(import_id: int, request: Request, p: Principal = Depends(requi
                  object_id=str(import_id), ip=client_ip(request), details={"filename": imp.filename})
     db.commit()
     return Response(status_code=204)
+
+
+@router.get("/compromised.csv")
+def compromised_csv(request: Request, p: Principal = Depends(require(READ)), db: Session = Depends(get_db)):
+    rows = darkweb.infections(db)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Account", "Severity", "Compromised (UTC)", "Age (days)", "Computer", "Operating system", "Malware path",
+                "Antivirus", "IP (masked)", "Work logins on computer", "Personal logins on computer",
+                "Top logins (masked)", "Top passwords (masked)", "Active in Microsoft 365 (30 days)",
+                "Failed sign-ins (30 days)", "Site"])
+    for r in rows:
+        w.writerow([_cell(r["account"]), r["severity"], _cell(r["infected_at"]), r["age_days"] if r["age_days"] is not None else "",
+                    _cell(r["machine"]), _cell(r["os"]), _cell(r["malware_path"]), _cell(", ".join(r["antivirus"])),
+                    _cell(r["ip"]), r["corporate_logins"] if r["corporate_logins"] is not None else "",
+                    r["personal_logins"] if r["personal_logins"] is not None else "", _cell(" ".join(r["top_logins"])),
+                    _cell(" ".join(r["top_passwords"])), _cell(r["m365_active"]), r["failed_signins_30d"],
+                    _cell(r["site"] or r["site_host"])])
+    audit.record(db, "darkweb.export", actor_id=p.user.id, actor=p.user.username, object_type="darkweb",
+                 object_id="compromised", ip=client_ip(request), details={"rows": len(rows)})
+    db.commit()
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="compromised-{datetime.now(UTC):%Y%m%d}.csv"'})
 
 
 @router.get("/export.csv")

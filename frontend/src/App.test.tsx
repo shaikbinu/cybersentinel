@@ -395,13 +395,23 @@ describe("console", () => {
       accounts: [{ account: "dana@corp.example", subject: "dana@corp.example", severity: "critical", sites: ["portal.corp.example"], categories: ["own"], latest: t, machines: ["DESKTOP-1"], count: 1 }],
       domains: [{ domain: "corp.example", employees: 3, users: 117, third_parties: 4, last_employee: t, last_user: t, employee_urls: [{ url: "https://portal.corp.example/login", count: 2 }],
         user_urls: [], families: [{ name: "Lumma", count: 2 }], employee_passwords: { total: 3, too_weak: 1, weak: 0, medium: 0, strong: 2 }, antivirus: [], checked_at: t }],
-      own_domains: ["corp.example"], imports: [] } });
+      own_domains: ["corp.example"], imports: [],
+      progress: [{ name: "hudsonrock", domains: ["corp.example"], addresses: 40, checked: 12, waiting: 28, checked_24h: 12, per_day: 1000, days_to_finish: 1, failed_signin_accounts: 3, last_check: t, enabled: true }],
+      infections: [{ id: 9, kind: "stealer_log", account: "itsupport@corp.example", site: "", site_host: "", category: "own", severity: "medium", infected_at: "2024-10-29T19:25:47Z",
+        machine: "DELL", ip: "2.49.***.**", venue: null, status: "email check", password_included: false, age_days: 770, os: "Windows 11 Pro", malware_path: "C:\\Users\\DELL\\AppData\\Local\\Temp\\AB1.exe",
+        antivirus: ["Windows Defender"], corporate_logins: 0, personal_logins: 7, top_logins: ["i********@corp.example"], top_passwords: ["N**********0"],
+        m365_last_signin: t, m365_active: true, failed_signins_30d: 2 }] } });
     window.history.pushState({}, "", "/darkweb");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Dark Web Monitoring" })).toBeInTheDocument();
     expect(await screen.findByLabelText("Infostealer summary corp.example")).toHaveTextContent("Employee logins stolen3");
     expect(await screen.findByRole("table", { name: "Stolen logins by account" })).toHaveTextContent("dana@corp.example");
     expect(screen.getByLabelText("Import a report")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lookup progress")).toHaveTextContent("checked 12 of 40");
+    const comp = screen.getByRole("table", { name: "Compromised accounts" });
+    expect(comp).toHaveTextContent("itsupport@corp.example");
+    expect(comp).toHaveTextContent("770 d");
+    expect(screen.getByRole("table", { name: "Affected URLs corp.example" })).toHaveTextContent("https://portal.corp.example/login");
     const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));

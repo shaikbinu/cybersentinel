@@ -36,6 +36,7 @@ log = logging.getLogger("cybersentinel.darkweb")
 HR = "https://cavalier.hudsonrock.com/api/json/v2/osint-tools"
 HR_EVERY = timedelta(hours=24)
 RECENT = timedelta(days=30)
+OLD = timedelta(days=365)
 MAX_ROWS = 50000
 MAX_BYTES = 20 * 1024 * 1024
 KINDS = ("stealer_log", "for_sale", "breach", "mention")
@@ -126,7 +127,8 @@ def severity(kind: str, cat: str, infected: datetime | None, password: bool, now
         return "critical" if recent else "high"
     if kind == "stealer_log":
         if cat in ("own", "m365", "remote"):
-            return "critical" if recent else "high"
+            # older infections rank lower: the password may have changed since (still to be confirmed)
+            return "critical" if recent else "high" if infected is None or now - infected <= OLD else "medium"
         return "medium"
     if kind == "breach":
         return "medium" if password else "low"
@@ -264,7 +266,15 @@ def parse_hr_domain(doc: dict, domain: str) -> dict:
 
     av = doc.get("antiviruses") if isinstance(doc.get("antiviruses"), dict) else {}
     third = [{"domain": clean(x.get("domain"), 120), "count": _n(x.get("occurrence"))}
-             for x in (doc.get("thirdPartyDomains") or [])[:10] if isinstance(x, dict)]
+             for x in (doc.get("thirdPartyDomains") or [])[:50] if isinstance(x, dict)]
+    every = []
+    for x in (data.get("all_urls") or [])[:300]:
+        if isinstance(x, dict):
+            u, _ = safe_url(x.get("url"))
+            if u:
+                t = str(x.get("type") or "").lower()
+                every.append({"url": u, "type": "employee" if t.startswith("employee") else "user" if t in ("user", "client")
+                              else clean(t, 20), "count": _n(x.get("occurrence"))})
     return {"domain": domain, "employees": _n(doc.get("employees")), "users": _n(doc.get("users")),
             "third_parties": _n(doc.get("third_parties")), "total": _n(doc.get("total")),
             "last_employee": (parse_date(doc.get("last_employee_compromised")) or None),
@@ -273,8 +283,13 @@ def parse_hr_domain(doc: dict, domain: str) -> dict:
             "families": families, "employee_passwords": strength("employeePasswords"),
             "user_passwords": strength("userPasswords"),
             "antivirus": [{"name": clean(x.get("name"), 60), "count": _n(x.get("count"))}
-                          for x in (av.get("list") or [])[:8] if isinstance(x, dict)],
-            "third_party_domains": third}
+                          for x in (av.get("list") or [])[:20] if isinstance(x, dict)],
+            "antivirus_summary": {"total": _n(av.get("total")), "found_pct": av.get("found") if isinstance(av.get("found"), int | float) else None,
+                                  "not_found_pct": av.get("not_found") if isinstance(av.get("not_found"), int | float) else None,
+                                  "free_pct": av.get("free") if isinstance(av.get("free"), int | float) else None},
+            "third_party_domains": third, "urls": sorted(every, key=lambda x: (-x["count"], x["url"]))[:300],
+            "total_urls": _n(doc.get("totalUrls")),
+            "applications": [clean(x.get("keyword"), 40) for x in (doc.get("applications") or [])[:20] if isinstance(x, dict)]}
 
 
 def _jsonable(d: dict) -> dict:
@@ -289,14 +304,16 @@ def summary_severity(s: dict, now: datetime) -> str | None:
 
 
 EMAIL_RECHECK = timedelta(days=30)
-EMAIL_PER_DAY = 200
+EMAIL_PER_DAY = 1000
+EMAIL_PER_RUN = 120          # one run an hour by default: about 1 minute of lookups
 EMAIL_PAUSE = 0.5            # the free endpoints allow about 50 requests in 10 seconds; stay far below
 EMAIL_CHECK = "email check"  # status of records made by the per-account lookup
 
 
 def parse_hr_email(doc: dict) -> list[dict]:
-    """Infected computers that held this address: date, computer, OS, malware path, antivirus, partial IP and the
-    number of corporate and personal logins on it. The masked passwords and logins in the answer are not kept."""
+    """Infected computers that held this address: date, computer, OS, malware path, antivirus, partial IP, the
+    number of corporate and personal logins on it, and the top logins and passwords exactly as the service masks
+    them (only first and last characters; an unmasked password is never kept)."""
     out = []
     for x in (doc.get("stealers") or [])[:20]:
         if not isinstance(x, dict):
@@ -306,7 +323,11 @@ def parse_hr_email(doc: dict) -> list[dict]:
                     "details": {"os": clean(x.get("operating_system"), 120), "malware_path": clean(x.get("malware_path"), 300),
                                 "antivirus": [clean(a, 60) for a in (x.get("antiviruses") or [])[:8] if isinstance(a, str)],
                                 "corporate_logins": _n(x.get("total_corporate_services")),
-                                "personal_logins": _n(x.get("total_user_services"))}})
+                                "personal_logins": _n(x.get("total_user_services")),
+                                # as the service returns them: masked (first and last character only)
+                                "top_logins": [clean(v, 120) for v in (x.get("top_logins") or [])[:10] if isinstance(v, str) and v],
+                                "top_passwords": [clean(v, 120) for v in (x.get("top_passwords") or [])[:10]
+                                                  if isinstance(v, str) and "*" in v]}})
     return out
 
 
@@ -330,6 +351,45 @@ def save_email(db: Session, name: str, account: str, found: list[dict], now: dat
                              severity=severity("stealer_log", "own", f["infected_at"], False, now),
                              infected_at=f["infected_at"], machine=f["machine"], ip=f["ip"], venue="Infostealer logs",
                              status=EMAIL_CHECK, details=f["details"], found_at=now))
+
+
+def failed_accounts(db: Session, days: int = 30) -> dict[str, int]:
+    """Own Microsoft 365 accounts with failed sign-ins in the last days: account -> number of failures."""
+    from .models import Alert
+    since = datetime.now(UTC) - timedelta(days=days)
+    acct = func.lower(Alert.raw["user"].astext)
+    rows = db.execute(select(acct, func.count()).where(Alert.source == "m365", Alert.ts >= since,
+                                                       Alert.rule_groups.any("authentication_failed"))
+                      .group_by(acct)).all()
+    return {a: n for a, n in rows if a}
+
+
+def staff_candidates(db: Session, doms: list[str]) -> list[str]:
+    """Addresses to look up: those with failed sign-ins first (most failures first), then administrators and
+    accounts without MFA, then everyone who signs in to Microsoft 365. Own domains only."""
+    from .exposure import _own, candidates
+    failed = sorted(failed_accounts(db).items(), key=lambda x: -x[1])
+    out, seen = [], set()
+    for a in [*(a for a, _ in failed), *candidates(db, doms)]:
+        a = a.strip().lower()
+        if a and a not in seen and "@" in a and len(a) <= 256 and _own(a, doms):
+            seen.add(a)
+            out.append(a)
+    return out
+
+
+def progress(db: Session, name: str, doms: list[str], settings: dict, now: datetime | None = None) -> dict:
+    now = now or datetime.now(UTC)
+    cands = staff_candidates(db, doms)
+    checked = _emails_checked(db, name)
+    done = sum(1 for a in cands if a in checked)
+    per_day = min(1000, max(1, int(settings.get("per_day") or EMAIL_PER_DAY)))
+    waiting = len(cands) - done
+    return {"name": name, "domains": doms, "addresses": len(cands), "checked": done, "waiting": waiting,
+            "checked_24h": sum(1 for t in checked.values() if now - t < timedelta(days=1)), "per_day": per_day,
+            "days_to_finish": -(-waiting // per_day) if waiting else 0,
+            "failed_signin_accounts": sum(1 for a in failed_accounts(db) if a in set(cands)),
+            "last_check": max(checked.values(), default=None)}
 
 
 def run_hr(db: Session, name: str, settings: dict, doms: list[str], now: datetime | None = None, sleep=None,
@@ -359,15 +419,14 @@ def run_hr(db: Session, name: str, settings: dict, doms: list[str], now: datetim
                                                DarkwebRecord.site_host.not_in(doms)))
         db.commit()
     if accounts is None:
-        from .exposure import candidates
-        accounts = candidates(db, doms)
+        accounts = staff_candidates(db, doms)
     per_day = min(1000, max(1, int(settings.get("per_day") or EMAIL_PER_DAY)))
     checked = _emails_checked(db, name)
     budget = per_day - sum(1 for t in checked.values() if now - t < timedelta(days=1))
     todo = [a for a in accounts if a not in checked or now - checked[a] >= EMAIL_RECHECK]
     todo.sort(key=lambda a: checked.get(a, datetime.min.replace(tzinfo=UTC)))
     done = hits = 0
-    for acct in todo[:max(0, budget)]:
+    for acct in todo[:max(0, min(budget, EMAIL_PER_RUN))]:
         status, data = providers.http("GET", f"{HR}/search-by-email?email={urllib.parse.quote(acct)}")
         if status == 404:
             found = []
@@ -433,6 +492,42 @@ def by_account(db: Session) -> list[dict]:
     return sorted(out, key=lambda a: (-SEV_RANK[a["severity"]], -(a["latest"].timestamp() if a["latest"] else 0)))
 
 
+def infections(db: Session, now: datetime | None = None) -> list[dict]:
+    """One row per infected computer per account (the Compromised table), newest infection first, with whether the
+    account is active in Microsoft 365 and its failed sign-ins in the last 30 days."""
+    from .models import M365SigninSeen
+    now = now or datetime.now(UTC)
+    rows = db.execute(select(DarkwebRecord).where(DarkwebRecord.kind == "stealer_log", DarkwebRecord.account != "")
+                      .order_by(DarkwebRecord.infected_at.desc().nulls_last()).limit(5000)).scalars().all()
+    accts = sorted({r.account for r in rows})
+    last: dict[str, datetime] = {}
+    for i in range(0, len(accts), 500):
+        for a, t in db.execute(select(M365SigninSeen.account, func.max(M365SigninSeen.last_seen))
+                               .where(M365SigninSeen.account.in_(accts[i:i + 500])).group_by(M365SigninSeen.account)):
+            last[a] = t
+    failed = failed_accounts(db)
+    out = []
+    for r in rows:
+        d = r.details or {}
+        out.append({**record_dict(r), "age_days": (now - r.infected_at).days if r.infected_at else None,
+                    "os": d.get("os"), "malware_path": d.get("malware_path"), "antivirus": d.get("antivirus") or [],
+                    "corporate_logins": d.get("corporate_logins"), "personal_logins": d.get("personal_logins"),
+                    "top_logins": d.get("top_logins") or [], "top_passwords": d.get("top_passwords") or [],
+                    "m365_last_signin": last.get(r.account), "m365_active": bool(last.get(r.account)
+                                                                                 and now - last[r.account] <= timedelta(days=30)),
+                    "failed_signins_30d": failed.get(r.account, 0)})
+    return out
+
+
+def compromised_accounts(db: Session) -> dict[str, dict]:
+    """account -> {infections, latest, severity} (for flags on M365 Security)."""
+    out: dict[str, dict] = {}
+    for a in by_account(db):
+        if a["account"]:
+            out[a["account"]] = {"infections": a["count"], "latest": a["latest"], "severity": a["severity"]}
+    return out
+
+
 def domain_summaries(db: Session) -> list[dict]:
     rows = db.execute(select(DarkwebRecord).where(DarkwebRecord.kind == "domain_summary")
                       .order_by(DarkwebRecord.site_host)).scalars().all()
@@ -448,6 +543,6 @@ def overview(db: Session) -> dict:
                       "for_sale": counts.get("for_sale", 0), "leaks": counts.get("breach", 0),
                       "mentions": counts.get("mention", 0), "latest_infection": latest,
                       "machines": len({m for a in accts for m in a["machines"]})},
-            "accounts": accts[:2000], "domains": domain_summaries(db),
+            "accounts": accts[:2000], "domains": domain_summaries(db), "infections": infections(db),
             "emails_checked": db.execute(select(func.count(func.distinct(DarkwebRecord.account))).where(
                 DarkwebRecord.status == EMAIL_CHECK)).scalar_one()}

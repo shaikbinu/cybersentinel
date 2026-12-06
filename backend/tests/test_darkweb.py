@@ -136,7 +136,7 @@ def test_staff_addresses_checked_one_by_one_without_key(db, client, login_as, mo
                          accounts=["dana@corp.example", "ian@corp.example", "zoe@corp.example"])
     assert "0 staff addresses checked" in out                            # daily number used up
     rec = db.query(DarkwebRecord).filter(DarkwebRecord.kind == "stealer_log").one()
-    assert rec.machine == "PC-FIN-07" and rec.severity == "critical" and "a*****9" not in json.dumps(rec.details)
+    assert rec.machine == "PC-FIN-07" and rec.severity == "critical" and rec.details["top_passwords"] == ["a*****9"]
     login_as(["soc_analyst"])
     f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["code"] == "DW-03"]
     assert len(f) == 1 and f[0]["subject"] == "dana@corp.example" and "PC-FIN-07" in f[0]["title"]
@@ -144,3 +144,39 @@ def test_staff_addresses_checked_one_by_one_without_key(db, client, login_as, mo
     assert d["emails_checked"] == 2 and d["tiles"]["stolen_credentials"] == 1
     r = client.get("/api/v1/darkweb/records?account=dana@corp.example").json()["records"][0]
     assert r["details"]["os"].startswith("Windows 10") and r["details"]["corporate_logins"] == 5
+
+
+def test_compromised_table_order_and_m365_links(db, client, login_as, monkeypatch):
+    from cybersentinel.models import Alert, M365SigninSeen
+    now = datetime.now(UTC)
+    db.add(M365SigninSeen(account="itsupport@corp.example", ip="10.0.0.1", country="AE", first_seen=now, last_seen=now))
+    db.add(Alert(source="m365", external_id="f1", ts=now - timedelta(days=1), rule_id="m365-signin-fail", rule_description="x",
+                 level=5, severity="medium", rule_groups=["authentication_failed"], agent_name="Microsoft 365",
+                 raw={"user": "Zed@corp.example"}))
+    db.commit()
+    old = {**EMAIL_HIT, "stealers": [{**EMAIL_HIT["stealers"][0], "date_compromised": "2024-10-29T19:25:47.000Z", "computer_name": "DELL",
+                                      "top_passwords": ["N**********0"], "top_logins": ["i********@corp.example"]}]}
+    calls = []
+
+    def fake(method, url, headers=None, body=None):
+        calls.append(url)
+        if "search-by-domain" in url:
+            return 200, json.dumps(HR_DOC | {"data": {**HR_DOC["data"], "all_urls": [{"url": "https://portal.corp.example", "type": "Employee", "occurrence": 1}]}}).encode()
+        if "itsupport" in url:
+            return 200, json.dumps(old).encode()
+        return 200, json.dumps({"stealers": []}).encode()
+    monkeypatch.setattr(providers, "http", fake)
+    darkweb.run_hr(db, "hudsonrock", {}, ["corp.example"], sleep=lambda s: None)
+    # failed sign-in accounts are looked up first
+    emails = [u.split("email=")[1] for u in calls if "search-by-email" in u]
+    assert emails[0] == "zed%40corp.example" and "itsupport%40corp.example" in emails
+    login_as(["soc_analyst"])
+    d = client.get("/api/v1/darkweb/detail").json()
+    row = d["infections"][0]
+    assert row["account"] == "itsupport@corp.example" and row["machine"] == "DELL" and row["severity"] == "medium"   # over a year old
+    assert row["age_days"] > 365 and row["m365_active"] and row["top_passwords"] == ["N**********0"]
+    assert d["domains"][0]["urls"] == [{"url": "https://portal.corp.example", "type": "employee", "count": 1}]
+    csvr = client.get("/api/v1/darkweb/compromised.csv")
+    assert "itsupport@corp.example" in csvr.text and "DELL" in csvr.text
+    ident = client.get("/api/v1/identity/summary").json()
+    assert ident["infostealer"][0]["account"] == "itsupport@corp.example"

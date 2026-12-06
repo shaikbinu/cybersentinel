@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Bars, type DayPoint, SigninTrend } from "../components/Bars";
-import { ago, fmtDateTime, fmtTime } from "../time";
+import { ago, fmtDate, fmtDateTime, fmtTime } from "../time";
 
 // M365 Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
 
@@ -38,6 +38,7 @@ interface Summary {
   };
   activity?: { state?: "ok" | "waiting" | "no_permission" | "error" | "retrying"; message?: string; at?: string; enabled?: string[]; events?: Record<string, number>;
     problems?: Record<string, string>; retry_at?: string; since?: string; fails?: number };
+  infostealer?: { account: string; severity: string; infections: number; latest: string | null; machines: string[]; m365_active: boolean; failed_signins_30d: number }[];
   mail_share?: { id: number; ts: string; severity: string; rule_id: string; rule: string; user: string | null; src_ip: string | null; kind: string }[];
   recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
 }
@@ -105,6 +106,22 @@ export function Identity() {
               <div className="two-col">
                 <Bars label="Top attacking countries (failed sign-ins)" rows={d.failed_signins.top_countries} />
                 <Bars label="Most targeted accounts" rows={d.failed_signins.top_accounts} onPick={setFilter} />
+              </div>
+            </section>
+          )}
+
+          {(d.infostealer?.length ?? 0) > 0 && (
+            <section aria-label="Accounts on infected computers">
+              <h2>Accounts on computers infected by password-stealing malware ({d.infostealer!.length})</h2>
+              <p className="muted small">From Dark Web Monitoring: these addresses were found in infostealer logs. Reset the password, revoke sessions and check the computer. <a href="/darkweb">Full detail</a></p>
+              <div className="table-wrap">
+                <table className="compact" aria-label="Infostealer accounts">
+                  <thead><tr><th>Account</th><th>Severity</th><th>Newest infection</th><th>Computers</th><th>Active in M365</th><th>Failed sign-ins 30 d</th></tr></thead>
+                  <tbody>{d.infostealer!.map((a) => (
+                    <tr key={a.account}><td className="mono small">{a.account}</td><td><span className={`sev sev-${a.severity}`}>{a.severity}</span></td>
+                      <td>{a.latest ? `${fmtDate(a.latest)} (${ago(a.latest)})` : "unknown"}</td><td className="small">{a.machines.join(", ")}</td>
+                      <td>{a.m365_active ? "yes" : "no"}</td><td>{a.failed_signins_30d || ""}</td></tr>))}</tbody>
+                </table>
               </div>
             </section>
           )}

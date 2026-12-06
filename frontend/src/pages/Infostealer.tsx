@@ -12,10 +12,16 @@ interface Rec { id: number; kind: string; account: string; site: string; site_ho
 interface Acct { account: string; subject: string; severity: string; sites: string[]; categories: string[]; latest: string | null; machines: string[]; count: number }
 interface DomainSummary { domain: string; employees: number; users: number; third_parties: number; last_employee: string | null; last_user: string | null;
   employee_urls: { url: string; count: number }[]; user_urls: { url: string; count: number }[]; families: { name: string; count: number }[];
-  employee_passwords: { total: number; too_weak: number; weak: number; medium: number; strong: number }; antivirus: { name: string; count: number }[]; checked_at: string }
+  employee_passwords: Strength; user_passwords?: Strength; antivirus: { name: string; count: number }[]; checked_at: string;
+  urls?: { url: string; type: string; count: number }[]; third_party_domains?: { domain: string; count: number }[]; total?: number; total_urls?: number;
+  antivirus_summary?: { total: number; found_pct: number | null; not_found_pct: number | null; free_pct: number | null } }
+interface Strength { total: number; too_weak: number; weak: number; medium: number; strong: number }
+interface Infection extends Rec { age_days: number | null; os: string | null; malware_path: string | null; antivirus: string[]; corporate_logins: number | null; personal_logins: number | null;
+  top_logins: string[]; top_passwords: string[]; m365_last_signin: string | null; m365_active: boolean; failed_signins_30d: number }
+interface Progress { name: string; domains: string[]; addresses: number; checked: number; waiting: number; checked_24h: number; per_day: number; days_to_finish: number; failed_signin_accounts: number; last_check: string | null; enabled: boolean }
 interface Detail {
   tiles: { stolen_credentials: number; accounts: number; important: number; for_sale: number; leaks: number; mentions: number; latest_infection: string | null; machines: number };
-  accounts: Acct[]; domains: DomainSummary[]; own_domains: string[]; emails_checked?: number;
+  accounts: Acct[]; domains: DomainSummary[]; own_domains: string[]; emails_checked?: number; infections?: Infection[]; progress?: Progress[];
   imports: { id: number; filename: string; label: string | null; by: string; at: string; rows: number; accepted: number; skipped: number }[];
 }
 const CAT: Record<string, string> = { own: "your site", m365: "Microsoft 365", remote: "remote access / SSO", other: "other website" };
@@ -63,6 +69,101 @@ function ImportForm({ onDone }: { onDone: () => void }) {
   );
 }
 
+function StrengthRow({ label, s }: { label: string; s?: Strength }) {
+  if (!s || !s.total) return null;
+  return <tr><td>{label}</td><td>{s.total}</td><td>{s.too_weak}</td><td>{s.weak}</td><td>{s.medium}</td><td>{s.strong}</td></tr>;
+}
+
+function DomainPanel({ s }: { s: DomainSummary }) {
+  const av = s.antivirus_summary;
+  return (
+    <section aria-label={`Domain ${s.domain}`}>
+      <h3>{s.domain} <span className="muted small">checked {ago(s.checked_at)}</span></h3>
+      <div className="kpis" aria-label={`Infostealer summary ${s.domain}`}>
+        <div className={`kpi${s.employees ? "" : " kpi-off"}`}><span className="kpi-label">Employee logins stolen</span><span className="kpi-value">{s.employees}</span><span className="kpi-sub">{s.last_employee ? `newest ${fmtDate(s.last_employee)} (${ago(s.last_employee)})` : "none"}</span></div>
+        <div className={`kpi${s.users ? "" : " kpi-off"}`}><span className="kpi-label">User / customer logins</span><span className="kpi-value">{s.users}</span><span className="kpi-sub">{s.last_user ? `newest ${fmtDate(s.last_user)} (${ago(s.last_user)})` : "people who log in to your sites"}</span></div>
+        <div className="kpi"><span className="kpi-label">Third parties</span><span className="kpi-value">{s.third_parties}</span><span className="kpi-sub">your addresses used on other sites</span></div>
+        <div className="kpi"><span className="kpi-label">Total</span><span className="kpi-value">{s.total ?? s.employees + s.users + s.third_parties}</span><span className="kpi-sub">{s.total_urls ?? 0} affected URLs</span></div>
+      </div>
+      <div className="three-col">
+        <div>
+          <h4>Affected URLs</h4>
+          <table className="compact" aria-label={`Affected URLs ${s.domain}`}>
+            <thead><tr><th>URL</th><th>Whose login</th><th>Times</th></tr></thead>
+            <tbody>{(s.urls ?? [...s.employee_urls.map((u) => ({ ...u, type: "employee" })), ...s.user_urls.map((u) => ({ ...u, type: "user" }))]).map((u) => (
+              <tr key={`${u.type}:${u.url}`}><td className="mono small">{u.url}</td><td>{u.type === "employee" ? "employee" : u.type === "user" ? "user / customer" : u.type}</td><td>{u.count}</td></tr>))}</tbody>
+          </table>
+          <h4>Third-party sites with your addresses</h4>
+          <table className="compact" aria-label={`Third-party domains ${s.domain}`}>
+            <thead><tr><th>Domain</th><th>Times</th></tr></thead>
+            <tbody>{(s.third_party_domains ?? []).map((t) => <tr key={t.domain}><td className="mono small">{t.domain}</td><td>{t.count}</td></tr>)}</tbody>
+          </table>
+        </div>
+        <div>
+          <h4>Malware families</h4>
+          <table className="compact" aria-label={`Malware families ${s.domain}`}>
+            <thead><tr><th>Infostealer</th><th>Computers</th></tr></thead>
+            <tbody>{s.families.map((f) => <tr key={f.name}><td>{f.name}</td><td>{f.count}</td></tr>)}</tbody>
+          </table>
+          <h4>Antivirus on infected computers</h4>
+          <table className="compact" aria-label={`Antivirus ${s.domain}`}>
+            <thead><tr><th>Antivirus</th><th>Computers</th></tr></thead>
+            <tbody>{s.antivirus.map((a) => <tr key={a.name}><td>{a.name}</td><td>{a.count}</td></tr>)}</tbody>
+          </table>
+          {av && av.total > 0 && <p className="muted small">{av.total} computers: antivirus found on {av.found_pct ?? "?"}%, none on {av.not_found_pct ?? "?"}%, free products {av.free_pct ?? "?"}%.</p>}
+        </div>
+        <div>
+          <h4>Strength of captured passwords</h4>
+          <table className="compact" aria-label={`Password strength ${s.domain}`}>
+            <thead><tr><th></th><th>Total</th><th>Too weak</th><th>Weak</th><th>Medium</th><th>Strong</th></tr></thead>
+            <tbody><StrengthRow label="Employees" s={s.employee_passwords} /><StrengthRow label="Users" s={s.user_passwords} /></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Compromised({ rows }: { rows: Infection[] }) {
+  const [q, setQ] = useState("");
+  const [sev, setSev] = useState("");
+  const [only, setOnly] = useState<"" | "active" | "failed" | "recent">("");
+  const view = rows.filter((r) => (!sev || r.severity === sev)
+    && (!only || (only === "active" ? r.m365_active : only === "failed" ? r.failed_signins_30d > 0 : (r.age_days ?? 9999) <= 365))
+    && (!q || `${r.account} ${r.machine ?? ""} ${r.os ?? ""} ${r.malware_path ?? ""}`.toLowerCase().includes(q.trim().toLowerCase())));
+  return (
+    <>
+      <div className="filters">
+        <label>Severity <select value={sev} onChange={(e) => setSev(e.target.value)}><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option></select></label>
+        <label>Show <select value={only} onChange={(e) => setOnly(e.target.value as typeof only)}><option value="">All infections</option><option value="active">Account active in M365</option><option value="failed">With failed sign-ins</option><option value="recent">Infected in the last year</option></select></label>
+        <label>Search <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="account, computer, OS, malware" /></label>
+        <a className="btn-link ghost" href="/api/v1/darkweb/compromised.csv" download>Export CSV</a>
+        <span className="small muted">{view.length} of {rows.length}</span>
+      </div>
+      <div className="table-wrap">
+        <table className="compact" aria-label="Compromised accounts">
+          <thead><tr><th>Account</th><th>Severity</th><th>Compromised</th><th>Age</th><th>Computer</th><th>Operating system</th><th>Malware path</th><th>Antivirus</th><th>IP</th>
+            <th>Work / personal logins</th><th>Top logins (masked)</th><th>Top passwords (masked)</th><th>M365</th><th>Failed sign-ins 30 d</th></tr></thead>
+          <tbody>
+            {view.slice(0, 2000).map((r) => (
+              <tr key={r.id}>
+                <td className="mono small">{r.account}</td><td><span className={`sev sev-${r.severity}`}>{r.severity}</span></td>
+                <td>{r.infected_at ? fmtDate(r.infected_at) : "unknown"}</td><td>{r.age_days !== null ? `${r.age_days} d` : ""}</td>
+                <td>{r.machine ?? ""}</td><td className="small">{r.os ?? ""}</td><td className="mono small">{r.malware_path ?? ""}</td>
+                <td className="small">{r.antivirus.join(", ") || (r.os ? "none found" : "")}</td><td className="mono small">{r.ip ?? ""}</td>
+                <td>{r.corporate_logins ?? ""}{r.personal_logins !== null ? ` / ${r.personal_logins}` : ""}</td>
+                <td className="mono small">{r.top_logins.join(" ")}</td><td className="mono small">{r.top_passwords.join(" ")}</td>
+                <td>{r.m365_active ? <span className="pill">active</span> : r.m365_last_signin ? `last ${fmtDate(r.m365_last_signin)}` : "not seen"}</td>
+                <td>{r.failed_signins_30d || ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 export function Infostealer() {
   const { me } = useAuth();
   const admin = can(me, "connectors.manage");
@@ -83,18 +184,12 @@ export function Infostealer() {
     <>
       <h2>Stolen logins (infostealer malware)</h2>
       <p className="muted small">Breach checks above only cover public data breaches. Password-stealing malware on a computer (often a personal or home device) captures every login saved in its browser, and those logs are sold on dark web markets. This section shows that: a daily free domain summary (counts only) and the full detail of any report you import.</p>
-      {d.domains.map((s) => (
-        <div key={s.domain}>
-          <div className="kpis" aria-label={`Infostealer summary ${s.domain}`}>
-            <div className={`kpi${s.employees ? "" : " kpi-off"}`}><span className="kpi-label">Employee logins stolen</span><span className="kpi-value">{s.employees}</span><span className="kpi-sub">{s.domain}{s.last_employee ? `, newest infection ${fmtDate(s.last_employee)}` : ""}</span></div>
-            <div className={`kpi${s.users ? "" : " kpi-off"}`}><span className="kpi-label">User / customer logins</span><span className="kpi-value">{s.users}</span><span className="kpi-sub">{s.last_user ? `newest ${fmtDate(s.last_user)}` : "people who log in to your sites"}</span></div>
-            <div className="kpi"><span className="kpi-label">Third parties</span><span className="kpi-value">{s.third_parties}</span><span className="kpi-sub">your addresses on other sites</span></div>
-            <div className="kpi"><span className="kpi-label">Weak employee passwords</span><span className="kpi-value">{s.employee_passwords.too_weak + s.employee_passwords.weak}</span><span className="kpi-sub">of {s.employee_passwords.total} captured</span></div>
-          </div>
-          {s.employee_urls.length > 0 && <p className="small">Login pages in employee logs: {s.employee_urls.slice(0, 8).map((u) => `${u.url} (${u.count})`).join(", ")}</p>}
-          {s.families.length > 0 && <p className="muted small">Malware: {s.families.map((f) => `${f.name} ${f.count}`).join(", ")}. Antivirus on infected computers: {s.antivirus.map((a) => `${a.name} ${a.count}`).join(", ") || "unknown"}. Checked {ago(s.checked_at)}.</p>}
-        </div>
+      {(d.progress ?? []).map((p) => (
+        <p key={p.name} className="small" aria-label="Lookup progress">Staff addresses: <strong>checked {p.checked} of {p.addresses}</strong>{p.waiting ? `, ${p.waiting} waiting (about ${p.days_to_finish} day(s) at ${p.per_day} a day, up to 120 an hour)` : ", all checked"}; accounts with failed sign-ins ({p.failed_signin_accounts}) first, then administrators, then every Microsoft 365 user. Each re-checked every 30 days.{p.last_check ? ` Last lookup ${ago(p.last_check)}.` : ""}</p>
       ))}
+      {(d.infections?.length ?? 0) > 0 && (<><h3>Compromised accounts ({d.infections!.length} infections)</h3><Compromised rows={d.infections!} /></>)}
+      {(d.progress?.length ?? 0) > 0 && (d.infections?.length ?? 0) === 0 && <p className="muted">No staff address found on an infected computer so far.</p>}
+      {d.domains.map((s) => <DomainPanel key={s.domain} s={s} />)}
       {d.domains.length === 0 && <p className="muted small">Infostealer check not set up: an administrator adds "Hudson Rock infostealer check (free, no key)" under Integrations, Add integration (only the domain name and your own staff addresses are sent).</p>}
       {(d.emails_checked ?? 0) > 0 && <p className="muted small">{d.emails_checked} staff addresses checked one by one against infostealer logs (each re-checked every 30 days).</p>}
       {(t.stolen_credentials > 0 || t.for_sale > 0 || t.leaks > 0) && (
