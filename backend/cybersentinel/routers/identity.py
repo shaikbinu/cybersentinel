@@ -255,7 +255,8 @@ def _exposure(db: Session) -> dict:
     from .. import integrations as ig
     sources = [r.label or ig.BY_NAME[r.template].label for r in ig.added(db)
                if r.template in exposure.KINDS and r.enabled]
-    return {**exposure.summary(db), "sources": sources, "accounts": exposure.accounts(db)[:500]}
+    return {**exposure.summary(db), "sources": sources, "accounts": exposure.accounts(db)[:500],
+            "coverage": exposure.coverage(db), "checked_accounts": exposure.checked_accounts(db)}
 
 
 def _lean(part):

@@ -214,3 +214,99 @@ def ad_gaps_csv(request: Request, agent: str = Query("sentinelone", pattern="^(s
     db.commit()
     return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="ad-without-{agent}-{now:%Y%m%d}.csv"'})
+
+
+def _is_server(a: Endpoint) -> bool:
+    return (a.details or {}).get("machine_type") == "server" or "server" in (a.os or "").lower()
+
+
+def _private(ip: str | None) -> bool:
+    import ipaddress
+    try:
+        a = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return False
+    return a.is_private and not a.is_loopback and not a.is_link_local
+
+
+def endpoint_findings(db: Session, now: datetime | None = None) -> list[dict]:
+    """Endpoint posture findings for the Alerts page (codes EP-07 to EP-12). Advice only; nothing is changed."""
+    from ..connectors import ad
+    now = now or datetime.now(UTC)
+    agents = db.execute(select(Endpoint)).scalars().all()
+    dc_names = set(db.execute(select(AdComputer.name).where(AdComputer.is_dc.is_(True))).scalars())
+    dc_ips = set(ad.wanted_dcs(db))
+    out: list[dict] = []
+
+    def add(code, sev, subject, title, steps, seen=None):
+        out.append({"code": code, "severity": sev, "category": "Endpoint", "source": "Endpoint monitoring",
+                    "subject": subject, "title": title, "steps": steps, "seen": seen, "link": "/endpoints"})
+
+    for a in agents:
+        d = a.details or {}
+        if a.source != "sentinelone" or d.get("decommissioned") or d.get("uninstalled"):
+            continue
+        why = []
+        if d.get("infected"):
+            why.append("marked infected (an active threat is not resolved)")
+        if d.get("mitigation_mode") == "detect":
+            why.append("policy in Detect only mode (threats are reported, not stopped)")
+        if d.get("operational_state") and d["operational_state"] not in ("na", "enabled", "none"):
+            why.append(f"protection {d['operational_state'].replace('_', ' ')}")
+        if d.get("pending_uninstall"):
+            why.append("uninstall pending")
+        if why:
+            add("EP-07", "high", a.name, f"SentinelOne protection weakened on {a.name}: " + "; ".join(why),
+                "Open the agent in the SentinelOne console: set the policy to Protect, re-enable the agent, cancel "
+                "an uninstall nobody requested, and resolve open threats. Find out who changed it.", a.last_seen)
+    for a in agents:
+        if not (a.last_seen and now - a.last_seen > STALE):
+            continue
+        is_dc = short(a.name) in dc_names or (a.ip or "") in dc_ips
+        if is_dc or _is_server(a):
+            add("EP-08", "high", a.name, f"{'Domain controller' if is_dc else 'Server'} {a.name}: "
+                f"{SOURCES[a.source]} agent offline for {(now - a.last_seen).days} days",
+                f"Check that the {SOURCES[a.source]} agent service runs on {a.name} and can reach its manager; "
+                "if the server was retired, remove the agent from the console.", a.last_seen)
+    ws = [a for a in agents if a.last_seen and now - a.last_seen > STALE and not _is_server(a)
+          and short(a.name) not in dc_names]
+    if ws:
+        add("EP-09", "medium", f"{len(ws)} workstation(s)", f"{len(ws)} workstation agent(s) offline for 7+ days: "
+            + ", ".join(sorted({a.name for a in ws})[:15]) + (" …" if len(ws) > 15 else ""),
+            "Laptops away from the office reconnect on their own. Remove agents of retired machines from the "
+            "console; check the agent on machines that are still in use.")
+    for a in agents:
+        if a.source == "wazuh" and a.status != "active" and (short(a.name) in dc_names or (a.ip or "") in dc_ips):
+            add("EP-10", "high", a.name, f"Wazuh agent on domain controller {a.name} is {a.status}"
+                + (f" (last seen {(now - a.last_seen).days} days ago)" if a.last_seen else ""),
+                "Restart the Wazuh agent on the domain controller and check it reaches the Wazuh manager: without it "
+                "no AD security events (logons, group changes, DCSync) are collected from this DC.", a.last_seen)
+    known = {(a.ip or "").strip() for a in agents} | dc_ips
+    week = now - timedelta(days=7)
+    seen = db.execute(select(Alert.src_ip, func.max(Alert.ts)).where(
+        Alert.source.in_(("fortigate", "clear_ndr")), Alert.ts >= week, Alert.src_ip.is_not(None))
+        .group_by(Alert.src_ip)).all()
+    unmanaged = sorted(ip for ip, _ in seen if _private(ip) and ip not in known)
+    if unmanaged:
+        add("EP-11", "medium", f"{len(unmanaged)} address(es)", f"{len(unmanaged)} internal device(s) in firewall or "
+            "network detections this week with no Wazuh or SentinelOne agent: " + ", ".join(unmanaged[:15])
+            + (" …" if len(unmanaged) > 15 else ""),
+            "Identify each device (DHCP lease, switch port). Install an agent if it is a computer; if it is a "
+            "printer, phone or appliance, put it on its own network segment.")
+    for src in SOURCES:
+        mine = [a for a in agents if a.source == src and a.version]
+        newest = max((a.version for a in mine), key=version_key, default=None)
+        if not newest:
+            continue
+        nk = version_key(newest)
+        behind = [a for a in mine if version_key(a.version)[:2] < nk[:2]]
+        if behind:
+            add("EP-12", "low", f"{len(behind)} agent(s)", f"{len(behind)} {SOURCES[src]} agent(s) a release or more "
+                f"behind {newest}", f"Update the {SOURCES[src]} agents (upgrade policy in the console).")
+        names = Counter(short(a.name) for a in agents if a.source == src)
+        dups = sorted(n for n, k in names.items() if k > 1 and n)
+        if dups:
+            add("EP-12", "low", f"{len(dups)} host name(s)", f"{SOURCES[src]}: duplicate agents for "
+                + ", ".join(dups[:15]) + (" …" if len(dups) > 15 else ""),
+                "Remove the older, offline agent of each host from the console (reinstalled or renamed machines).")
+    return out

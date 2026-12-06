@@ -368,7 +368,7 @@ describe("console", () => {
     const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));
-    expect(exposed).toHaveTextContent("password in clear text");
+    expect(exposed).toHaveTextContent("exposed, in clear text");
     expect(within(screen.getByRole("navigation")).getByRole("link", { name: /Dark Web Monitoring/ })).toBeInTheDocument();
   });
 
