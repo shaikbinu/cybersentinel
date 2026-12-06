@@ -221,7 +221,9 @@ def test_sentinelone_normalisation():
     assert r["level"] == 12 and r["severity"] == "critical" and r["agent_name"] == "WS-BOB" and r["agent_ip"] == "172.16.30.77"
     assert r["mitre_ids"] == ["T1059"] and r["mitre_tactics"] == ["Execution"] and r["external_id"] == "t1"
     assert s1.normalise(_threat(2, now, status="mitigated"))["level"] == 10
-    assert s1.normalise(_threat(3, now, confidence="suspicious"))["level"] == 8
+    assert s1.normalise(_threat(3, now, confidence="suspicious"))["level"] == 10
+    low = s1.normalise(_threat(5, now, confidence="suspicious", status="mitigated"))
+    assert low["level"] == 8 and low["severity"] == "high"          # every SentinelOne threat is high at least
     assert s1.normalise(_threat(4, now, verdict="false_positive")) is None
 
 
@@ -254,6 +256,10 @@ def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
     def fake_http(method, u, headers=None, body=None, max_bytes=0):
         assert method == "GET" and u.startswith("https://usea1-acme.sentinelone.net/web/api/v2.1/")
         calls.append((u, headers))
+        if "/cloud-detection/alerts" in u:
+            star = {"alertInfo": {"alertId": "9", "createdAt": (now - timedelta(minutes=3)).isoformat(), "incidentStatus": "UNRESOLVED"},
+                    "ruleInfo": {"name": "Suspicious PowerShell", "severity": "High"}, "agentRealtimeInfo": {"name": "WS-BOB", "id": "a1"}}
+            return 200, _json.dumps({"data": [star], "pagination": {"nextCursor": None, "totalItems": 1}}).encode()
         if "/threats" in u:
             page = [_threat(1, now - timedelta(minutes=5)), _threat(2, now - timedelta(minutes=4), verdict="false_positive")]
             return 200, _json.dumps({"data": page, "pagination": {"nextCursor": None, "totalItems": 2}}).encode()
@@ -262,7 +268,11 @@ def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
                                  "pagination": {"nextCursor": None, "totalItems": 1}}).encode()
     monkeypatch.setattr(s1, "http", fake_http)
     d = s1.poll(db, {"api_token": "tok"})
-    assert d["new_alerts"] == 1 and d["agents"] == 1 and d["console"] == "https://usea1-acme.sentinelone.net"
+    assert d["new_alerts"] == 2 and d["star_read"] == 1 and d["agents"] == 1 and d["console"] == "https://usea1-acme.sentinelone.net"
+    assert d["reported"]["threats_30d"] == 2 and d["reported"]["star_30d"] == 1 and d["backfilled"]
+    from cybersentinel.models import Alert
+    star = db.query(Alert).filter(Alert.external_id == "star-9").one()
+    assert star.level == 10 and "Suspicious PowerShell" in star.rule_description and star.agent_name == "WS-BOB"
     assert all(h["Authorization"] == "ApiToken tok" for _, h in calls)
     assert "createdAt__gt=" in calls[0][0] and "sortOrder=asc" in calls[0][0]
     from cybersentinel.models import Endpoint
@@ -300,3 +310,44 @@ def test_fortigate_log_paths_and_missing_types(db, monkeypatch):
     monkeypatch.setattr("cybersentinel.vault.read_kv", lambda path: {"api_token": "t"})
     ok, msg, _ = fortigate.connection_test(db)
     assert ok and "ips 1" in msg and "skipped): anomaly, virus, webfilter" in msg
+
+
+def test_fortigate_snapshot_and_admin_events(db, client, login_as, monkeypatch):
+    _setup(db, "fortigate", "172.16.30.1:8443")
+    now = datetime.now(UTC)
+    system = [{"eventtime": _ns(now), "logid": "a1", "logdesc": "Admin login successful", "user": "admin", "srcip": "172.16.30.5", "ui": "https(172.16.30.5)"},
+              {"eventtime": _ns(now), "logid": "a2", "logdesc": "Admin login successful", "user": "admin", "srcip": "45.9.20.9", "ui": "https"},
+              {"eventtime": _ns(now), "logid": "a3", "logdesc": "Object attribute configured", "user": "admin", "srcip": "172.16.30.5",
+               "cfgpath": "firewall.policy", "cfgobj": "12", "cfgattr": "action[accept->deny]", "ui": "GUI"}]
+    deny = [{"action": "deny", "srcip": "185.220.101.3", "srccountry": "Germany", "dstip": "172.16.101.2", "dstport": 443, "service": "HTTPS", "policyid": 0},
+            {"action": "deny", "srcip": "185.220.101.3", "srccountry": "Germany", "dstip": "172.16.101.2", "dstport": 22, "service": "SSH", "policyid": 0}]
+
+    def logs(path):
+        if "/traffic/forward" in path:
+            assert "action%3D%3Ddeny" in path
+            return 200, {"results": deny}
+        if "/event/system" in path:
+            return 200, {"results": system, "completed": 100}
+        return 200, {"results": [], "completed": 100}
+    dev = FakeDevice({
+        "/api/v2/monitor/system/status": lambda p: (200, {"version": "v7.4.14", "results": {"hostname": "ATH-FW-01"}}),
+        "/api/v2/monitor/system/resource/usage": lambda p: (200, {"results": {"cpu": [{"current": 7}], "mem": [{"current": 41}], "session": [{"current": 1532}]}}),
+        "/api/v2/monitor/vpn/ssl": lambda p: (200, {"results": [{"user_name": "j.doe", "remote_host": "94.200.1.1", "subsessions": [{"aip": "10.212.133.5"}], "duration": 600}]}),
+        "/api/v2/monitor/vpn/ipsec": lambda p: (200, {"results": [{"name": "to-DR", "rgwy": "94.200.2.2", "proxyid": [{"status": "up"}, {"status": "down"}], "incoming_bytes": 2048}]}),
+        "/api/v2/monitor/firewall/policy": lambda p: (200, {"results": [{"policyid": 3, "bytes": 5000, "hit_count": 9, "active_sessions": 2}]}),
+        "/api/v2/cmdb/firewall/policy": lambda p: (403, {}),
+        "/api/v2/log/disk/": logs})
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: dev)
+    d = fortigate.poll(db, {"api_token": "t"})
+    s = d["snapshot"]
+    assert s["health"]["cpu"] == 7 and s["ha"] is None and s["ssl_vpn"][0]["tunnel_ip"] == "10.212.133.5"
+    assert s["ipsec"][0]["up"] == 1 and s["policies"][0] == {"id": 3, "name": None, "action": None, "bytes": 5000, "hits": 9, "sessions": 2, "last_used": None}
+    assert s["denied"]["sources"] == [{"value": "185.220.101.3", "count": 2}] and s["denied"]["sessions"] == 2
+    lv = {a.raw["logid"]: (a.rule_id, a.level) for a in db.query(Alert).all()}
+    assert lv == {"a1": ("fgt-admin-login-ok", 3), "a2": ("fgt-admin-login-ok", 10), "a3": ("fgt-config-change", 5)}
+    db.add(ConnectorStatus(name="fortigate", last_success=now, detail=d))
+    db.commit()
+    login_as(["soc_analyst"])
+    r = client.get("/api/v1/network/summary").json()
+    assert r["devices"][0]["snapshot"]["health"]["memory"] == 41
+    assert {a["rule_id"] for a in r["admin"]} == {"fgt-admin-login-ok", "fgt-config-change"}

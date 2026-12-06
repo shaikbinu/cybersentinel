@@ -22,7 +22,7 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -37,9 +37,12 @@ API = "/web/api/v2.1"
 PAGE = 100
 MAX_PAGES = 10
 MAX_RAW = 16 * 1024
-BACKFILL = timedelta(hours=24)
+BACKFILL = timedelta(days=30)   # first run (and once after upgrade): threats and STAR alerts of the last 30 days
 AGENTS_EVERY = 15 * 60
+COUNTS_EVERY = 60 * 60
 _last_agents: list[float | None] = [None]   # monotonic time of the last agent pass (None: not yet)
+_last_counts: list[float | None] = [None]
+STAR_LEVEL = {"critical": 12, "high": 10, "medium": 8, "low": 8, "info": 8}     # high at least
 
 
 def base_url(db: Session) -> str:
@@ -57,9 +60,10 @@ def _ts(v: Any) -> datetime | None:
 
 
 def level_for(confidence: str, mitigated: bool) -> int:
+    """Every SentinelOne threat is high at least (SB, 6 Dec): critical when malicious and not mitigated."""
     if confidence == "malicious":
         return 10 if mitigated else 12
-    return 6 if mitigated else 8
+    return 8 if mitigated else 10
 
 
 def normalise(t: dict) -> dict | None:
@@ -114,6 +118,37 @@ def normalise(t: dict) -> dict | None:
     }
 
 
+def normalise_star(t: dict) -> dict | None:
+    """One STAR / custom detection alert (cloud-detection/alerts) as an alert row. Pure function, tolerant of
+    missing fields."""
+    info = t.get("alertInfo") or {}
+    rule = t.get("ruleInfo") or {}
+    agent = t.get("agentRealtimeInfo") or {}
+    det = t.get("agentDetectionInfo") or {}
+    proc = t.get("sourceProcessInfo") or {}
+    ts = _ts(info.get("createdAt") or t.get("createdAt"))
+    if ts is None or str(info.get("analystVerdict") or "").lower() == "false_positive":
+        return None
+    sev = str(rule.get("severity") or "medium").lower()
+    level = STAR_LEVEL.get(sev, 8)
+    name = clean(rule.get("name"), 160) or "detection rule"
+    host = clean(agent.get("name") or det.get("name"), 128) or None
+    aid = clean(info.get("alertId") or t.get("id"), 200)
+    return {
+        "source": NAME, "external_id": f"star-{aid}" if aid else lan.external_id(name, ts), "ts": ts,
+        "severity": "critical" if level >= 12 else "high" if level >= 8 else "medium" if level >= 5 else "low",
+        "level": level, "rule_id": "s1-star",
+        "rule_description": clean(f"SentinelOne detection rule: {name} ({sev}, "
+                                  f"{str(info.get('incidentStatus') or 'unresolved').lower()})", 300),
+        "rule_groups": ["sentinelone", "star", sev], "mitre_ids": [], "mitre_tactics": [],
+        "agent_id": clean(agent.get("id"), 32) or None, "agent_name": host, "agent_ip": None, "src_ip": None,
+        "location": clean(proc.get("commandline") or proc.get("filePath") or proc.get("name"), 300) or None,
+        "raw": {"alertInfo": {k: info.get(k) for k in ("alertId", "incidentStatus", "analystVerdict", "eventType",
+                                                        "source")},
+                "ruleInfo": {k: rule.get(k) for k in ("id", "name", "severity", "queryType")}, "agent": host},
+    }
+
+
 def _get(base: str, token: str, path: str, params: dict) -> dict:
     status, data = http("GET", f"{base}{API}{path}?{urllib.parse.urlencode(params)}",
                         {"Authorization": f"ApiToken {token}"})
@@ -131,13 +166,14 @@ def _get(base: str, token: str, path: str, params: dict) -> dict:
     return doc
 
 
-def read_threats(base: str, token: str, since: datetime) -> list[dict]:
+def read_threats(base: str, token: str, since: datetime, path: str = "/threats") -> list[dict]:
     out: list[dict] = []
     cursor = None
-    params = {"createdAt__gt": since.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "sortBy": "createdAt", "sortOrder": "asc",
-              "limit": PAGE}
+    params: dict[str, Any] = {"createdAt__gt": since.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "limit": PAGE}
+    if path == "/threats":
+        params.update(sortBy="createdAt", sortOrder="asc")
     for _ in range(MAX_PAGES):
-        doc = _get(base, token, "/threats", {**params, **({"cursor": cursor} if cursor else {})})
+        doc = _get(base, token, path, {**params, **({"cursor": cursor} if cursor else {})})
         out += [x for x in doc.get("data") or [] if isinstance(x, dict)]
         cursor = (doc.get("pagination") or {}).get("nextCursor")
         if not cursor:
@@ -182,31 +218,74 @@ def ready(db: Session) -> bool:
     return bool(base) and integrations.egress_ready(db, NAME)[0]
 
 
+def _total(base: str, token: str, path: str, params: dict) -> int | None:
+    doc = _get(base, token, path, {"limit": 1, **params})
+    n = (doc.get("pagination") or {}).get("totalItems")
+    return n if isinstance(n, int) else None
+
+
+def reported(base: str, token: str, now: datetime | None = None) -> dict:
+    """What the SentinelOne console itself reports (every status, resolved and mitigated included), so a quiet
+    tenant is shown as quiet, not as missing data. STAR alerts are None when the token cannot read them."""
+    now = now or datetime.now(UTC)
+    iso = lambda d: (now - timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%S.000Z")   # noqa: E731
+    out: dict[str, Any] = {"at": now.isoformat()}
+    for key, params in (("threats_24h", {"createdAt__gt": iso(1)}), ("threats_30d", {"createdAt__gt": iso(30)}),
+                        ("threats_365d", {"createdAt__gt": iso(365)}), ("threats_all", {}),
+                        ("unresolved", {"resolved": "false"})):
+        out[key] = _total(base, token, "/threats", params)
+    try:
+        out["star_30d"] = _total(base, token, "/cloud-detection/alerts", {"createdAt__gt": iso(30)})
+    except (PermissionError, RuntimeError, ServiceError) as e:
+        out["star_30d"], out["star_error"] = None, str(e)[:200]
+    return out
+
+
 def poll(db: Session, creds: dict) -> dict:
     base = base_url(db)
     token = creds.get("api_token") or ""
     if not token:
         raise PermissionError("API token missing")
     prev = db.get(ConnectorStatus, NAME)
-    cur = _ts((prev.detail or {}).get("cursor") if prev else None) or datetime.now(UTC) - BACKFILL
+    pd = (prev.detail or {}) if prev else {}
+    now = datetime.now(UTC)
+    # Before this release the first run read only 24 hours: read the last 30 days once (duplicates are skipped).
+    cur = (_ts(pd.get("cursor")) if pd.get("backfilled") else None) or now - BACKFILL
     try:
         threats = read_threats(base, token, cur)
     except ServiceError as e:
         raise RuntimeError(str(e)) from None
     rows = [r for r in (normalise(t) for t in threats) if r]
-    new = lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
-    db.commit()
     stamps = [x for x in (_ts((t.get("threatInfo") or {}).get("createdAt") or t.get("createdAt")) for t in threats)
               if x]
     if stamps:
         cur = max(stamps)
-    detail: dict[str, Any] = {"new_alerts": new, "threats_read": len(threats), "cursor": cur.isoformat(),
-                              "console": base}
+    star_cur = (_ts(pd.get("star_cursor")) if pd.get("backfilled") else None) or now - BACKFILL
+    star_error, stars = None, []
+    try:
+        stars = read_threats(base, token, star_cur, "/cloud-detection/alerts")
+    except (PermissionError, RuntimeError, ServiceError) as e:
+        star_error = str(e)[:200]          # the token's role may not include STAR alerts: threats still work
+    rows += [r for r in (normalise_star(t) for t in stars) if r]
+    star_stamps = [x for x in (_ts((t.get("alertInfo") or {}).get("createdAt")) for t in stars) if x]
+    if star_stamps:
+        star_cur = max(star_stamps)
+    new = lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
+    db.commit()
+    detail: dict[str, Any] = {"new_alerts": new, "threats_read": len(threats), "star_read": len(stars),
+                              "star_error": star_error, "cursor": cur.isoformat(), "star_cursor": star_cur.isoformat(),
+                              "backfilled": True, "console": base, "reported": pd.get("reported")}
     if _last_agents[0] is None or time.monotonic() - _last_agents[0] >= AGENTS_EVERY:
         detail["agents"] = pull_agents(db, base, token)
         _last_agents[0] = time.monotonic()
-    elif prev and (prev.detail or {}).get("agents") is not None:
-        detail["agents"] = prev.detail["agents"]
+    elif pd.get("agents") is not None:
+        detail["agents"] = pd["agents"]
+    if _last_counts[0] is None or time.monotonic() - _last_counts[0] >= COUNTS_EVERY:
+        try:
+            detail["reported"] = reported(base, token)
+        except (PermissionError, RuntimeError, ServiceError) as e:
+            detail["reported"] = {"error": str(e)[:200], "at": now.isoformat()}
+        _last_counts[0] = time.monotonic()
     lan.incidents_after(db, new)
     return detail
 
@@ -238,10 +317,34 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     return True, f"Connected to {host} read-only; {agents} agents, {recent} threats in the last 24 hours.", {}
 
 
+def verify() -> int:
+    """Ask the console directly how many threats and STAR alerts it has (every status), next to what this server
+    stored. Prints counts only, never the token."""
+    from ..db import _sessionmaker
+    from ..models import Alert
+    from ..vault import read_kv
+    with _sessionmaker()() as db:
+        base = base_url(db)
+        token = read_kv(f"connectors/{NAME}").get("api_token") or ""
+        r = reported(base, token)
+        since = datetime.now(UTC) - timedelta(days=30)
+        stored = db.execute(select(func.count()).select_from(Alert).where(Alert.source == NAME, Alert.ts >= since)
+                            ).scalar_one()
+    print(f"console: {urllib.parse.urlsplit(base).hostname}")
+    for k in ("threats_24h", "threats_30d", "threats_365d", "threats_all", "unresolved", "star_30d"):
+        print(f"{k}: {r.get(k) if r.get(k) is not None else 'not readable'}")
+    if r.get("star_error"):
+        print(f"star alerts: {r['star_error']}")
+    print(f"stored on this server (30 days): {stored}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if "--health" in argv:
         return 0 if lan.healthy(NAME) else 1
+    if "--verify" in argv:
+        return verify()
     lan.loop(NAME, poll, connection_test, poll_seconds=60, ready=ready)
     return 0
 

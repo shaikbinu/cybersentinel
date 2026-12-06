@@ -103,12 +103,12 @@ describe("console", () => {
 
   it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "reports.read"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/endpoints");
+    window.history.pushState({}, "", "/reports");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Endpoint Security" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Reports" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -254,7 +254,12 @@ describe("console", () => {
         hours: 24,
         devices: [
           { source: "fortigate", label: "FortiGate", configured: true, enabled: true, last_success: t, last_error: null,
-            device: { hostname: "ATH-FW-01", model: "FortiGate", version: "v7.4.14" }, address: "172.16.101.2:8443", unavailable: ["anomaly"] },
+            device: { hostname: "ATH-FW-01", model: "FortiGate", version: "v7.4.14" }, address: "172.16.101.2:8443", unavailable: ["anomaly"],
+            snapshot: { at: t, health: { cpu: 7, memory: 41, sessions: 1532, disk: null }, ha: null,
+              ssl_vpn: [{ user: "j.doe", from: "94.200.1.1", since: null, tunnel_ip: "10.212.133.5", duration: 600 }],
+              ipsec: [{ name: "to-DR", peer: "94.200.2.2", up: 1, total: 2, in_bytes: 2048, out_bytes: 0 }],
+              policies: [{ id: 3, name: "LAN-to-WAN", action: "accept", bytes: 5000, hits: 9, sessions: 2 }],
+              denied: { sessions: 2, sources: [{ value: "185.220.101.3", count: 2 }], source_countries: [], destinations: [], services: [], policies: [] } } },
           { source: "clear_ndr", label: "Clear NDR", configured: false, enabled: false, last_success: null, last_error: null, device: null, address: null, unavailable: [] },
         ],
         totals: { fortigate: { alerts: 12, blocked: 11, critical: 0, high: 1 } },
@@ -262,6 +267,8 @@ describe("console", () => {
         talkers: [{ ip: "45.88.186.7", count: 4, blocked: 4, last: t, sources: ["fortigate"], listed_by: "Spamhaus DROP" }],
         recent: [{ id: 1, ts: t, source: "fortigate", severity: "medium", level: 6, rule_id: "fgt-ips-1", rule: "IPS: Port.Scan (dropped)",
           device: "ATH-FW-01", src_ip: "45.88.186.7", flow: "45.88.186.7 -> 172.16.101.10:443", blocked: true }],
+        admin: [{ id: 9, ts: t, severity: "medium", rule_id: "fgt-config-change", rule: "FortiGate configuration changed: firewall.policy (12)",
+          device: "ATH-FW-01", src_ip: "172.16.30.5", user: "admin", interface: "GUI", object: "12", change: "action[accept->deny]" }],
       } }),
     };
     window.history.pushState({}, "", "/network");
@@ -283,6 +290,11 @@ describe("console", () => {
     const det = await screen.findByLabelText("Detection details");
     expect(det).toHaveTextContent("11 from 4 source address(es)");
     expect(det).toHaveTextContent("Netherlands (11)");
+    expect(screen.getByRole("table", { name: "Traffic by policy" })).toHaveTextContent("#3 LAN-to-WAN");
+    expect(screen.getByRole("table", { name: "SSL VPN sessions" })).toHaveTextContent("j.doe");
+    expect(screen.getByRole("table", { name: "IPsec tunnels" })).toHaveTextContent("1 of 2 up");
+    expect(screen.getByRole("table", { name: "Administrator activity" })).toHaveTextContent("action[accept->deny]");
+    expect(screen.getByLabelText("Device health")).toHaveTextContent("41%");
     expect(screen.getByRole("table", { name: "Latest events of this detection" })).toHaveTextContent("172.16.101.10:443");
   });
 
@@ -296,6 +308,9 @@ describe("console", () => {
           { key: "mfa_policy", status: "pass", text: "A Conditional Access policy requires MFA for all users", steps: null }],
         posture: { mfa: { users: 10, without_mfa: 1, admins: 2, admins_without_mfa: ["admin@corp.example", "Sync_DC01_1@corp.onmicrosoft.com"] }, roles: null, conditional_access: null, security_defaults: null },
         organisation_addresses: [{ address: "2.50.5.121", accounts: 40, source: "learned" }],
+        analytics: { accounts_signed_in: 900, addresses_signed_in: 60, failed: 40, failed_accounts: 9, legacy_failed: 4,
+          top_ips: [{ ip: "185.220.101.4", country: "DE", failed: 12, accounts_failed: 3, accounts_signed_in: 0, organisation: null }],
+          top_users: [{ account: "bob@corp.example", failed: 8, failed_from: 5, signed_in_from: 1, last: t }] },
         days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
         failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
         recent: [],
@@ -324,6 +339,113 @@ describe("console", () => {
     expect(screen.getByRole("link", { name: "Export CSV" })).toHaveAttribute("href", "/api/v1/identity/failed-signins?days=7&format=csv");
     await userEvent.type(screen.getByLabelText("Filter"), "locked");
     expect(table).not.toHaveTextContent("info@corp.example");
+    expect(screen.getByLabelText("Sign-in analytics")).toHaveTextContent("900");
+    await userEvent.click(within(screen.getByRole("table", { name: "Top users" })).getByText("bob@corp.example"));
+    expect(screen.getByLabelText("Filter")).toHaveValue("bob@corp.example");
+  });
+
+  it("lists exposed accounts on Dark Web Monitoring", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/identity/exposure": () => ({ status: 200, body: { checked: 40, exposed: 1, last_check: t, sources: ["XposedOrNot (free breach check)"], accounts: [
+          { account: "carol@corp.example", severity: "high", first_seen: t, checked_at: t, latest: "2021", sources: ["xposedornot"],
+            breaches: [{ name: "ExampleLeak", date: "2021", data: "Email addresses;Passwords", password_risk: "plaintext" }] }] } }),
+    };
+    window.history.pushState({}, "", "/darkweb");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Dark Web Monitoring" })).toBeInTheDocument();
+    const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
+    expect(exposed).toHaveTextContent("carol@corp.example");
+    await userEvent.click(within(exposed).getByText("carol@corp.example"));
+    expect(exposed).toHaveTextContent("password in clear text");
+    expect(within(screen.getByRole("navigation")).getByRole("link", { name: /Dark Web Monitoring/ })).toBeInTheDocument();
+  });
+
+  it("shows SentinelOne activity, agents, AD coverage and attention items on Endpoint Security", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/endpoints/summary": () => ({ status: 200, body: {
+        days: 30, threats: [],
+        tiles: { hosts: 3, agents: 4, active: 4, offline: 1, outdated: 1, edr_coverage: 50, edr_coverage_basis: "ad" },
+        breakdown: { sentinelone: { os: [{ value: "Windows 11 Pro", count: 2 }], groups: [{ value: "Default site / Default Group", count: 2 }], versions: [{ value: "25.1.4.434", count: 1 }, { value: "25.1.3.334", count: 1 }] } },
+        attention: [{ kind: "duplicate", source: "sentinelone", name: "TSH-DT232", ip: "172.16.10.5", last_seen: t, detail: "2 agents share this host name" }],
+        ad: { assessed_at: t, computers: 4, active: 2, active_days: 30, with_sentinelone: 1, with_wazuh: 1, sentinelone_not_in_ad: 0,
+          missing_sentinelone: [{ name: "pc-03", dns: "pc-03.corp.example", os: "Windows 11 Pro", last_logon: t }], missing_wazuh: [] },
+        coverage: { both: 1, wazuh_only: ["srv-db"], sentinelone_only: [] },
+        open_incidents: [{ id: 7, code: "EP-05", severity: "high", title: "SentinelOne: pup.exe on WS-9", status: "new", subject: "WS-9", last_seen: t, alerts: 1 }],
+        top_alerts: [{ source: "sentinelone", rule_id: "s1-pua", rule: "SentinelOne: pup.exe", host: "WS-9", level: 8, count: 1, last: t }],
+        missing_edr: [{ name: "pc-03", os: "Windows 11 Pro", seen: t, why: "Active Directory logon" }],
+        connectors: [
+          { source: "wazuh", label: "Wazuh", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 0, latest_version: "Wazuh v4.14.1", agents_updated: t, threats: null, threats_last_pass: null, new_last_pass: null, console: null },
+          { source: "sentinelone", label: "SentinelOne", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 1, latest_version: "25.1.4.434", agents_updated: t, threats: 0, threats_last_pass: 0, new_last_pass: 0, console: "https://x.sentinelone.net",
+            reported: { at: t, threats_30d: 0, threats_365d: 0, threats_all: 0, unresolved: 0, star_30d: null, star_error: "403" } }],
+        agents: [
+          { source: "wazuh", name: "srv-db", ip: "172.16.30.5", os: "Ubuntu 24.04", status: "active", version: "4.14.1", groups: ["default"], last_seen: t, stale: false },
+          { source: "sentinelone", name: "PC-01", ip: "172.16.40.9", os: "Windows 11", status: "active", version: "25.1.3.334", groups: ["Default site"], last_seen: t, stale: false, outdated: true }],
+      } }),
+    };
+    window.history.pushState({}, "", "/endpoints");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Endpoint Security" })).toBeInTheDocument();
+    expect(await screen.findByLabelText("Endpoint summary")).toHaveTextContent("50%");
+    const cards = screen.getByLabelText("Endpoint connectors");
+    expect(cards).toHaveTextContent("Console reports (every status): 0 threats in 30 days, 0 in a year, 0 ever, 0 unresolved");
+    expect(cards).toHaveTextContent("not readable with this token (403)");
+    expect(screen.getByLabelText("Agent version")).toHaveTextContent("25.1.3.334");
+    expect(screen.getByText(/Without SentinelOne \(1\)/)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Export CSV" })[0]).toHaveAttribute("href", "/api/v1/endpoints/ad-gaps.csv?agent=sentinelone");
+    expect(screen.getByRole("table", { name: "Needs attention" })).toHaveTextContent("TSH-DT232");
+    expect(screen.getByRole("table", { name: "Open endpoint incidents" })).toHaveTextContent("SentinelOne: pup.exe on WS-9");
+    expect(screen.getByRole("table", { name: "Without SentinelOne" })).toHaveTextContent("pc-03");
+    expect(screen.getByRole("table", { name: "Top endpoint detections" })).toHaveTextContent("WS-9");
+    await userEvent.selectOptions(screen.getByLabelText("Source"), "sentinelone");
+    const agents = screen.getByRole("table", { name: "Agents" });
+    expect(agents).toHaveTextContent("PC-01");
+    expect(agents).toHaveTextContent("(older)");
+    expect(agents).not.toHaveTextContent("srv-db");
+  });
+
+  it("lists threats and findings on Alerts and opens a threat with its evidence", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 21, title: "Account under attack has no MFA: bob@corp.example - 3 failed sign-ins from 3 addresses in 3 countries (24 h)",
+      severity: "high", status: "new", rule: "m365_account", code: "ID-01", subject: "bob@corp.example", summary: "Correlation (24 hours, one account): 3 failed sign-ins.",
+      agent_name: "Microsoft 365", src_ip: null, mitre_ids: [], alert_count: 3, first_seen: t, last_seen: t, assignee: null, resolution: null,
+      created_by: "system", created_at: t, updated_at: t, closed_at: null };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/alerts/queue": () => ({ status: 200, body: {
+        counts: { critical: 0, high: 1, medium: 0, low: 0 }, categories: ["Active Directory", "Endpoint", "Identity", "Network"],
+        threats: [{ id: 21, code: "ID-01", severity: "high", category: "Identity", source: "Microsoft 365", subject: "bob@corp.example",
+          title: inc.title, status: "new", owner: null, alerts: 3, first_seen: t, last_seen: t }],
+        findings: [{ code: "PS-01", severity: "high", category: "Identity", source: "Microsoft 365", subject: "tenant",
+          title: "No enabled Conditional Access policy requires MFA for all users", steps: "Create the policy from the template", seen: t, link: "/identity" }],
+        alerts: [],
+      } }),
+      "GET /api/v1/incidents/21": () => ({ status: 200, body: { incident: inc, alerts: [], notes: [], playbooks: [],
+        about: { code: "ID-01", name: "Microsoft 365 account under attack", about: "Somebody is trying passwords.", steps: ["Check MFA."] },
+        facts: { first: t, last: t, hosts: [], addresses: ["45.9.20.1", "45.9.20.2", "45.9.20.3"], countries: ["BR", "US", "FR"], rules: [] } } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [], detail: null } }),
+    };
+    window.history.pushState({}, "", "/soc");
+    render(<App />);
+    expect(await screen.findByLabelText("Open threats")).toHaveTextContent("1 high");
+    const threats = await screen.findByRole("table", { name: "Threats" });
+    expect(threats).toHaveTextContent("ID-01");
+    expect(threats).toHaveTextContent("bob@corp.example");
+    await userEvent.click(screen.getByRole("tab", { name: /Findings/ }));
+    const findings = screen.getByRole("table", { name: "Findings" });
+    await userEvent.click(within(findings).getByText("PS-01"));
+    expect(findings).toHaveTextContent("How to fix: Create the policy from the template");
+    await userEvent.click(screen.getByRole("tab", { name: /Threats/ }));
+    await userEvent.click(within(screen.getByRole("table", { name: "Threats" })).getByText(/Account under attack/));
+    const ev = await screen.findByLabelText("Evidence");
+    expect(ev).toHaveTextContent("Check MFA.");
+    expect(ev).toHaveTextContent("45.9.20.3");
+    expect(screen.getByLabelText("About this rule")).toHaveTextContent("About ID-01: Microsoft 365 account under attack");
   });
 
   it("asks the local model for an incident summary, labelled as AI", async () => {

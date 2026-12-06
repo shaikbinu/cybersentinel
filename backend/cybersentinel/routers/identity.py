@@ -183,6 +183,7 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
         "checks": checks(posture), "posture": {k: _lean(posture.get(k)) for k in ("mfa", "roles", "conditional_access",
                                                                                   "security_defaults")},
         "days": days, "rules": rules, "organisation_addresses": _org_list(db),
+        "analytics": _analytics(db, since, list(fails)),
         "failed_signins": {"total": len(fails), "addresses": len({a.src_ip for a in fails if a.src_ip}),
                            "accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
                            "top_countries": [{"value": c, "count": n} for c, n in countries.most_common(8)],
@@ -192,6 +193,21 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                     "src_ip": a.src_ip, "country": (a.raw or {}).get("country"), "device": a.agent_name,
                     "url": (a.raw or {}).get("url")} for a in recent],
     }
+
+
+@router.get("/exposure")
+def exposure_summary(p: Principal = Depends(require("assessments.read")), db: Session = Depends(get_db)):
+    """Dark Web Monitoring page: own accounts found in public breach data."""
+    return _exposure(db)
+
+
+def _exposure(db: Session) -> dict:
+    """Dark web and exposure monitoring: own accounts found in public breach data (XposedOrNot, HIBP)."""
+    from .. import exposure
+    from .. import integrations as ig
+    sources = [r.label or ig.BY_NAME[r.template].label for r in ig.added(db)
+               if r.template in exposure.KINDS and r.enabled]
+    return {**exposure.summary(db), "sources": sources, "accounts": exposure.accounts(db)[:500]}
 
 
 def _lean(part):
@@ -206,3 +222,48 @@ def _org_list(db: Session) -> list[dict]:
     learned = [{"address": ip, "accounts": n, "source": "learned"}
                for ip, n in sorted(org.learned.items(), key=lambda x: -x[1])[:20]]
     return learned + [{"address": str(n), "accounts": None, "source": "allow-list"} for n in org.nets]
+
+
+LEGACY_CLIENTS = ("exchange activesync", "imap", "pop", "smtp", "other clients", "autodiscover", "mapi",
+                  "exchange web services", "offline address book", "outlook anywhere", "powershell")
+
+
+def _analytics(db: Session, since: datetime, fails: list) -> dict:
+    """Sign-in tiles and the Top addresses / Top users tables: failures from the alerts, successes from the
+    per-account baseline (accounts and addresses that signed in successfully within the window)."""
+    from collections import defaultdict
+    org = m365.org_addresses(db)
+    ok_rows = db.execute(select(M365SigninSeen).where(M365SigninSeen.last_seen >= since)).scalars().all()
+    ips: dict = defaultdict(lambda: {"failed": 0, "accounts": set(), "ok_accounts": set(), "country": None})
+    users: dict = defaultdict(lambda: {"failed": 0, "addresses": set(), "ok_addresses": set(), "last": None})
+    legacy = 0
+    for a in fails:
+        raw = a.raw or {}
+        u = str(raw.get("user") or "").lower()
+        if any(x in str(raw.get("client") or "").lower() for x in LEGACY_CLIENTS):
+            legacy += 1
+        if a.src_ip:
+            ips[a.src_ip]["failed"] += 1
+            ips[a.src_ip]["accounts"].add(u)
+            ips[a.src_ip]["country"] = ips[a.src_ip]["country"] or raw.get("country")
+        if u:
+            users[u]["failed"] += 1
+            if a.src_ip:
+                users[u]["addresses"].add(a.src_ip)
+            users[u]["last"] = max(filter(None, [users[u]["last"], a.ts]))
+    for r in ok_rows:
+        ips[r.ip]["ok_accounts"].add(r.account)
+        ips[r.ip]["country"] = ips[r.ip]["country"] or r.country
+        users[r.account]["ok_addresses"].add(r.ip)
+        users[r.account]["last"] = max(filter(None, [users[r.account]["last"], r.last_seen]))
+    top_ips = sorted(ips.items(), key=lambda kv: (-kv[1]["failed"], -len(kv[1]["ok_accounts"])))[:15]
+    top_users = sorted(users.items(), key=lambda kv: (-kv[1]["failed"], -len(kv[1]["addresses"])))[:15]
+    return {
+        "accounts_signed_in": len({r.account for r in ok_rows}), "addresses_signed_in": len({r.ip for r in ok_rows}),
+        "failed": len(fails), "failed_accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
+        "legacy_failed": legacy,
+        "top_ips": [{"ip": ip, "country": v["country"], "failed": v["failed"], "accounts_failed": len(v["accounts"]),
+                     "accounts_signed_in": len(v["ok_accounts"]), "organisation": org.why(ip)} for ip, v in top_ips],
+        "top_users": [{"account": u, "failed": v["failed"], "failed_from": len(v["addresses"]),
+                       "signed_in_from": len(v["ok_addresses"]), "last": v["last"]} for u, v in top_users],
+    }

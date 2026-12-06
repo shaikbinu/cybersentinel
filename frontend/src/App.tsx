@@ -5,10 +5,13 @@ import { ALL_ITEMS, allowed } from "./nav";
 import { Account } from "./pages/Account";
 import { ActiveDirectory, PasswordAudit } from "./pages/ActiveDirectory";
 import { AlertNoise } from "./pages/AlertNoise";
+import { Alerts } from "./pages/Alerts";
 import { Incidents } from "./pages/Incidents";
 import { Integrations } from "./pages/Integrations";
 import { Identity } from "./pages/Identity";
 import { Intel } from "./pages/Intel";
+import { DarkWeb } from "./pages/DarkWeb";
+import { Endpoints } from "./pages/Endpoints";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
 import { Overview, PlatformHealth } from "./pages/Overview";
@@ -20,10 +23,13 @@ import { Users } from "./pages/admin/Users";
 
 const LIVE: Record<string, () => React.JSX.Element> = {
   "/": Overview,
+  "/soc": Alerts,
   "/soc/noise": AlertNoise,
   "/incidents": Incidents,
   "/intel": Intel,
   "/network": Network,
+  "/endpoints": Endpoints,
+  "/darkweb": DarkWeb,
   "/identity": Identity,
   "/ai": AiAnalyst,
   "/integrations": Integrations,

@@ -246,6 +246,11 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                     raise Problem(400, "Enter at most 20 account addresses or name words (3+ characters), "
                                        "comma-separated")
                 v = ", ".join(parts)
+            if k.name in ("xposedornot", "hibp") and f.key == "domains" and v:
+                parts = [x.strip().lower().strip(".") for x in v.split(",") if x.strip()]
+                if len(parts) > 5 or not all(ig.HOST_RE.match(x) for x in parts):
+                    raise Problem(400, "Enter up to 5 email domains, comma-separated, for example example.com")
+                v = ", ".join(parts)
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
             if k.name == "active_directory" and f.key == "dcs":
