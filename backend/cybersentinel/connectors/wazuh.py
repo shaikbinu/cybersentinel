@@ -355,6 +355,23 @@ def prune(db: Session) -> None:
     db.commit()
 
 
+def _vulns(db: Session, indexer: PinnedClient, auth: str) -> None:
+    """Vulnerability detector state, every few hours. A missing index permission is reported on the Vulnerabilities
+    page and never stops the alert feed."""
+    from .. import vulns
+    from ..feeds import _status
+    if not vulns.due(db):
+        return
+    try:
+        n = vulns.replace(db, "wazuh", vulns.read_wazuh(indexer, auth))
+        log.info("wazuh: %d vulnerable packages read", n)
+    except (PermissionError, RuntimeError, ValueError, OSError) as exc:
+        db.rollback()
+        _status(db, vulns.SOURCE, success=False, error=str(exc))
+        db.commit()
+        log.warning("wazuh vulnerabilities: %s", exc)
+
+
 def run_once(creds: dict, agents: bool = True) -> dict:
     from ..db import _sessionmaker
     s = get_settings()
@@ -363,6 +380,7 @@ def run_once(creds: dict, agents: bool = True) -> dict:
         indexer = PinnedClient(s.wazuh_indexer_url, creds["indexer_fingerprint"])
         new = pull_alerts(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         detail: dict[str, Any] = {"new_alerts": new}
+        _vulns(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         if agents:
             api = PinnedClient(s.wazuh_api_url, creds["api_fingerprint"])
             detail["agents"] = pull_agents(db, api, creds["api_user"], creds["api_password"])

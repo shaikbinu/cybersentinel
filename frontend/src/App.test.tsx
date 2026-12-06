@@ -358,6 +358,30 @@ describe("console", () => {
     expect(screen.getByLabelText("Filter")).toHaveValue("bob@corp.example");
   });
 
+  it("shows exploited CVEs first on Vulnerabilities and expands hosts", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/vulnerabilities/summary": () => ({ status: 200, body: {
+        status: { last_success: t, last_attempt: t, last_error: null, rows: 3 },
+        tiles: { cves: 2, critical: 1, high: 1, exploited: 1, ransomware: 1, hosts_affected: 2, hosts_with_exploited: 2, hosts_scanned: 2, wazuh_agents: 25, findings: 3 },
+        cves: [
+          { cve: "CVE-2024-3094", severity: "critical", score: 10, hosts: 2, packages: ["xz-utils"], published: null, description: "xz backdoor", reference: null, exploited: true, ransomware: true, kev_added: "2024-04-01", kev_due: "2024-04-22" },
+          { cve: "CVE-2025-2222", severity: "high", score: 7.5, hosts: 1, packages: ["curl"], published: null, description: null, reference: null, exploited: false, ransomware: false, kev_added: null, kev_due: null }],
+        hosts: [{ host: "srv-web", os: "Ubuntu 24.04", critical: 1, high: 1, medium: 0, low: 0, exploited: 1, total: 2 }] } }),
+      "GET /api/v1/vulnerabilities/cve/CVE-2024-3094": () => ({ status: 200, body: { hosts: [{ host: "srv-db", os: "Ubuntu", package: "xz-utils", version: "5.6.0", detected_at: t }] } }),
+    };
+    window.history.pushState({}, "", "/vulnerabilities");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Vulnerabilities" })).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Vulnerabilities by CVE" });
+    expect(table).toHaveTextContent("CVE-2024-3094");
+    expect(table).not.toHaveTextContent("CVE-2025-2222");
+    await userEvent.click(within(table).getByText("CVE-2024-3094"));
+    expect(await screen.findByRole("table", { name: "Hosts with CVE-2024-3094" })).toHaveTextContent("srv-db");
+    expect(screen.getByLabelText("Vulnerability summary")).toHaveTextContent("used by ransomware");
+  });
+
   it("lists exposed accounts on Dark Web Monitoring", async () => {
     const t = new Date(now).toISOString();
     routes = {

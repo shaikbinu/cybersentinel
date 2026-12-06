@@ -66,6 +66,7 @@ def _findings(db: Session) -> list[dict]:
                         "title": f.title, "steps": f.recommendation, "seen": a.finished_at, "link": "/ad"})
     out += _exposure_findings(db)
     out += _edr_findings(db)
+    out += _vuln_findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 
@@ -73,6 +74,33 @@ EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed 
                   "account uses MFA. Ask the user whether they reused this password on other sites and change it "
                   "there too. Check its recent sign-ins on M365 Security for addresses or countries it does not "
                   "normally use.")
+
+
+def _vuln_findings(db: Session) -> list[dict]:
+    """VU-01: a CVE that attackers use (CISA KEV) on our hosts; VU-02: critical CVEs, grouped."""
+    from .. import vulns
+    out = []
+    cves = vulns.by_cve(db)
+    for c in cves:
+        if not c["exploited"]:
+            continue
+        sev = "critical" if c["ransomware"] or c["severity"] == "critical" else "high"
+        out.append({"code": "VU-01", "severity": sev, "category": "Vulnerability", "source": "Wazuh vulnerabilities",
+                    "subject": c["cve"], "title": f"Actively exploited {c['cve']} on {c['hosts']} host(s)"
+                    + (f" ({', '.join(c['packages'][:2])})" if c["packages"] else "")
+                    + (", used by ransomware" if c["ransomware"] else ""),
+                    "steps": "Patch or update the affected package on every listed host first; CISA requires a fix "
+                             "by its due date for a reason. If a patch is not possible, isolate the service.",
+                    "seen": None, "link": "/vulnerabilities"})
+    crit = [c for c in cves if not c["exploited"] and c["severity"] == "critical"]
+    if crit:
+        out.append({"code": "VU-02", "severity": "high", "category": "Vulnerability", "source": "Wazuh vulnerabilities",
+                    "subject": f"{len(crit)} CVE(s)",
+                    "title": f"{len(crit)} critical vulnerabilities (not known to be exploited), "
+                             f"{sum(c['hosts'] for c in crit)} host findings",
+                    "steps": "Apply the latest updates on the affected hosts (Vulnerabilities page, by host).",
+                    "seen": None, "link": "/vulnerabilities"})
+    return out
 
 
 def _edr_findings(db: Session) -> list[dict]:

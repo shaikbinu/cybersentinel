@@ -145,8 +145,41 @@ def _get_text(url: str) -> str:
     return body.decode("utf-8", "replace")
 
 
-def fetch_kev() -> list[dict]:
-    return parse_kev(_get_json(KEV_URL))
+def fetch_kev() -> dict:
+    return _get_json(KEV_URL)
+
+
+def _day(value: Any):
+    try:
+        return _date(str(value or "")).date()
+    except ValueError:
+        return None
+
+
+def parse_kev_all(doc: dict) -> list[dict]:
+    """Every catalogue entry (for matching host vulnerabilities), not only the newest shown as feed items."""
+    out = []
+    for v in doc.get("vulnerabilities", []):
+        cve = clean(v.get("cveID"), 32)
+        if not _CVE.match(cve):
+            continue
+        out.append({"cve": cve, "date_added": _day(v.get("dateAdded")), "due_date": _day(v.get("dueDate")),
+                    "ransomware": str(v.get("knownRansomwareCampaignUse", "")).lower() == "known",
+                    "product": clean(f"{v.get('vendorProject', '')} {v.get('product', '')}", 200),
+                    "name": clean(v.get("vulnerabilityName"), 300)})
+    return out
+
+
+def store_kev(db: Session, source: str, doc: dict) -> int:
+    from .models import Kev
+    doc = doc if isinstance(doc, dict) else {}
+    rows = parse_kev_all(doc)
+    if rows:
+        for i in range(0, len(rows), 1000):
+            stmt = insert(Kev).values(rows[i:i + 1000])
+            db.execute(stmt.on_conflict_do_update(index_elements=["cve"], set_={
+                k: stmt.excluded[k] for k in ("date_added", "due_date", "ransomware", "product", "name")}))
+    return store(db, source, parse_kev(doc))
 
 
 def fetch_nvd(days: int, severities: tuple[str, ...] = ("CRITICAL", "HIGH")) -> list[dict]:
@@ -217,7 +250,7 @@ def _jobs() -> list[tuple[str, Any, Any]]:
     sevs = ("CRITICAL",) if pf.get("nvd_severity") == "critical" else ("CRITICAL", "HIGH")
     jobs: list[tuple[str, Any, Any]] = []
     if pf.get("kev", 1):
-        jobs.append(("cisa_kev", fetch_kev, store))
+        jobs.append(("cisa_kev", fetch_kev, store_kev))
     if pf.get("nvd", 1):
         jobs.append(("nvd", lambda: fetch_nvd(days, sevs), store))
     if s.feed_indicators:
