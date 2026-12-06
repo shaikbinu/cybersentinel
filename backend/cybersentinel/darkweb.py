@@ -288,26 +288,102 @@ def summary_severity(s: dict, now: datetime) -> str | None:
     return "high" if last and now - last <= timedelta(days=90) else "medium"
 
 
-def run_hr(db: Session, name: str, settings: dict, doms: list[str], now: datetime | None = None, sleep=None) -> str:
-    now = now or datetime.now(UTC)
-    last = db.execute(select(func.max(DarkwebRecord.found_at)).where(DarkwebRecord.source == name)).scalar()
-    if last and now - last < HR_EVERY:
-        return "checked in the last 24 hours"
+EMAIL_RECHECK = timedelta(days=30)
+EMAIL_PER_DAY = 200
+EMAIL_PAUSE = 0.5            # the free endpoints allow about 50 requests in 10 seconds; stay far below
+EMAIL_CHECK = "email check"  # status of records made by the per-account lookup
+
+
+def parse_hr_email(doc: dict) -> list[dict]:
+    """Infected computers that held this address: date, computer, OS, malware path, antivirus, partial IP and the
+    number of corporate and personal logins on it. The masked passwords and logins in the answer are not kept."""
     out = []
-    for d in doms:
-        status, data = providers.http("GET", f"{HR}/search-by-domain?domain={urllib.parse.quote(d)}")
-        doc = providers._json(status, data, "Infostealer service")
-        s = parse_hr_domain(doc, d)
-        sev = summary_severity(s, now) or "low"
-        stmt = insert(DarkwebRecord).values(
-            source=name, key=_key("domain_summary", d), kind="domain_summary", account="", site=d, site_host=d,
-            category="own", severity=sev, infected_at=s["last_employee"], details=_jsonable(s), found_at=now)
-        db.execute(stmt.on_conflict_do_update(index_elements=["source", "key"], set_={
-            "severity": sev, "infected_at": s["last_employee"], "details": stmt.excluded.details, "found_at": now}))
-        out.append(f"{d}: {s['employees']} employee and {s['users']} user credentials")
-    db.execute(delete(DarkwebRecord).where(DarkwebRecord.source == name, DarkwebRecord.kind == "domain_summary",
-                                           DarkwebRecord.site_host.not_in(doms)))
-    _status(db, name, success=True, count=len(out))
+    for x in (doc.get("stealers") or [])[:20]:
+        if not isinstance(x, dict):
+            continue
+        out.append({"infected_at": parse_date(x.get("date_compromised")), "machine": clean(x.get("computer_name"), 128) or None,
+                    "ip": clean(x.get("ip"), 64) or None,
+                    "details": {"os": clean(x.get("operating_system"), 120), "malware_path": clean(x.get("malware_path"), 300),
+                                "antivirus": [clean(a, 60) for a in (x.get("antiviruses") or [])[:8] if isinstance(a, str)],
+                                "corporate_logins": _n(x.get("total_corporate_services")),
+                                "personal_logins": _n(x.get("total_user_services"))}})
+    return out
+
+
+def _emails_checked(db: Session, name: str) -> dict[str, datetime]:
+    rows = db.execute(select(DarkwebRecord.account, func.max(DarkwebRecord.found_at))
+                      .where(DarkwebRecord.source == name, DarkwebRecord.status == EMAIL_CHECK)
+                      .group_by(DarkwebRecord.account)).all()
+    return {a: t for a, t in rows}
+
+
+def save_email(db: Session, name: str, account: str, found: list[dict], now: datetime) -> None:
+    db.execute(delete(DarkwebRecord).where(DarkwebRecord.source == name, DarkwebRecord.account == account,
+                                           DarkwebRecord.status == EMAIL_CHECK))
+    if not found:
+        db.add(DarkwebRecord(source=name, key=_key("clean", account), kind="email_clean", account=account,
+                             category="own", severity="low", status=EMAIL_CHECK, details={}, found_at=now))
+        return
+    for f in found:
+        db.add(DarkwebRecord(source=name, key=_key("email", account, f["infected_at"], f["machine"]), kind="stealer_log",
+                             account=account, site="", site_host="", category="own",
+                             severity=severity("stealer_log", "own", f["infected_at"], False, now),
+                             infected_at=f["infected_at"], machine=f["machine"], ip=f["ip"], venue="Infostealer logs",
+                             status=EMAIL_CHECK, details=f["details"], found_at=now))
+
+
+def run_hr(db: Session, name: str, settings: dict, doms: list[str], now: datetime | None = None, sleep=None,
+           accounts: list[str] | None = None) -> str:
+    """Domain summary once a day, then own staff addresses one by one (each re-checked every 30 days, within a
+    daily number). Only the domain name and our own addresses are sent."""
+    import time
+    now = now or datetime.now(UTC)
+    sleep = sleep or time.sleep
+    out = []
+    last = db.execute(select(func.max(DarkwebRecord.found_at)).where(
+        DarkwebRecord.source == name, DarkwebRecord.kind == "domain_summary")).scalar()
+    if last is None or now - last >= HR_EVERY - timedelta(minutes=5):
+        for d in doms:
+            status, data = providers.http("GET", f"{HR}/search-by-domain?domain={urllib.parse.quote(d)}")
+            doc = providers._json(status, data, "Infostealer service")
+            s = parse_hr_domain(doc, d)
+            sev = summary_severity(s, now) or "low"
+            stmt = insert(DarkwebRecord).values(
+                source=name, key=_key("domain_summary", d), kind="domain_summary", account="", site=d, site_host=d,
+                category="own", severity=sev, infected_at=s["last_employee"], details=_jsonable(s), found_at=now)
+            db.execute(stmt.on_conflict_do_update(index_elements=["source", "key"], set_={
+                "severity": sev, "infected_at": s["last_employee"], "details": stmt.excluded.details, "found_at": now}))
+            out.append(f"{d}: {s['employees']} employee and {s['users']} user credentials")
+            sleep(EMAIL_PAUSE)
+        db.execute(delete(DarkwebRecord).where(DarkwebRecord.source == name, DarkwebRecord.kind == "domain_summary",
+                                               DarkwebRecord.site_host.not_in(doms)))
+        db.commit()
+    if accounts is None:
+        from .exposure import candidates
+        accounts = candidates(db, doms)
+    per_day = min(1000, max(1, int(settings.get("per_day") or EMAIL_PER_DAY)))
+    checked = _emails_checked(db, name)
+    budget = per_day - sum(1 for t in checked.values() if now - t < timedelta(days=1))
+    todo = [a for a in accounts if a not in checked or now - checked[a] >= EMAIL_RECHECK]
+    todo.sort(key=lambda a: checked.get(a, datetime.min.replace(tzinfo=UTC)))
+    done = hits = 0
+    for acct in todo[:max(0, budget)]:
+        status, data = providers.http("GET", f"{HR}/search-by-email?email={urllib.parse.quote(acct)}")
+        if status == 404:
+            found = []
+        else:
+            found = parse_hr_email(providers._json(status, data, "Infostealer service"))
+        save_email(db, name, acct, found, now)
+        db.commit()
+        done += 1
+        hits += bool(found)
+        sleep(EMAIL_PAUSE)
+    infected = db.execute(select(func.count(func.distinct(DarkwebRecord.account))).where(
+        DarkwebRecord.source == name, DarkwebRecord.status == EMAIL_CHECK, DarkwebRecord.kind == "stealer_log")).scalar_one()
+    left = max(0, len(todo) - done)
+    out.append(f"{done} staff addresses checked, {hits} new hits, {infected} on infected computers"
+               + (f", {left} waiting for the daily limit" if left else ""))
+    _status(db, name, success=True, count=infected)
     db.commit()
     return "; ".join(out)
 
@@ -324,7 +400,8 @@ def record_dict(r: DarkwebRecord) -> dict:
     return {"id": r.id, "kind": r.kind, "account": r.account, "site": r.site, "site_host": r.site_host,
             "category": r.category, "severity": r.severity, "infected_at": r.infected_at, "machine": r.machine,
             "ip": r.ip, "venue": r.venue, "status": r.status, "password_included": r.password_included,
-            "source": r.source, "found_at": r.found_at}
+            "source": r.source, "found_at": r.found_at,
+            "details": r.details if r.status == EMAIL_CHECK else {}}
 
 
 SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
@@ -349,7 +426,7 @@ def by_account(db: Session) -> list[dict]:
             a["latest"] = r.infected_at
     out = []
     for a in per.values():
-        a["sites"] = sorted(set(a["sites"]))
+        a["sites"] = sorted({x for x in a["sites"] if x})
         a["categories"] = sorted(a["categories"])
         a["machines"] = sorted(a["machines"])[:5]
         out.append(a)
@@ -371,4 +448,6 @@ def overview(db: Session) -> dict:
                       "for_sale": counts.get("for_sale", 0), "leaks": counts.get("breach", 0),
                       "mentions": counts.get("mention", 0), "latest_infection": latest,
                       "machines": len({m for a in accts for m in a["machines"]})},
-            "accounts": accts[:2000], "domains": domain_summaries(db)}
+            "accounts": accts[:2000], "domains": domain_summaries(db),
+            "emails_checked": db.execute(select(func.count(func.distinct(DarkwebRecord.account))).where(
+                DarkwebRecord.status == EMAIL_CHECK)).scalar_one()}

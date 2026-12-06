@@ -7,14 +7,15 @@ import { ago, fmtDate, fmtDateTime } from "../time";
 // infostealer domain summary. Passwords in a report are never stored.
 
 interface Rec { id: number; kind: string; account: string; site: string; site_host: string; category: string; severity: string; infected_at: string | null;
-  machine: string | null; ip: string | null; venue: string | null; status: string | null; password_included: boolean }
+  machine: string | null; ip: string | null; venue: string | null; status: string | null; password_included: boolean;
+  details?: { os?: string; malware_path?: string; antivirus?: string[]; corporate_logins?: number; personal_logins?: number } }
 interface Acct { account: string; subject: string; severity: string; sites: string[]; categories: string[]; latest: string | null; machines: string[]; count: number }
 interface DomainSummary { domain: string; employees: number; users: number; third_parties: number; last_employee: string | null; last_user: string | null;
   employee_urls: { url: string; count: number }[]; user_urls: { url: string; count: number }[]; families: { name: string; count: number }[];
   employee_passwords: { total: number; too_weak: number; weak: number; medium: number; strong: number }; antivirus: { name: string; count: number }[]; checked_at: string }
 interface Detail {
   tiles: { stolen_credentials: number; accounts: number; important: number; for_sale: number; leaks: number; mentions: number; latest_infection: string | null; machines: number };
-  accounts: Acct[]; domains: DomainSummary[]; own_domains: string[];
+  accounts: Acct[]; domains: DomainSummary[]; own_domains: string[]; emails_checked?: number;
   imports: { id: number; filename: string; label: string | null; by: string; at: string; rows: number; accepted: number; skipped: number }[];
 }
 const CAT: Record<string, string> = { own: "your site", m365: "Microsoft 365", remote: "remote access / SSO", other: "other website" };
@@ -25,12 +26,12 @@ function AccountRecords({ account }: { account: string }) {
   if (!rows) return <p className="muted small">Loading…</p>;
   return (
     <table className="compact" aria-label={`Stolen logins of ${account || "unknown account"}`}>
-      <thead><tr><th>Site</th><th>Kind</th><th>Infected</th><th>Computer</th><th>IP</th><th>Password in report</th></tr></thead>
+      <thead><tr><th>Site</th><th>Kind</th><th>Infected</th><th>Computer</th><th>IP</th><th>Detail</th></tr></thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.id}><td className="mono small">{r.site || r.site_host}</td><td>{CAT[r.category] ?? r.category}</td>
+          <tr key={r.id}><td className="mono small">{r.site || r.site_host || "logins on the infected computer"}</td><td>{CAT[r.category] ?? r.category}</td>
             <td>{r.infected_at ? fmtDate(r.infected_at) : "unknown"}</td><td>{r.machine ?? ""}</td><td className="mono small">{r.ip ?? ""}</td>
-            <td>{r.password_included ? "yes (not stored here)" : "no"}</td></tr>
+            <td className="small">{r.details?.os ? `${r.details.os}; ${r.details.corporate_logins ?? 0} work and ${r.details.personal_logins ?? 0} personal logins on it; malware ${r.details.malware_path || "path unknown"}; antivirus ${(r.details.antivirus ?? []).join(", ") || "none found"}` : r.password_included ? "password in report (not stored here)" : ""}</td></tr>
         ))}
       </tbody>
     </table>
@@ -94,7 +95,8 @@ export function Infostealer() {
           {s.families.length > 0 && <p className="muted small">Malware: {s.families.map((f) => `${f.name} ${f.count}`).join(", ")}. Antivirus on infected computers: {s.antivirus.map((a) => `${a.name} ${a.count}`).join(", ") || "unknown"}. Checked {ago(s.checked_at)}.</p>}
         </div>
       ))}
-      {d.domains.length === 0 && <p className="muted small">Free domain summary not set up: an administrator adds "Hudson Rock infostealer summary (free)" under Integrations, Add integration (only the domain name is sent).</p>}
+      {d.domains.length === 0 && <p className="muted small">Infostealer check not set up: an administrator adds "Hudson Rock infostealer check (free, no key)" under Integrations, Add integration (only the domain name and your own staff addresses are sent).</p>}
+      {(d.emails_checked ?? 0) > 0 && <p className="muted small">{d.emails_checked} staff addresses checked one by one against infostealer logs (each re-checked every 30 days).</p>}
       {(t.stolen_credentials > 0 || t.for_sale > 0 || t.leaks > 0) && (
         <div className="kpis" aria-label="Imported dark web detail">
           <div className={`kpi${t.important ? "" : " kpi-off"}`}><span className="kpi-label">Work logins stolen</span><span className="kpi-value">{t.important}</span><span className="kpi-sub">accounts with Microsoft 365, your own sites or remote access</span></div>

@@ -191,19 +191,22 @@ CATALOGUE: tuple[Kind, ...] = (
          notes=("Only the domain name and the API key are sent.",
                 "Optional: XposedOrNot covers most of the same breaches for free.")),
 
-    Kind("hudsonrock", "Hudson Rock infostealer summary (free)", "Dark web and exposure",
-         "Computers infected by password-stealing malware (infostealers) that held logins of your domain: how many "
-         "employee and user credentials were captured, the newest infection, the login pages involved, malware "
-         "families and password strength. Counts only: no accounts or passwords (for those, import a full report "
-         "on the Dark Web Monitoring page).", True,
-         (Field("domains", "Your domains", help="Comma-separated, for example example.com. Only the domain name is "
-                "sent."),
+    Kind("hudsonrock", "Hudson Rock infostealer check (free, no key)", "Dark web and exposure",
+         "Computers infected by password-stealing malware (infostealers) that held logins of your domain: a daily "
+         "domain summary (employee and user credentials captured, newest infection, login pages, malware families) "
+         "and a check of each of your staff addresses (infection date, computer name, operating system, malware "
+         "location, antivirus). Uses Hudson Rock's free endpoints, which need no key.", True,
+         (Field("domains", "Your domains", help="Comma-separated, for example example.com. Only the domain name and "
+                "your own staff addresses are sent."),
+          Field("per_day", "Staff addresses checked per day", kind="int", required=False, min=1, max=1000,
+                default=200, help="Each address is re-checked every 30 days. Addresses: Microsoft 365 users, "
+                "administrators first."),
           _interval(1440)),
          worker="cs-intel", addable=True, hosts=("cavalier.hudsonrock.com",), feed=True,
-         notes=("Free community API of Hudson Rock (an infostealer intelligence company); only the domain name is "
-                "sent, once a day.",
-                "Employee credentials found here are a finding on Alerts (DW-06). Per-account detail needs their "
-                "paid service, or a report you import.")),
+         notes=("Free community endpoints of Hudson Rock (an infostealer intelligence company), no key or sign-up. "
+                "Sent: the domain name once a day and your own staff addresses one at a time, nothing else.",
+                "The free data is limited: no list of accounts for the domain, no site per stolen login, passwords "
+                "masked (and never stored here). An infected staff address is a finding on Alerts (DW-03).")),
 
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,

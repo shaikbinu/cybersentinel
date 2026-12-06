@@ -95,9 +95,10 @@ def test_free_domain_summary_and_finding(db, client, login_as, monkeypatch):
         calls.append(url)
         return 200, json.dumps(HR_DOC).encode()
     monkeypatch.setattr(providers, "http", fake)
-    out = darkweb.run_hr(db, "hudsonrock", {}, ["corp.example"])
+    out = darkweb.run_hr(db, "hudsonrock", {}, ["corp.example"], sleep=lambda s: None, accounts=[])
     assert "3 employee and 117 user" in out and calls == ["https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain=corp.example"]
-    assert darkweb.run_hr(db, "hudsonrock", {}, ["corp.example"]) == "checked in the last 24 hours"
+    darkweb.run_hr(db, "hudsonrock", {}, ["corp.example"], sleep=lambda s: None, accounts=[])
+    assert len(calls) == 1                         # domain summary once a day
     login_as(["soc_analyst"])
     d = client.get("/api/v1/darkweb/detail").json()
     s = d["domains"][0]
@@ -105,3 +106,41 @@ def test_free_domain_summary_and_finding(db, client, login_as, monkeypatch):
     assert s["employee_urls"][1]["url"].endswith("/reset/…") and s["families"][0] == {"name": "Lumma", "count": 2}
     f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["code"] == "DW-06"]
     assert len(f) == 1 and f[0]["severity"] == "high" and f[0]["subject"] == "corp.example"
+
+
+EMAIL_HIT = {"message": "This email address is associated with a computer that was infected by an info-stealer",
+             "total_corporate_services": 5, "total_user_services": 200,
+             "stealers": [{"total_corporate_services": 5, "total_user_services": 200, "date_compromised": "2026-11-20T08:59:11.953Z",
+                           "computer_name": "PC-FIN-07", "operating_system": "Windows 10 (10.0.19045)", "malware_path": "C:\\\\Users\\\\x\\\\a.exe",
+                           "antiviruses": ["Windows Defender"], "ip": "10.20.**.**", "top_passwords": ["a*****9"], "top_logins": ["d***@corp.example"]}]}
+
+
+def test_staff_addresses_checked_one_by_one_without_key(db, client, login_as, monkeypatch):
+    calls = []
+
+    def fake(method, url, headers=None, body=None):
+        calls.append((url, headers))
+        if "search-by-domain" in url:
+            return 200, json.dumps(HR_DOC).encode()
+        if "dana" in url:
+            return 200, json.dumps(EMAIL_HIT).encode()
+        return 200, json.dumps({"message": "This email address is not associated with a computer infected by an info-stealer", "stealers": []}).encode()
+    monkeypatch.setattr(providers, "http", fake)
+    now = datetime.now(UTC)
+    out = darkweb.run_hr(db, "hudsonrock", {"per_day": 2}, ["corp.example"], now=now, sleep=lambda s: None,
+                         accounts=["dana@corp.example", "ian@corp.example", "zoe@corp.example"])
+    assert "2 staff addresses checked, 1 new hits" in out and "1 waiting" in out
+    assert all(h is None for _, h in calls)                              # no key, no headers sent
+    assert [u for u, _ in calls][1] == "https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email=dana%40corp.example"
+    out = darkweb.run_hr(db, "hudsonrock", {"per_day": 2}, ["corp.example"], now=now + timedelta(minutes=1), sleep=lambda s: None,
+                         accounts=["dana@corp.example", "ian@corp.example", "zoe@corp.example"])
+    assert "0 staff addresses checked" in out                            # daily number used up
+    rec = db.query(DarkwebRecord).filter(DarkwebRecord.kind == "stealer_log").one()
+    assert rec.machine == "PC-FIN-07" and rec.severity == "critical" and "a*****9" not in json.dumps(rec.details)
+    login_as(["soc_analyst"])
+    f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["code"] == "DW-03"]
+    assert len(f) == 1 and f[0]["subject"] == "dana@corp.example" and "PC-FIN-07" in f[0]["title"]
+    d = client.get("/api/v1/darkweb/detail").json()
+    assert d["emails_checked"] == 2 and d["tiles"]["stolen_credentials"] == 1
+    r = client.get("/api/v1/darkweb/records?account=dana@corp.example").json()["records"][0]
+    assert r["details"]["os"].startswith("Windows 10") and r["details"]["corporate_logins"] == 5

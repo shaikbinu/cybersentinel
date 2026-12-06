@@ -58,7 +58,7 @@ def detail(p: Principal = Depends(require(READ)), db: Session = Depends(get_db))
 def records(kind: str | None = Query(None, pattern="^(stealer_log|for_sale|breach|mention)$"),
             account: str | None = Query(None, max_length=256), q: str | None = Query(None, max_length=100),
             p: Principal = Depends(require(READ)), db: Session = Depends(get_db)):
-    s = select(DarkwebRecord).where(DarkwebRecord.kind != "domain_summary")
+    s = select(DarkwebRecord).where(DarkwebRecord.kind.not_in(("domain_summary", "email_clean")))
     if kind:
         s = s.where(DarkwebRecord.kind == kind)
     if account is not None:
@@ -107,7 +107,7 @@ def delete_import(import_id: int, request: Request, p: Principal = Depends(requi
 
 @router.get("/export.csv")
 def export(request: Request, p: Principal = Depends(require(READ)), db: Session = Depends(get_db)):
-    rows = db.execute(select(DarkwebRecord).where(DarkwebRecord.kind != "domain_summary")
+    rows = db.execute(select(DarkwebRecord).where(DarkwebRecord.kind.not_in(("domain_summary", "email_clean")))
                       .order_by(DarkwebRecord.account, DarkwebRecord.site_host).limit(100000)).scalars().all()
     buf = io.StringIO()
     w = csv.writer(buf)

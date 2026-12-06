@@ -98,7 +98,8 @@ def _darkweb_findings(db: Session) -> list[dict]:
             other.append(a)
             continue
         when = f", infected {a['latest']:%d %b %Y}" if a["latest"] else ""
-        sites = ", ".join(a["sites"][:3]) + (" …" if len(a["sites"]) > 3 else "")
+        sites = ", ".join(a["sites"][:3]) + (" …" if len(a["sites"]) > 3 else "") if a["sites"] else \
+            "computer " + (", ".join(a["machines"][:2]) or "not named")
         out.append({"code": "DW-03", "severity": a["severity"], "category": "Identity", "source": "Dark web monitoring",
                     "subject": a["subject"], "title": f"Password of {a['subject']} stolen by infostealer malware "
                     f"({sites}{when})", "steps": STEALER_STEPS, "seen": a["latest"], "link": "/darkweb"})
