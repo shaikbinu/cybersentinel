@@ -8,6 +8,20 @@ import { ago, fmtDateTime } from "../time";
 interface Device {
   source: string; label: string; configured: boolean; enabled: boolean; last_success: string | null; last_error: string | null;
   device: { hostname?: string; model?: string; version?: string } | null; address: string | null; unavailable: string[];
+  snapshot?: Snapshot | null;
+}
+interface Snapshot {
+  at: string;
+  health: { cpu: number | null; memory: number | null; sessions: number | null; disk: number | null } | null;
+  ha: { hostname: string; serial: string; priority: number | null }[] | null;
+  ssl_vpn: { user: string; from: string; since: number | string | null; tunnel_ip: string; duration: number | null }[] | null;
+  ipsec: { name: string; peer: string; up: number; total: number; in_bytes: number | null; out_bytes: number | null }[] | null;
+  policies: { id: number; name: string | null; action: string | null; bytes: number; hits: number; sessions: number }[] | null;
+  denied: { sessions: number; sources: Top[]; source_countries: Top[]; destinations: Top[]; services: Top[]; policies: Top[] } | null;
+}
+interface Admin {
+  id: number; ts: string; severity: string; rule_id: string; rule: string; device: string | null; src_ip: string | null;
+  user: string | null; interface: string | null; object: string | null; change: string | null;
 }
 interface Totals { alerts: number; blocked: number; critical: number; high: number }
 interface Rule { source: string; rule_id: string; description: string; level: number; count: number; blocked: number }
@@ -16,7 +30,7 @@ interface Recent {
   id: number; ts: string; source: string; severity: string; level: number; rule_id: string; rule: string;
   device: string | null; src_ip: string | null; flow: string | null; blocked: boolean;
 }
-interface Summary { hours: number; devices: Device[]; totals: Record<string, Totals>; rules: Rule[]; talkers: Talker[]; recent: Recent[] }
+interface Summary { hours: number; devices: Device[]; totals: Record<string, Totals>; rules: Rule[]; talkers: Talker[]; recent: Recent[]; admin?: Admin[] }
 
 const LABEL: Record<string, string> = { fortigate: "FortiGate", clear_ndr: "Clear NDR" };
 
@@ -77,6 +91,109 @@ function DetectionEvents({ source, ruleId, hours }: { source: string; ruleId: st
   );
 }
 
+const bytes = (n: number | null | undefined) => {
+  if (!n) return "0";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${u[i]}`;
+};
+const pct = (n: number | null | undefined) => (n === null || n === undefined ? "n/a" : `${n}%`);
+
+function TopList({ label, rows }: { label: string; rows: Top[] }) {
+  if (!rows.length) return null;
+  return (
+    <div>
+      <h4>{label}</h4>
+      <ol className="mono small">{rows.map((r) => <li key={r.value}>{r.value} <span className="muted">({r.count})</span></li>)}</ol>
+    </div>
+  );
+}
+
+function FirewallDetail({ d }: { d: Device }) {
+  const s = d.snapshot;
+  if (!s) return null;
+  return (
+    <section aria-label={`${d.device?.hostname ?? d.label} detail`}>
+      <h2>{d.device?.hostname ?? d.label} <small className="muted">device state, {ago(s.at)}</small></h2>
+      {s.health && (
+        <div className="tiles" aria-label="Device health">
+          <div className="tile"><div><strong>{pct(s.health.cpu)}</strong><small>CPU</small></div></div>
+          <div className="tile"><div><strong>{pct(s.health.memory)}</strong><small>Memory</small></div></div>
+          <div className="tile"><div><strong>{s.health.sessions ?? "n/a"}</strong><small>Sessions</small></div></div>
+          {s.health.disk !== null && <div className="tile"><div><strong>{pct(s.health.disk)}</strong><small>Disk</small></div></div>}
+          {s.ha && <div className="tile"><div><strong>{s.ha.length}</strong><small>HA peers{s.ha.length ? `: ${s.ha.map((h) => h.hostname).join(", ")}` : ""}</small></div></div>}
+        </div>
+      )}
+
+      {s.denied && (
+        <>
+          <h3>Blocked traffic (last hour, {s.denied.sessions} denied sessions read)</h3>
+          <div className="top-lists">
+            <TopList label="Sources" rows={s.denied.sources} />
+            <TopList label="Source countries" rows={s.denied.source_countries} />
+            <TopList label="Destinations" rows={s.denied.destinations} />
+            <TopList label="Services" rows={s.denied.services} />
+            <TopList label="Policies" rows={s.denied.policies} />
+          </div>
+        </>
+      )}
+
+      {s.policies && s.policies.length > 0 && (
+        <>
+          <h3>Traffic by policy</h3>
+          <div className="table-wrap">
+            <table className="compact" aria-label="Traffic by policy">
+              <thead><tr><th>Policy</th><th>Action</th><th>Traffic</th><th>Hits</th><th>Active sessions</th></tr></thead>
+              <tbody>
+                {s.policies.map((p) => (
+                  <tr key={p.id}><td>#{p.id}{p.name ? ` ${p.name}` : ""}</td><td>{p.action ?? ""}</td><td>{bytes(p.bytes)}</td><td>{p.hits}</td><td>{p.sessions}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {s.ssl_vpn && (
+        <>
+          <h3>SSL VPN users connected now ({s.ssl_vpn.length})</h3>
+          {s.ssl_vpn.length === 0 ? <p className="muted">Nobody connected.</p> : (
+            <div className="table-wrap">
+              <table className="compact" aria-label="SSL VPN sessions">
+                <thead><tr><th>User</th><th>From</th><th>Tunnel address</th><th>Connected for</th></tr></thead>
+                <tbody>
+                  {s.ssl_vpn.map((v, n) => (
+                    <tr key={n}><td className="mono small">{v.user}</td><td className="mono small">{v.from}</td><td className="mono small">{v.tunnel_ip}</td>
+                      <td>{v.duration ? `${Math.round(v.duration / 60)} min` : ""}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {s.ipsec && s.ipsec.length > 0 && (
+        <>
+          <h3>IPsec tunnels</h3>
+          <div className="table-wrap">
+            <table className="compact" aria-label="IPsec tunnels">
+              <thead><tr><th>Tunnel</th><th>Peer</th><th>Status</th><th>In</th><th>Out</th></tr></thead>
+              <tbody>
+                {s.ipsec.map((t) => (
+                  <tr key={t.name}><td>{t.name}</td><td className="mono small">{t.peer}</td>
+                    <td>{t.total === 0 ? "n/a" : t.up === t.total ? <span className="pill good">Up</span> : t.up === 0 ? <span className="pill bad">Down</span> : <span className="pill warn">{t.up} of {t.total} up</span>}</td>
+                    <td>{bytes(t.in_bytes)}</td><td>{bytes(t.out_bytes)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function deviceState(d: Device): { cls: string; text: string } {
   if (!d.configured || !d.enabled) return { cls: "", text: d.configured ? "Switched off" : "Not configured (Integrations page)" };
   if (d.last_error) return { cls: "status-down", text: `Error: ${d.last_error}` };
@@ -130,6 +247,29 @@ export function Network() {
               );
             })}
           </div>
+
+          {data.devices.filter((d) => d.snapshot).map((d) => <FirewallDetail key={d.source} d={d} />)}
+
+          {data.admin && data.admin.length > 0 && (
+            <>
+              <h2>Administrator activity</h2>
+              <div className="table-wrap">
+                <table className="compact" aria-label="Administrator activity">
+                  <thead><tr><th>Time</th><th>Event</th><th>Administrator</th><th>From</th><th>Via</th><th>Change</th></tr></thead>
+                  <tbody>
+                    {data.admin.map((a) => (
+                      <tr key={a.id}>
+                        <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                        <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> {a.rule}</td>
+                        <td className="mono small">{a.user ?? ""}</td><td className="mono small">{a.src_ip ?? ""}</td>
+                        <td>{a.interface ?? ""}</td><td className="small">{[a.object, a.change].filter(Boolean).join(": ")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
 
           <h2>Busiest source addresses</h2>
           {data.talkers.length === 0 ? <p className="muted">No network events in the window.</p> : (

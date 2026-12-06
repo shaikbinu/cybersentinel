@@ -254,7 +254,12 @@ describe("console", () => {
         hours: 24,
         devices: [
           { source: "fortigate", label: "FortiGate", configured: true, enabled: true, last_success: t, last_error: null,
-            device: { hostname: "ATH-FW-01", model: "FortiGate", version: "v7.4.14" }, address: "172.16.101.2:8443", unavailable: ["anomaly"] },
+            device: { hostname: "ATH-FW-01", model: "FortiGate", version: "v7.4.14" }, address: "172.16.101.2:8443", unavailable: ["anomaly"],
+            snapshot: { at: t, health: { cpu: 7, memory: 41, sessions: 1532, disk: null }, ha: null,
+              ssl_vpn: [{ user: "j.doe", from: "94.200.1.1", since: null, tunnel_ip: "10.212.133.5", duration: 600 }],
+              ipsec: [{ name: "to-DR", peer: "94.200.2.2", up: 1, total: 2, in_bytes: 2048, out_bytes: 0 }],
+              policies: [{ id: 3, name: "LAN-to-WAN", action: "accept", bytes: 5000, hits: 9, sessions: 2 }],
+              denied: { sessions: 2, sources: [{ value: "185.220.101.3", count: 2 }], source_countries: [], destinations: [], services: [], policies: [] } } },
           { source: "clear_ndr", label: "Clear NDR", configured: false, enabled: false, last_success: null, last_error: null, device: null, address: null, unavailable: [] },
         ],
         totals: { fortigate: { alerts: 12, blocked: 11, critical: 0, high: 1 } },
@@ -262,6 +267,8 @@ describe("console", () => {
         talkers: [{ ip: "45.88.186.7", count: 4, blocked: 4, last: t, sources: ["fortigate"], listed_by: "Spamhaus DROP" }],
         recent: [{ id: 1, ts: t, source: "fortigate", severity: "medium", level: 6, rule_id: "fgt-ips-1", rule: "IPS: Port.Scan (dropped)",
           device: "ATH-FW-01", src_ip: "45.88.186.7", flow: "45.88.186.7 -> 172.16.101.10:443", blocked: true }],
+        admin: [{ id: 9, ts: t, severity: "medium", rule_id: "fgt-config-change", rule: "FortiGate configuration changed: firewall.policy (12)",
+          device: "ATH-FW-01", src_ip: "172.16.30.5", user: "admin", interface: "GUI", object: "12", change: "action[accept->deny]" }],
       } }),
     };
     window.history.pushState({}, "", "/network");
@@ -283,6 +290,11 @@ describe("console", () => {
     const det = await screen.findByLabelText("Detection details");
     expect(det).toHaveTextContent("11 from 4 source address(es)");
     expect(det).toHaveTextContent("Netherlands (11)");
+    expect(screen.getByRole("table", { name: "Traffic by policy" })).toHaveTextContent("#3 LAN-to-WAN");
+    expect(screen.getByRole("table", { name: "SSL VPN sessions" })).toHaveTextContent("j.doe");
+    expect(screen.getByRole("table", { name: "IPsec tunnels" })).toHaveTextContent("1 of 2 up");
+    expect(screen.getByRole("table", { name: "Administrator activity" })).toHaveTextContent("action[accept->deny]");
+    expect(screen.getByLabelText("Device health")).toHaveTextContent("41%");
     expect(screen.getByRole("table", { name: "Latest events of this detection" })).toHaveTextContent("172.16.101.10:443");
   });
 
