@@ -103,12 +103,12 @@ describe("console", () => {
 
   it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "reports.read"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/endpoints");
+    window.history.pushState({}, "", "/reports");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Endpoint Security" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Reports" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -349,6 +349,32 @@ describe("console", () => {
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));
     expect(exposed).toHaveTextContent("password in clear text");
+  });
+
+  it("shows SentinelOne activity, agents and coverage on Endpoint Security", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/endpoints/summary": () => ({ status: 200, body: {
+        days: 30, threats: [],
+        coverage: { both: 1, wazuh_only: ["srv-db"], sentinelone_only: [] },
+        connectors: [
+          { source: "wazuh", label: "Wazuh", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, agents_updated: t, threats: null, threats_last_pass: null, new_last_pass: null, console: null },
+          { source: "sentinelone", label: "SentinelOne", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 1, active: 1, stale: 0, agents_updated: t, threats: 0, threats_last_pass: 0, new_last_pass: 0, console: "https://x.sentinelone.net" }],
+        agents: [
+          { source: "wazuh", name: "srv-db", ip: "172.16.30.5", os: "Ubuntu 24.04", status: "active", version: "4.14.1", groups: ["default"], last_seen: t, stale: false },
+          { source: "sentinelone", name: "PC-01", ip: "172.16.40.9", os: "Windows 11", status: "active", version: "24.1", groups: ["Default site"], last_seen: t, stale: false }],
+      } }),
+    };
+    window.history.pushState({}, "", "/endpoints");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Endpoint Security" })).toBeInTheDocument();
+    expect(await screen.findByLabelText("Endpoint connectors")).toHaveTextContent("0 threat(s) in 30 days; last pass read 0");
+    expect(screen.getByText(/SentinelOne reported no threats/)).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Source"), "sentinelone");
+    const agents = screen.getByRole("table", { name: "Agents" });
+    expect(agents).toHaveTextContent("PC-01");
+    expect(agents).not.toHaveTextContent("srv-db");
   });
 
   it("lists threats and findings on Alerts and opens a threat with its evidence", async () => {

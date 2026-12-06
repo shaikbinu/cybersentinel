@@ -10,6 +10,7 @@ import { Incidents } from "./pages/Incidents";
 import { Integrations } from "./pages/Integrations";
 import { Identity } from "./pages/Identity";
 import { Intel } from "./pages/Intel";
+import { Endpoints } from "./pages/Endpoints";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
 import { Overview, PlatformHealth } from "./pages/Overview";
@@ -26,6 +27,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/incidents": Incidents,
   "/intel": Intel,
   "/network": Network,
+  "/endpoints": Endpoints,
   "/identity": Identity,
   "/ai": AiAnalyst,
   "/integrations": Integrations,
