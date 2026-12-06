@@ -60,7 +60,13 @@ def test_free_mode_sends_only_own_addresses_within_the_limit(db, monkeypatch):
         calls.append(url)
         return 200, json.dumps(LEAK if "carol" in url else CLEAN).encode()
     monkeypatch.setattr(providers, "http", http)
+    from cybersentinel.models import Integration
+    db.add(Integration(name="xposedornot", template="xposedornot", enabled=True, settings={"domains": "corp.example", "per_day": 2},
+                       secret_fields=[], updated_at=NOW, updated_by="t"))
+    db.commit()
     msg = exposure.run(db, "xposedornot", "xposedornot", {}, {"domains": "corp.example", "per_day": 2}, now=NOW, sleep=lambda s: None)
+    cov = exposure.coverage(db, now=NOW)[0]
+    assert cov["known_accounts"] == 3 and cov["checked"] == 2 and cov["waiting"] == 1 and cov["days_to_finish"] == 1 and cov["mode"] == "per account"
     assert msg.startswith("2 accounts checked") and "1 waiting" in msg
     assert "admin%40corp.example" in calls[0]                     # administrators first
     assert not any("partner.example" in c for c in calls)       # never another domain
@@ -100,6 +106,7 @@ def test_findings_and_identity_page(db, client, login_as):
     f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["source"] == "Dark web monitoring"]
     assert len(f) == 1 and f[0]["code"] == "DW-01" and f[0]["subject"] == "carol@corp.example" and "ExampleLeak" in f[0]["title"]
     e = client.get("/api/v1/identity/exposure").json()
+    assert len(e["checked_accounts"]) == 3 and e["checked_accounts"][-1]["exposed"] is False and e["checked_accounts"][0]["next_check"]
     assert e["checked"] == 3 and e["exposed"] == 2 and [a["account"] for a in e["accounts"]] == ["carol@corp.example", "erin@corp.example"]
 
 

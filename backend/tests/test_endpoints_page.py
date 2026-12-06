@@ -69,3 +69,32 @@ def test_every_sentinelone_threat_opens_a_high_incident(db, client, login_as):
     login_as(["soc_analyst"])
     d = client.get("/api/v1/endpoints/summary").json()
     assert d["open_incidents"][0]["code"] == "EP-05" and d["top_alerts"][0]["host"] == "WS-9"
+
+
+def test_endpoint_monitoring_findings(db, client, login_as):
+    from cybersentinel.connectors import sentinelone as s1
+    from cybersentinel.models import Alert
+    from cybersentinel.routers.endpoints import endpoint_findings
+    now = datetime.now(UTC)
+    old = now - timedelta(days=20)
+    assert s1.agent_details({"machineType": "Server", "mitigationMode": "detect", "operationalState": "na"})["mitigation_mode"] == "detect"
+    rows = [("sentinelone", "s1", "SRV-APP", "Windows Server 2019 Standard", "25.1.4", "10.0.0.10", now, {"machine_type": "server", "mitigation_mode": "detect"}),
+            ("sentinelone", "s2", "PC-01", "Windows 11 Pro", "24.2.1", "10.0.0.11", old, {"machine_type": "laptop"}),
+            ("sentinelone", "s3", "SRV-OLD", "Windows Server 2016", "25.1.4", "10.0.0.12", old, {"machine_type": "server"}),
+            ("wazuh", "w1", "DC01", "Microsoft Windows Server 2019", "Wazuh v4.14.1", "10.0.0.2", old, {})]
+    for src, ext, name, os_, ver, ip, seen, det in rows:
+        db.add(Endpoint(source=src, external_id=ext, name=name, status="disconnected" if src == "wazuh" else "active", os=os_, version=ver,
+                        ip=ip, groups=[], last_seen=seen, updated_at=now, details=det))
+    ad.save_computers(db, [{"name": "dc01.corp.example", "dn": "CN=DC01,DC=corp", "uac": 532480, "primary_group": 516, "os": "Windows Server", "last_logon": now}])
+    db.add(Alert(source="fortigate", external_id="f1", ts=now, severity="medium", level=5, rule_id="x", rule_description="x",
+                 rule_groups=[], mitre_ids=[], mitre_tactics=[], src_ip="10.0.0.99", raw={}))
+    db.commit()
+    f = endpoint_findings(db, now)
+    codes = {(x["code"], x["subject"]) for x in f}
+    assert ("EP-07", "SRV-APP") in codes                  # Detect only
+    assert ("EP-08", "SRV-OLD") in codes and ("EP-08", "DC01") in codes and ("EP-10", "DC01") in codes
+    assert ("EP-09", "1 workstation(s)") in codes and ("EP-11", "1 address(es)") in codes
+    assert any(x["code"] == "EP-12" and "behind" in x["title"] for x in f)
+    assert next(x for x in f if x["code"] == "EP-10")["severity"] == "high"
+    login_as(["soc_analyst"])
+    assert {"EP-07", "EP-08", "EP-10"} <= {x["code"] for x in client.get("/api/v1/alerts/queue").json()["findings"]}

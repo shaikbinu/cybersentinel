@@ -78,11 +78,12 @@ EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed 
 def _edr_findings(db: Session) -> list[dict]:
     """EP-06: a computer in use (AD logon or Wazuh agent in the last 30 days) without SentinelOne (high, SB 6 Dec)."""
     from ..rulebook import THREATS
-    from .endpoints import missing_edr
+    from .endpoints import endpoint_findings, missing_edr
     steps = " ".join(THREATS["EP-06"][2])
-    return [{"code": "EP-06", "severity": "high", "category": "Endpoint", "source": "SentinelOne coverage",
-             "subject": m["name"], "title": f"No SentinelOne agent on {m['name']} (in use: {m['why']})",
-             "steps": steps, "seen": m["seen"], "link": "/endpoints"} for m in missing_edr(db)]
+    missing = [{"code": "EP-06", "severity": "high", "category": "Endpoint", "source": "SentinelOne coverage",
+                "subject": m["name"], "title": f"No SentinelOne agent on {m['name']} (in use: {m['why']})",
+                "steps": steps, "seen": m["seen"], "link": "/endpoints"} for m in missing_edr(db)]
+    return missing + endpoint_findings(db)
 
 
 def _exposure_findings(db: Session) -> list[dict]:

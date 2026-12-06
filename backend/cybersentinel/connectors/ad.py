@@ -613,7 +613,8 @@ def save_computers(db: Session, computers: list[dict]) -> None:
         seen.add(dn)
         dns = (c.get("name") or "")[:256]
         db.add(AdComputer(dn=dn, name=dns.split(".")[0].lower()[:128], dns=dns or None, os=(c.get("os") or "")[:128]
-                          or None, enabled=ad_checks._enabled(c), last_logon=c.get("last_logon"), updated_at=now))
+                          or None, enabled=ad_checks._enabled(c), last_logon=c.get("last_logon"), updated_at=now,
+                          is_dc=c.get("primary_group") == 516 or bool(c.get("uac", 0) & 0x2000)))
 
 
 def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAssessment:

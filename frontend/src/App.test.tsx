@@ -318,6 +318,8 @@ describe("console", () => {
           flagged_successes: 1, failed: 40, accounts_signed_in: 900, admin_changes: 4 },
           trend: [{ day: "2026-12-05", failed: 30, flagged: 1 }, { day: "2026-12-06", failed: 10, flagged: 0 }],
           gaps: [{ key: "admin_mfa", status: "fail", severity: "high", text: "1 administrator(s) not registered for MFA", steps: null }] },
+        activity: { state: "no_permission", message: "401" },
+        mail_share: [{ id: 9, ts: t, severity: "critical", rule_id: "m365-mail-fwd-ext", rule: "Inbox rule forwards mail outside the organisation: bob@corp.example to x@evil.example", user: "bob@corp.example", src_ip: "203.0.113.9", kind: "Mailbox" }],
       } }),
       "GET /api/v1/identity/failed-signins": () => ({ status: 200, body: { days: 7, rows: [
         { id: 1, ts: t, account: "info@corp.example", src_ip: "185.220.101.4", country: "NL", city: "Amsterdam", reason: "wrong password", error_code: 50126,
@@ -330,6 +332,8 @@ describe("console", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { name: "M365 Security" })).toBeInTheDocument();
     const kpis = await screen.findByLabelText("M365 summary");
+    expect(screen.getByText(/ActivityFeed.Read/)).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Mailbox and SharePoint alerts" })).toHaveTextContent("x@evil.example");
     expect(kpis).toHaveTextContent("Accounts under attack2");
     expect(kpis).toHaveTextContent("90%");
     expect(screen.getByLabelText("Posture gaps")).toHaveTextContent("1 administrator(s) not registered for MFA");
@@ -368,7 +372,7 @@ describe("console", () => {
     const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));
-    expect(exposed).toHaveTextContent("password in clear text");
+    expect(exposed).toHaveTextContent("exposed, in clear text");
     expect(within(screen.getByRole("navigation")).getByRole("link", { name: /Dark Web Monitoring/ })).toBeInTheDocument();
   });
 

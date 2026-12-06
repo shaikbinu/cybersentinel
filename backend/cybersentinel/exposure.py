@@ -278,3 +278,43 @@ def summary(db: Session) -> dict:
     checked = db.execute(select(func.count(func.distinct(ExposedAccount.account)))).scalar_one()
     last = db.execute(select(func.max(ExposedAccount.checked_at))).scalar()
     return {"checked": checked, "exposed": exposed_count(db), "last_check": last}
+
+
+def coverage(db: Session, now: datetime | None = None) -> list[dict]:
+    """Per exposure integration: which domains, how many own accounts are known, how many were checked, how many
+    still wait for the daily limit, and when the backlog is done (free mode checks a set number a day)."""
+    import math
+
+    from . import integrations as ig
+    now = now or datetime.now(UTC)
+    out = []
+    for r in ig.added(db):
+        if r.template not in KINDS:
+            continue
+        st = ig.settings(db, r.name)
+        doms = domains(st)
+        keyed = "api_key" in (r.secret_fields or []) or r.template == "hibp"
+        cands = candidates(db, doms) if doms else []
+        rows = {a: t for a, t in db.execute(select(ExposedAccount.account, ExposedAccount.checked_at)
+                                            .where(ExposedAccount.source == r.name)).all()}
+        checked = sum(1 for a in cands if a in rows) if not keyed else len(rows)
+        waiting = 0 if keyed else len(cands) - checked
+        per_day = min(FREE_PER_DAY_MAX, max(1, int(st.get("per_day") or 20)))
+        out.append({
+            "name": r.name, "label": r.label or ig.BY_NAME[r.template].label, "enabled": r.enabled,
+            "mode": "domain" if keyed else "per account", "domains": doms, "known_accounts": len(cands),
+            "checked": checked, "waiting": waiting, "per_day": None if keyed else per_day,
+            "checked_24h": _checked_since(db, r.name, now - timedelta(days=1)),
+            "days_to_finish": 0 if keyed or not waiting else math.ceil(waiting / per_day),
+            "exposed": exposed_count(db, r.name), "next_recheck": min(rows.values(), default=None) and
+            min(rows.values()) + (DOMAIN_EVERY if keyed else RECHECK)})
+    return out
+
+
+def checked_accounts(db: Session, limit: int = 5000) -> list[dict]:
+    """Every checked account (exposed or not) with its last check and next re-check."""
+    rows = db.execute(select(ExposedAccount).order_by(ExposedAccount.exposed.desc(), ExposedAccount.account)
+                      .limit(limit)).scalars().all()
+    return [{"account": r.account, "source": r.source, "exposed": r.exposed, "breaches": len(r.breaches or []),
+             "severity": severity(r.breaches or []) if r.exposed else None, "checked_at": r.checked_at,
+             "next_check": r.checked_at + RECHECK} for r in rows]

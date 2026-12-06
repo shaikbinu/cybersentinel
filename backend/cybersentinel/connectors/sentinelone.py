@@ -181,6 +181,17 @@ def read_threats(base: str, token: str, since: datetime, path: str = "/threats")
     return out
 
 
+def agent_details(a: dict) -> dict:
+    """Protection state of one agent (kept for Endpoint Security findings). Pure function."""
+    return {"machine_type": clean(a.get("machineType"), 16).lower() or None,
+            "mitigation_mode": clean(a.get("mitigationMode"), 16).lower() or None,
+            "operational_state": clean(a.get("operationalState"), 32).lower() or None,
+            "pending_uninstall": bool(a.get("isPendingUninstall")), "uninstalled": bool(a.get("isUninstalled")),
+            "infected": bool(a.get("infected")), "up_to_date": a.get("isUpToDate"),
+            "network": clean(a.get("networkStatus"), 16).lower() or None,
+            "decommissioned": bool(a.get("isDecommissioned"))}
+
+
 def pull_agents(db: Session, base: str, token: str) -> int:
     now = datetime.now(UTC)
     count, cursor = 0, None
@@ -196,7 +207,8 @@ def pull_agents(db: Session, base: str, token: str) -> int:
                    "status": "active" if a.get("isActive") else clean(a.get("networkStatus"), 32) or "disconnected",
                    "version": clean(a.get("agentVersion"), 64) or None,
                    "groups": [g for g in (clean(a.get("siteName"), 64), clean(a.get("groupName"), 64)) if g],
-                   "last_seen": _ts(a.get("lastActiveDate")) if a.get("lastActiveDate") else None, "updated_at": now}
+                   "last_seen": _ts(a.get("lastActiveDate")) if a.get("lastActiveDate") else None, "updated_at": now,
+                   "details": agent_details(a)}
             stmt = insert(Endpoint).values(row)
             changes = {k: stmt.excluded[k] for k in row if k not in ("source", "external_id")}
             db.execute(stmt.on_conflict_do_update(index_elements=["source", "external_id"], set_=changes))

@@ -252,6 +252,7 @@ class Endpoint(Base):
     groups: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    details: Mapped[dict] = mapped_column(JSONB, default=dict)   # SentinelOne: mode, state, machine type
 
 
 class AdComputer(Base):
@@ -266,6 +267,7 @@ class AdComputer(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_logon: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    is_dc: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class ConnectorStatus(Base):
