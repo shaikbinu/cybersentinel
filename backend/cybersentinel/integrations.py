@@ -254,7 +254,7 @@ CATALOGUE: tuple[Kind, ...] = (
           Field("org_addresses", "Organisation internet addresses (optional)", required=False,
                 help="Your offices' public addresses or networks, comma-separated (for example 203.0.113.10, "
                      "198.51.100.0/28). A successful sign-in from them is normal. Addresses that 5 or more accounts "
-                     "sign in from are also learned automatically and listed on Identity Security."),
+                     "sign in from are also learned automatically and listed on M365 Security."),
           Field("never_use_accounts", "Emergency (never-use) accounts", required=False,
                 default="emergency, breakglass, break-glass, break.glass",
                 help="Accounts that should never sign in (break-glass): full addresses, or words in the account "
@@ -269,7 +269,7 @@ CATALOGUE: tuple[Kind, ...] = (
                 "failures from a new address, from a spraying address, with a risk detection, or from a new country), "
                 "slow attempts on one account over 24 hours, emergency-account use, and directory changes (admin roles, "
                 "app consents and secrets, Conditional Access, MFA methods, guests). "
-                "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on Identity Security.",
+                "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on M365 Security.",
                 "Requests go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
                 "after approval under Internet access. Nothing is changed in the tenant.")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,

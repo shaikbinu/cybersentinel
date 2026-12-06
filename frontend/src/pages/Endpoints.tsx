@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { Bars } from "../components/Bars";
 import { ago, fmtDateTime } from "../time";
 
 // Endpoint Security: Wazuh and SentinelOne agents (health, versions, coverage), coverage against Active Directory,
@@ -35,24 +36,6 @@ const STATE = { connected: "status-ok", degraded: "status-degraded", not_connect
 const LABEL: Record<string, string> = { wazuh: "Wazuh", sentinelone: "SentinelOne" };
 const KIND: Record<string, string> = { offline: "Offline", duplicate: "Duplicate host name", no_address: "No network address" };
 const n = (v: number | null | undefined) => (v === null || v === undefined ? "not readable" : String(v));
-
-function Bars({ label, rows }: { label: string; rows: Top[] }) {
-  const max = Math.max(1, ...rows.map((r) => r.count));
-  return (
-    <div>
-      <h4>{label}</h4>
-      <ul className="bars" aria-label={label}>
-        {rows.map((r) => (
-          <li key={r.value}>
-            <span className="bar-label" title={r.value}>{r.value}</span>
-            <span className="bar-count">{r.count}</span>
-            <span className="bar-track" aria-hidden="true"><span className="bar-fill" style={{ display: "block", width: `${(100 * r.count) / max}%` }} /></span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
 
 function ConsoleReport({ r, starError }: { r: Reported | null | undefined; starError?: string | null }) {
   if (!r) return <small>Console totals: after the next hourly check</small>;

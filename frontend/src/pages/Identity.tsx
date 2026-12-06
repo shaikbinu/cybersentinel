@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { Bars, type DayPoint, SigninTrend } from "../components/Bars";
 import { ago, fmtDateTime } from "../time";
 
-// Identity Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
+// M365 Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
 
 interface Check { key: string; status: "pass" | "warn" | "fail"; text: string; steps: string | null }
 interface FailedRow {
@@ -29,6 +30,12 @@ interface Summary {
   };
   organisation_addresses: { address: string; accounts: number | null; source: string }[];
   failed_signins: { total: number; addresses: number; accounts: number; top_countries: Top[]; top_accounts: Top[] };
+  dashboard?: {
+    tiles: { attacked_accounts: number; accounts_5_failures: number; mfa_coverage: number | null; users: number | null; without_mfa: number | null;
+      risky_signins: number; risk_detections: number; flagged_successes: number; failed: number; accounts_signed_in: number; admin_changes: number };
+    trend: DayPoint[];
+    gaps: { key: string; status: "fail" | "warn"; severity: string; text: string; steps: string | null }[];
+  };
   recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
 }
 
@@ -50,7 +57,7 @@ export function Identity() {
 
   return (
     <>
-      <h1>Identity Security</h1>
+      <h1>M365 Security</h1>
       <p className="muted small">Microsoft 365 / Entra ID, read-only through Microsoft Graph: identity posture every six hours, security alerts and sign-in activity every two minutes.</p>
       {error && <p role="alert" className="error">{error}</p>}
       {d && !d.configured && (
@@ -68,6 +75,36 @@ export function Identity() {
               </div>
             </div>
           </div>
+
+          {d.dashboard && (
+            <section aria-label="M365 overview">
+              <div className="kpis" aria-label="M365 summary">
+                <div className={`kpi${d.dashboard.tiles.attacked_accounts ? "" : " kpi-off"}`}><span className="kpi-label">Accounts under attack</span><span className="kpi-value">{d.dashboard.tiles.attacked_accounts}</span><span className="kpi-sub">open incidents; {d.dashboard.tiles.accounts_5_failures} accounts with 5+ failures</span></div>
+                <div className="kpi"><span className="kpi-label">MFA coverage</span><span className="kpi-value">{d.dashboard.tiles.mfa_coverage === null ? "n/a" : `${d.dashboard.tiles.mfa_coverage}%`}</span><span className="kpi-sub">{d.dashboard.tiles.without_mfa ?? "?"} of {d.dashboard.tiles.users ?? "?"} users without MFA</span></div>
+                <div className={`kpi${d.dashboard.tiles.risky_signins ? "" : " kpi-off"}`}><span className="kpi-label">Risky sign-ins</span><span className="kpi-value">{d.dashboard.tiles.risky_signins}</span><span className="kpi-sub">{d.dashboard.tiles.flagged_successes} flagged successes, {d.dashboard.tiles.risk_detections} Entra risk detections</span></div>
+                <div className="kpi"><span className="kpi-label">Failed sign-ins</span><span className="kpi-value">{d.dashboard.tiles.failed}</span><span className="kpi-sub">{d.dashboard.tiles.accounts_signed_in} accounts signed in successfully</span></div>
+                <div className={`kpi${d.dashboard.tiles.admin_changes ? "" : " kpi-off"}`}><span className="kpi-label">Admin changes</span><span className="kpi-value">{d.dashboard.tiles.admin_changes}</span><span className="kpi-sub">roles, apps, Conditional Access, MFA</span></div>
+              </div>
+              <div className="two-col">
+                <div>
+                  <h3>Sign-ins per day ({d.days} days)</h3>
+                  <SigninTrend points={d.dashboard.trend} />
+                </div>
+                <div>
+                  <h3>Posture gaps</h3>
+                  {d.dashboard.gaps.length === 0 ? <p className="muted">None: every check passes.</p> : (
+                    <ul className="gap-list" aria-label="Posture gaps">
+                      {d.dashboard.gaps.map((g) => <li key={g.key}><span className={`sev sev-${g.severity}`}>{g.severity}</span> <span>{g.text}</span></li>)}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              <div className="two-col">
+                <Bars label="Top attacking countries (failed sign-ins)" rows={d.failed_signins.top_countries} />
+                <Bars label="Most targeted accounts" rows={d.failed_signins.top_accounts} onPick={setFilter} />
+              </div>
+            </section>
+          )}
 
           <h2>Posture {d.posture_at && <small className="muted">checked {ago(d.posture_at)}</small>}</h2>
           {d.checks.length === 0 ? <p className="muted">No posture snapshot yet (taken every six hours).</p> : (

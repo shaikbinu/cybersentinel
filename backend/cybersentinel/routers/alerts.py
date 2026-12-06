@@ -71,7 +71,7 @@ def _findings(db: Session) -> list[dict]:
 
 EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed since the breach, and make sure the "
                   "account uses MFA. Ask the user whether they reused this password on other sites and change it "
-                  "there too. Check its recent sign-ins on Identity Security for addresses or countries it does not "
+                  "there too. Check its recent sign-ins on M365 Security for addresses or countries it does not "
                   "normally use.")
 
 
@@ -91,7 +91,7 @@ def _exposure_findings(db: Session) -> list[dict]:
     out = []
     for a in exposure.accounts(db):
         if a["severity"] == "low":
-            continue   # only an address, name or phone number leaked: shown on Identity Security, not here
+            continue   # only an address, name or phone number leaked: shown on Dark Web Monitoring, not here
         names = [b["name"] for b in a["breaches"]]
         how = "exposed in clear or easy to crack" if a["severity"] == "high" else "exposed (hashed)"
         title = (f"Password of {a['account']} {how}: {len(names)} breach(es), "
@@ -99,7 +99,7 @@ def _exposure_findings(db: Session) -> list[dict]:
                  + (f" (latest {a['latest'][:4]})" if a["latest"] else ""))
         out.append({"code": "DW-01" if a["severity"] == "high" else "DW-02", "severity": a["severity"],
                     "category": "Identity", "source": "Dark web monitoring", "subject": a["account"],
-                    "title": title, "steps": EXPOSURE_STEPS, "seen": a["first_seen"], "link": "/identity"})
+                    "title": title, "steps": EXPOSURE_STEPS, "seen": a["first_seen"], "link": "/darkweb"})
     return out
 
 

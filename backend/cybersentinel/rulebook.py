@@ -8,7 +8,7 @@ THREATS = {
               "MFA, one correct guess is a full takeover.",
               ["Check that the account has MFA registered; if not, help the user register it today.",
                "If the account is a shared mailbox or service account, block its sign-in instead.",
-               "Require MFA for everyone and block legacy authentication (Identity Security, the first two fixes)."]),
+               "Require MFA for everyone and block legacy authentication (M365 Security, the first two fixes)."]),
     "ID-02": ("Suspicious Microsoft 365 sign-in",
               "A sign-in to this account succeeded in a way that does not fit the account: after attempts on it, "
               "from a spraying address, with a Microsoft risk detection, from a new country, or by an administrator "

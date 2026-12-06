@@ -1,5 +1,5 @@
 # ruff: noqa: E501  (test data)
-"""Module 8: Microsoft 365 / Entra ID connector (read-only Microsoft Graph), its card and the Identity Security page."""
+"""Module 8: Microsoft 365 / Entra ID connector (read-only Microsoft Graph), its card and the M365 Security page."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -423,5 +423,8 @@ def test_alerts_queue_threats_findings_and_detail(db, client, login_as):
     d = client.get(f"/api/v1/incidents/{inc.id}").json()
     assert d["about"]["code"] == "ID-01" and d["about"]["steps"] and sorted(d["facts"]["countries"]) == ["BR", "FR", "US"]
     assert d["facts"]["addresses"][0].startswith("45.9.20.")
+    dash = client.get("/api/v1/identity/summary").json()["dashboard"]
+    assert dash["tiles"]["attacked_accounts"] == 1 and dash["tiles"]["failed"] == 3 and dash["tiles"]["mfa_coverage"] == 60
+    assert len(dash["trend"]) == 7 and sum(d["failed"] for d in dash["trend"]) == 3 and dash["gaps"][0]["severity"] == "high"
     s = client.get("/api/v1/identity/summary").json()["analytics"]
     assert s["failed"] == 3 and s["top_users"][0]["account"] == "victim@corp.example" and s["top_users"][0]["failed_from"] == 3

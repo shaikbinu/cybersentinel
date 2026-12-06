@@ -17,6 +17,8 @@ interface Queue { counts: Record<string, number>; threats: Threat[]; findings: F
 const STATUS: Record<string, string> = { new: "Open", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive" };
 type Tab = "threats" | "findings" | "alerts";
 
+const PAGE: Record<string, string> = { "/ad": "Active Directory", "/identity": "M365 Security", "/endpoints": "Endpoint Security", "/darkweb": "Dark Web Monitoring" };
+
 export function Alerts() {
   const nav = useNavigate();
   const [tab, setTab] = useState<Tab>("threats");
@@ -128,7 +130,7 @@ export function Alerts() {
                         {openFinding === key && (
                           <tr><td colSpan={6}>
                             {f.steps ? <p><strong>How to fix:</strong> {f.steps}</p> : null}
-                            <a href={f.link} onClick={(e) => { e.preventDefault(); nav(f.link); }}>Open {f.source === "Active Directory" ? "Active Directory" : "Identity Security"}</a>
+                            <a href={f.link} onClick={(e) => { e.preventDefault(); nav(f.link); }}>Open {PAGE[f.link] ?? "details"}</a>
                           </td></tr>
                         )}
                       </Fragment>

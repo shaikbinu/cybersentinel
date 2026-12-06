@@ -306,7 +306,7 @@ def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                           agent_name="Microsoft 365", title=f"Password spraying from {ip} against {len(users)} "
                                                             "Microsoft 365 accounts",
                           summary=f"Correlation: {len(rs)} failed sign-ins from {ip} for {len(users)} different "
-                                  "accounts within 30 minutes. Check the Identity Security page for any successful "
+                                  "accounts within 30 minutes. Check the M365 Security page for any successful "
                                   "sign-in from this address.", alerts=rs)
     for user, rs in by_user.items():
         ips = {a.src_ip for a in rs if a.src_ip}

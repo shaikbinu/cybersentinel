@@ -14,7 +14,7 @@ an address that failed for 5+ different accounts (spraying), with an Entra ID ri
 for that account. A success from one of the organisation's own addresses (learned: 5+ accounts signed in from it in
 30 days, or on the allow-list on the card) is never an alert. At most one alert per account, address and day.
 Every six hours: an identity posture snapshot (MFA registration, security defaults,
-Conditional Access, Global Administrators) for the Identity Security page. User names are kept in the alert data,
+Conditional Access, Global Administrators) for the M365 Security page. User names are kept in the alert data,
 never in titles. Nothing is ever changed in the tenant.
 
 The tenant is on the internet: requests go through the egress proxy, to login.microsoftonline.com and

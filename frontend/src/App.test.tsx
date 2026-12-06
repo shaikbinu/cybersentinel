@@ -298,7 +298,7 @@ describe("console", () => {
     expect(screen.getByRole("table", { name: "Latest events of this detection" })).toHaveTextContent("172.16.101.10:443");
   });
 
-  it("shows Microsoft 365 posture and sign-in activity on Identity Security", async () => {
+  it("shows Microsoft 365 posture and sign-in activity on M365 Security", async () => {
     const t = new Date(now).toISOString();
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
@@ -314,6 +314,10 @@ describe("console", () => {
         days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
         failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
         recent: [],
+        dashboard: { tiles: { attacked_accounts: 2, accounts_5_failures: 3, mfa_coverage: 90, users: 10, without_mfa: 1, risky_signins: 1, risk_detections: 0,
+          flagged_successes: 1, failed: 40, accounts_signed_in: 900, admin_changes: 4 },
+          trend: [{ day: "2026-12-05", failed: 30, flagged: 1 }, { day: "2026-12-06", failed: 10, flagged: 0 }],
+          gaps: [{ key: "admin_mfa", status: "fail", severity: "high", text: "1 administrator(s) not registered for MFA", steps: null }] },
       } }),
       "GET /api/v1/identity/failed-signins": () => ({ status: 200, body: { days: 7, rows: [
         { id: 1, ts: t, account: "info@corp.example", src_ip: "185.220.101.4", country: "NL", city: "Amsterdam", reason: "wrong password", error_code: 50126,
@@ -324,7 +328,13 @@ describe("console", () => {
     };
     window.history.pushState({}, "", "/identity");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Identity Security" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "M365 Security" })).toBeInTheDocument();
+    const kpis = await screen.findByLabelText("M365 summary");
+    expect(kpis).toHaveTextContent("Accounts under attack2");
+    expect(kpis).toHaveTextContent("90%");
+    expect(screen.getByLabelText("Posture gaps")).toHaveTextContent("1 administrator(s) not registered for MFA");
+    expect(screen.getByRole("img", { name: "Failed and flagged sign-ins per day" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Top attacking countries (failed sign-ins)")).toHaveTextContent("NL30");
     const checks = await screen.findByRole("list", { name: "Posture checks" });
     expect(checks).toHaveTextContent("Fix 1 administrator(s) not registered for MFA");
     expect(screen.getByText("admin@corp.example")).toBeInTheDocument();

@@ -1,4 +1,4 @@
-"""Identity Security page: Microsoft 365 / Entra ID posture and sign-in activity from the m365 connector (module 8)."""
+"""M365 Security page: Microsoft 365 / Entra ID posture and sign-in activity from the m365 connector (module 8)."""
 
 import csv
 import io
@@ -184,6 +184,7 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                                                                                   "security_defaults")},
         "days": days, "rules": rules, "organisation_addresses": _org_list(db),
         "analytics": _analytics(db, since, list(fails)),
+        "dashboard": _dashboard(db, since, days, list(fails), posture),
         "failed_signins": {"total": len(fails), "addresses": len({a.src_ip for a in fails if a.src_ip}),
                            "accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
                            "top_countries": [{"value": c, "count": n} for c, n in countries.most_common(8)],
@@ -192,6 +193,53 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                     "user": (a.raw or {}).get("user") or ", ".join((a.raw or {}).get("users") or []) or None,
                     "src_ip": a.src_ip, "country": (a.raw or {}).get("country"), "device": a.agent_name,
                     "url": (a.raw or {}).get("url")} for a in recent],
+    }
+
+
+def _dashboard(db: Session, since: datetime, days: int, fails: list, posture: dict) -> dict:
+    """Top of the M365 Security page: KPI tiles, a daily sign-in trend and posture gaps by severity."""
+    from collections import Counter
+
+    from .. import incidents
+    from ..models import Incident
+    now = datetime.now(UTC)
+    base = (Alert.source == m365.NAME, Alert.ts >= since, noise.visible())
+    per_account = Counter(str((a.raw or {}).get("user") or "").lower() for a in fails)
+    open_attacked = db.execute(select(func.count()).select_from(Incident).where(
+        Incident.rule == "m365_account", Incident.status.in_(incidents.OPEN))).scalar_one()
+    flagged = db.execute(select(func.count()).select_from(Alert).where(
+        *base, Alert.rule_groups.any("authentication_success"), Alert.level >= 7)).scalar_one()
+    risk = db.execute(select(func.count()).select_from(Alert).where(
+        *base, Alert.rule_groups.any("identity_risk"))).scalar_one()
+    admin = db.execute(select(func.count()).select_from(Alert).where(
+        *base, Alert.rule_groups.any("directory_audit"), Alert.level >= 7)).scalar_one()
+    mfa = posture.get("mfa") or {}
+    users, without = mfa.get("users"), mfa.get("without_mfa")
+    coverage = round(100 * (users - without) / users) if isinstance(users, int) and users and \
+        isinstance(without, int) else None
+    ok_accounts = db.execute(select(func.count(func.distinct(M365SigninSeen.account))).where(
+        M365SigninSeen.last_seen >= since)).scalar_one()
+    day = func.date_trunc("day", Alert.ts)
+    by_day = {r[0].date().isoformat(): r[1] for r in db.execute(
+        select(day, func.count()).where(*base, Alert.rule_groups.any("authentication_failed")).group_by(day)).all()}
+    flagged_day = {r[0].date().isoformat(): r[1] for r in db.execute(
+        select(day, func.count()).where(*base, Alert.rule_groups.any("authentication_success"), Alert.level >= 7)
+        .group_by(day)).all()}
+    trend = []
+    for i in range(days - 1, -1, -1):
+        d = (now - timedelta(days=i)).date().isoformat()
+        trend.append({"day": d, "failed": by_day.get(d, 0), "flagged": flagged_day.get(d, 0)})
+    rank = {"fail": 0, "warn": 1}
+    gaps = sorted(({"key": c["key"], "status": c["status"], "severity": "high" if c["status"] == "fail" else "medium",
+                    "text": c["text"], "steps": c.get("steps")} for c in checks(posture) if c["status"] != "pass"),
+                  key=lambda c: rank[c["status"]])
+    return {
+        "tiles": {"attacked_accounts": open_attacked, "accounts_5_failures": sum(1 for u, n in per_account.items()
+                                                                                if u and n >= 5),
+                  "mfa_coverage": coverage, "users": users, "without_mfa": without, "risky_signins": flagged + risk,
+                  "risk_detections": risk, "flagged_successes": flagged, "failed": len(fails),
+                  "accounts_signed_in": ok_accounts, "admin_changes": admin},
+        "trend": trend, "gaps": gaps,
     }
 
 
