@@ -600,6 +600,22 @@ def connection_test(cfg: dict) -> tuple[bool, str, dict]:
 
 # -- Assessment --------------------------------------------------------------------------------------------------
 
+def save_computers(db: Session, computers: list[dict]) -> None:
+    """Replace the computer inventory with this assessment's (Endpoint Security matches it against agents)."""
+    from ..models import AdComputer
+    now = datetime.now(UTC)
+    db.execute(delete(AdComputer))
+    seen = set()
+    for c in computers:
+        dn = (c.get("dn") or "")[:512]
+        if not dn or dn in seen:
+            continue
+        seen.add(dn)
+        dns = (c.get("name") or "")[:256]
+        db.add(AdComputer(dn=dn, name=dns.split(".")[0].lower()[:128], dns=dns or None, os=(c.get("os") or "")[:128]
+                          or None, enabled=ad_checks._enabled(c), last_logon=c.get("last_logon"), updated_at=now))
+
+
 def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAssessment:
     a.status, a.started_at, a.error = "running", datetime.now(UTC), None
     db.commit()
@@ -624,6 +640,7 @@ def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAs
         db.add(AdFinding(assessment_id=a.id, check_id=f.check_id, category=f.category, severity=f.severity,
                          title=f.title[:300], count=f.count, summary=f.summary[:1000],
                          recommendation=f.recommendation[:1000], objects=f.objects))
+    save_computers(db, data["computers"])
     sev = {s: sum(1 for f in findings if f.severity == s) for s in ("critical", "high", "medium", "low")}
     users = data["users"]
     a.counts = {"users": len(users), "enabled_users": sum(1 for u in users if ad_checks._enabled(u)),

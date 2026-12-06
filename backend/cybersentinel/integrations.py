@@ -164,6 +164,33 @@ CATALOGUE: tuple[Kind, ...] = (
          worker="cs-intel", addable=True, multiple=True, feed=True,
          notes=("Advisories appear on the Threat Intelligence page. Nothing is sent to the feed except the request.",)),
 
+    Kind("xposedornot", "XposedOrNot (free breach check)", "Dark web and exposure",
+         "Finds your own email accounts in public data breaches and leaks traded on the dark web: which breach, when, "
+         "which data and how exposed the password was.", True,
+         (Field("domains", "Your email domains", help="Comma-separated, for example example.com. Only accounts of "
+                "these domains are ever checked."),
+          Field("api_key", "Domain API key (optional)", secret=True, kind="password", required=False,
+                help="Free from xposedornot.com after you verify the domain: one call then returns every breached "
+                     "address of the domain. Without a key, accounts are checked one by one."),
+          Field("per_day", "Accounts checked per day (without a key)", kind="int", required=False, min=1, max=90,
+                default=20, help="The free service allows 100 checks a day; each account is re-checked every 30 days."),
+          _interval(60)),
+         worker="cs-intel", addable=True, hosts=("api.xposedornot.com",), feed=True,
+         notes=("Only the email addresses of your own domains are sent, one at a time (with a domain key, only the key): "
+                "never passwords, names, logs or anything else.",
+                "Accounts checked: those that sign in to Microsoft 365, administrators first.",
+                "The free service is meant for low-volume use; XposedOrNot offers a paid plan for higher limits.")),
+    Kind("hibp", "Have I Been Pwned (paid)", "Dark web and exposure",
+         "Domain search of Have I Been Pwned: every address of your verified domain found in a breach.", True,
+         (Field("domains", "Your email domains", help="Comma-separated. Each must be verified in your Have I Been "
+                "Pwned dashboard."),
+          Field("api_key", "API key", secret=True, kind="password",
+                help="Needs a paid subscription that covers the size of your domain."),
+          _interval(1440)),
+         worker="cs-intel", addable=True, hosts=("haveibeenpwned.com",), feed=True,
+         notes=("Only the domain name and the API key are sent.",
+                "Optional: XposedOrNot covers most of the same breaches for free.")),
+
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
@@ -227,7 +254,7 @@ CATALOGUE: tuple[Kind, ...] = (
           Field("org_addresses", "Organisation internet addresses (optional)", required=False,
                 help="Your offices' public addresses or networks, comma-separated (for example 203.0.113.10, "
                      "198.51.100.0/28). A successful sign-in from them is normal. Addresses that 5 or more accounts "
-                     "sign in from are also learned automatically and listed on Identity Security."),
+                     "sign in from are also learned automatically and listed on M365 Security."),
           Field("never_use_accounts", "Emergency (never-use) accounts", required=False,
                 default="emergency, breakglass, break-glass, break.glass",
                 help="Accounts that should never sign in (break-glass): full addresses, or words in the account "
@@ -242,7 +269,7 @@ CATALOGUE: tuple[Kind, ...] = (
                 "failures from a new address, from a spraying address, with a risk detection, or from a new country), "
                 "slow attempts on one account over 24 hours, emergency-account use, and directory changes (admin roles, "
                 "app consents and secrets, Conditional Access, MFA methods, guests). "
-                "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on Identity Security.",
+                "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on M365 Security.",
                 "Requests go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
                 "after approval under Internet access. Nothing is changed in the tenant.")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,

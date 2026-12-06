@@ -133,7 +133,15 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
       </div>
       <div className="panel-body">
         {error && <p role="alert" className="error">{error}</p>}
-        <p>{i.summary}</p>
+        {(i.code || i.subject) && <p className="muted">{[i.code, i.subject].filter(Boolean).join(" · ")}</p>}
+        <Evidence d={d} />
+        {d.about && (
+          <section className="about-rule" aria-label="About this rule">
+            <h3>About {d.about.code}: {d.about.name}</h3>
+            <p>{d.about.about}</p>
+            <ol>{d.about.steps.map((x, n) => <li key={n}>{x}</li>)}</ol>
+          </section>
+        )}
         <dl className="facts">
           <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
           <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
@@ -162,16 +170,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
 
         {d.evidence && (
           <section aria-label="Verified facts">
-            <h3>Verified facts (sign-in logs)</h3>
-            <dl className="facts">
-              <dt>Failed sign-ins</dt><dd>{d.evidence.failed_signins}{Object.keys(d.evidence.failure_reasons).length > 0 && ` (${Object.entries(d.evidence.failure_reasons).map(([k, v]) => `${k}: ${v}`).join(", ")})`}</dd>
-              <dt>Successful sign-ins flagged</dt><dd>{d.evidence.successful_signins_flagged}</dd>
-              <dt>Accounts</dt><dd>{d.evidence.accounts}</dd>
-              <dt>Addresses</dt><dd className="mono">{d.evidence.addresses.join(", ") || "none"}</dd>
-              <dt>Countries</dt><dd>{d.evidence.countries.join(", ") || "not recorded"}</dd>
-              <dt>Lockouts</dt><dd>{d.evidence.lockouts}</dd>
-              <dt>MFA</dt><dd>{Object.entries(d.evidence.mfa_results).map(([k, v]) => `${k} (${v})`).join(", ")}</dd>
-            </dl>
+            <h3>Sign-ins in this incident (from the sign-in logs)</h3>
             <div className="table-wrap">
               <table className="compact" aria-label="Sign-ins in this incident">
                 <thead><tr><th>Time</th><th>Account</th><th>Address</th><th>Country</th><th>Outcome</th><th>MFA</th><th>Why flagged</th></tr></thead>
@@ -237,6 +236,47 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
           </table>
         </div>
       </div>
+    </section>
+  );
+}
+
+// The Evidence panel: the playbook first (what to do), then the facts it rests on, one per line.
+function Evidence({ d }: { d: IncidentDetail }) {
+  const i = d.incident;
+  const f = d.facts;
+  const e = d.evidence;
+  const steps = d.playbooks?.[0]?.steps ?? d.about?.steps ?? [];
+  const addresses = e?.addresses?.length ? e.addresses : f?.addresses ?? [];
+  const countries = e?.countries?.length ? e.countries : f?.countries ?? [];
+  return (
+    <section className="evidence" aria-label="Evidence">
+      <h3>Evidence</h3>
+      {steps.length > 0 && (
+        <div className="playbook">
+          <strong>Playbook{d.playbooks?.[0] ? `: ${d.playbooks[0].title}` : ""}</strong>
+          <ol>{steps.map((x, n) => <li key={n}>{x}</li>)}</ol>
+        </div>
+      )}
+      <dl className="facts">
+        <dt>Why</dt><dd>{i.summary}</dd>
+        {i.subject && (<><dt>Subject</dt><dd className="mono">{i.subject}</dd></>)}
+        <dt>First</dt><dd>{fmtDateTime(f?.first ?? i.first_seen)}</dd>
+        <dt>Last</dt><dd>{fmtDateTime(f?.last ?? i.last_seen)}</dd>
+        {e && (<><dt>Failed attempts</dt><dd>{e.failed_signins}{e.lockouts ? `, ${e.lockouts} lockout(s)` : ""}</dd></>)}
+        {e && e.successful_signins_flagged > 0 && (<><dt>Suspicious successes</dt><dd>{e.successful_signins_flagged}</dd></>)}
+        {addresses.length > 0 && (
+          <><dt>Addresses ({addresses.length})</dt>
+            <dd>
+              <details open={addresses.length <= 6}>
+                <summary>{addresses.slice(0, 3).join(", ")}{addresses.length > 3 ? ` and ${addresses.length - 3} more` : ""}</summary>
+                <ul className="mono small plain-list">{addresses.map((a) => <li key={a}>{a}</li>)}</ul>
+              </details>
+            </dd></>
+        )}
+        {countries.length > 0 && (<><dt>Countries</dt><dd>{countries.join(", ")}</dd></>)}
+        {f && f.hosts.length > 0 && (<><dt>Hosts</dt><dd>{f.hosts.join(", ")}</dd></>)}
+        {e && Object.keys(e.mfa_results).length > 0 && (<><dt>MFA</dt><dd>{Object.entries(e.mfa_results).map(([k, v]) => `${k} (${v})`).join(", ")}</dd></>)}
+      </dl>
     </section>
   );
 }

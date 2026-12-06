@@ -100,7 +100,7 @@ M365_SPRAY = {
     "id": "m365_password_spray",
     "title": "Failed Microsoft 365 sign-ins against several accounts: close the gaps they target",
     "steps": [
-        "Identity Security > Failed sign-ins shows each account and address; the column \"Success for the account "
+        "M365 Security > Failed sign-ins shows each account and address; the column \"Success for the account "
         "afterwards\" tells whether any of them signed in later. Treat such an account with the suspicious sign-in "
         "steps.",
         "Require MFA for all users with Conditional Access (template \"Require multifactor authentication for all "

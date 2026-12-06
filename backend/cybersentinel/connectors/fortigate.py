@@ -156,6 +156,20 @@ def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, 
         return None
     if kind == "event/system":
         desc = str(e.get("logdesc") or "").lower()
+        src = str(e.get("srcip") or "")
+        outside = bool(src) and not _private_ip(src)
+        if desc == "admin login successful":
+            # Kept for the admin activity list; from an internet address it needs a look
+            return (10 if outside else 3), "fgt-admin-login-ok", \
+                "FortiGate administrator signed in" + (" from an internet address" if outside else ""), \
+                ["fortigate", "admin", "admin_login"]
+        if "configured" in desc or "added" in desc and e.get("cfgpath"):
+            if not e.get("cfgpath"):
+                return None
+            return (10 if outside else 5), "fgt-config-change", \
+                f"FortiGate configuration changed: {clean(e.get('cfgpath'), 120)}" + \
+                (f" ({clean(e.get('cfgobj'), 60)})" if e.get("cfgobj") else "") + \
+                (" from an internet address" if outside else ""), ["fortigate", "admin", "config_change"]
         if desc == "admin login disabled":
             return 10, "fgt-admin-locked", "FortiGate administrator account locked out", \
                 ["fortigate", "admin", "authentication_failures"]
@@ -170,6 +184,15 @@ def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, 
         return 5, "fgt-auth-fail", "Firewall user authentication failed", \
             ["fortigate", "authentication_failed"]
     return None
+
+
+def _private_ip(ip: str) -> bool:
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return a.is_private or a.is_loopback or a.is_link_local
 
 
 def normalise(kind: str, e: dict, device: str, min_ips: str = "high") -> dict | None:
@@ -260,6 +283,115 @@ def device_status(c: PinnedClient, token: str, vdom: str) -> dict:
             "serial": clean(body.get("serial"), 32)}
 
 
+SNAPSHOT_EVERY = 300       # seconds between device snapshots (health, VPN, policies, denied traffic)
+
+
+def _try(fn, *args):
+    """A snapshot part: None when this FortiOS or the token's profile does not offer it (403/404/other)."""
+    try:
+        return fn(*args)
+    except (NotAvailable, PermissionError, RuntimeError, OSError, ValueError, TypeError, AttributeError) as e:
+        log.info("fortigate snapshot part skipped: %s", e)
+        return None
+
+
+def _health(c, token, vdom):
+    body = _get(c, token, "/api/v2/monitor/system/resource/usage",
+                {"vdom": vdom, "resource": "cpu,mem,session,disk", "interval": "1-min"})
+    res = body.get("results") or {}
+
+    def cur(k):
+        v = res.get(k)
+        v = v[0] if isinstance(v, list) and v else v
+        return v.get("current") if isinstance(v, dict) else None
+    return {"cpu": cur("cpu"), "memory": cur("mem"), "sessions": cur("session"), "disk": cur("disk")}
+
+
+def _ha(c, token, vdom):
+    rows = _get(c, token, "/api/v2/monitor/system/ha-peer", {"vdom": vdom}).get("results") or []
+    return [{"hostname": clean(r.get("hostname"), 64), "serial": clean(r.get("serial_no"), 32),
+             "priority": r.get("priority")} for r in rows if isinstance(r, dict)][:4]
+
+
+def _ssl_vpn(c, token, vdom):
+    rows = _get(c, token, "/api/v2/monitor/vpn/ssl", {"vdom": vdom}).get("results") or []
+    out = []
+    for r in rows[:200]:
+        if not isinstance(r, dict):
+            continue
+        subs = [x for x in r.get("subsessions") or [] if isinstance(x, dict)]
+        out.append({"user": clean(r.get("user_name"), 128), "from": clean(r.get("remote_host"), 64),
+                    "since": r.get("last_login_time"), "tunnel_ip": clean((subs[0] if subs else {}).get("aip"), 64),
+                    "duration": r.get("duration")})
+    return out
+
+
+def _ipsec(c, token, vdom):
+    rows = _get(c, token, "/api/v2/monitor/vpn/ipsec", {"vdom": vdom}).get("results") or []
+    out = []
+    for r in rows[:100]:
+        if not isinstance(r, dict):
+            continue
+        p2 = [x for x in r.get("proxyid") or [] if isinstance(x, dict)]
+        up = sum(str(x.get("status")).lower() == "up" for x in p2)
+        out.append({"name": clean(r.get("name"), 64), "peer": clean(r.get("rgwy"), 64), "up": up, "total": len(p2),
+                    "in_bytes": r.get("incoming_bytes"), "out_bytes": r.get("outgoing_bytes")})
+    return out
+
+
+def _policies(c, token, vdom):
+    stats = _get(c, token, "/api/v2/monitor/firewall/policy", {"vdom": vdom}).get("results") or []
+    names = {}
+    try:
+        for r in _get(c, token, "/api/v2/cmdb/firewall/policy",
+                      {"vdom": vdom, "format": "policyid|name|action"}).get("results") or []:
+            if isinstance(r, dict):
+                names[r.get("policyid")] = (clean(r.get("name"), 64), clean(r.get("action"), 16))
+    except (NotAvailable, PermissionError, RuntimeError):
+        pass                                          # the token's profile may not read the configuration
+    out = []
+    for r in stats:
+        if not isinstance(r, dict) or r.get("policyid") is None:
+            continue
+        n, act = names.get(r.get("policyid"), (None, None))
+        out.append({"id": r.get("policyid"), "name": n, "action": act, "bytes": int(r.get("bytes") or 0),
+                    "hits": int(r.get("hit_count") or 0), "sessions": int(r.get("active_sessions") or 0),
+                    "last_used": r.get("last_used")})
+    out.sort(key=lambda x: -x["bytes"])
+    return out[:25]
+
+
+def _denied(c, token, source, vdom):
+    """The latest denied sessions (up to 1000, last hour): top blocked sources, destinations and services."""
+    since = int((datetime.now(UTC) - timedelta(hours=1)).timestamp() * 1000)
+    q = urllib.parse.urlencode([("vdom", vdom), ("rows", 1000), ("start", 0),
+                                ("filter", f"_metadata.timestamp>={since}"), ("filter", "action==deny")])
+    status, body = c.request("GET", f"/api/v2/log/{source}/traffic/forward?{q}", {"Authorization": f"Bearer {token}"})
+    if status != 200 or not isinstance(body, dict):
+        raise NotAvailable(f"traffic log answered {status}")
+    rows = [r for r in body.get("results") or [] if isinstance(r, dict) and str(r.get("action")).lower() == "deny"]
+    from collections import Counter
+
+    def top(key):
+        return [{"value": str(v), "count": n} for v, n in Counter(
+            str(key(r)) for r in rows if key(r)).most_common(10)]
+    return {"sessions": len(rows),
+            "sources": top(lambda r: r.get("srcip")),
+            "source_countries": top(lambda r: r.get("srccountry") if r.get("srccountry") != "Reserved" else None),
+            "destinations": top(lambda r: f"{r.get('dstip')}:{r.get('dstport')}" if r.get("dstip") else None),
+            "services": top(lambda r: r.get("service")),
+            "policies": top(lambda r: r.get("policyid"))}
+
+
+def snapshot(c, token: str, source: str, vdom: str) -> dict:
+    """Device state for the Network Security page, read-only monitor calls; a part the token may not read is left
+    out (None)."""
+    return {"at": datetime.now(UTC).isoformat(), "health": _try(_health, c, token, vdom),
+            "ha": _try(_ha, c, token, vdom), "ssl_vpn": _try(_ssl_vpn, c, token, vdom),
+            "ipsec": _try(_ipsec, c, token, vdom), "policies": _try(_policies, c, token, vdom),
+            "denied": _try(_denied, c, token, source, vdom)}
+
+
 def _config(db: Session) -> dict:
     from .. import integrations
     s = integrations.settings(db, NAME)
@@ -314,11 +446,15 @@ def poll(db: Session, creds: dict) -> dict:
         if stamps:
             cursors[kind] = max(stamps)
     lan.incidents_after(db, new)
+    snap = (prev.detail or {}).get("snapshot") if prev else None
+    if not snap or (datetime.now(UTC) - datetime.fromisoformat(snap["at"])).total_seconds() >= SNAPSHOT_EVERY:
+        snap = snapshot(c, token, cfg["log_source"], cfg["vdom"])
     if len(unavailable) == len(LOG_TYPES):
         raise RuntimeError(f"the FortiGate serves none of the log types from its {cfg['log_source']} log: choose "
                            "another log source on the card")
     return {"new_alerts": new, "logs_read": read, "device": dev, "address": f"{ip}:{port}",
-            "log_source": cfg["log_source"], "cursors": cursors, "paths": paths, "unavailable": unavailable}
+            "log_source": cfg["log_source"], "cursors": cursors, "paths": paths, "unavailable": unavailable,
+            "snapshot": snap}
 
 
 def connection_test(db: Session) -> tuple[bool, str, dict]:

@@ -46,11 +46,36 @@ class Finding:
     alerts: list[Alert] = field(default_factory=list)
     agent_name: str | None = None
     src_ip: str | None = None
+    code: str | None = None
+    subject: str | None = None
+
+
+RULE_CODES = {"known_bad_ip": "NET-01", "web_threat": "NET-02", "password_spray": "EP-02", "attack_chain": "EP-03",
+              "spread": "EP-04", "cloud_spray": "ID-04"}
+HIGH_LEVEL_CODES = {"wazuh": "EP-01", "sentinelone": "EP-05", "fortigate": "NET-03", "clear_ndr": "NET-04",
+                    "m365": "ID-05"}
+
+
+def code_subject(f: "Finding") -> tuple[str, str | None]:
+    """The rule code and subject shown on the Alerts page for a finding."""
+    if f.code:
+        return f.code, f.subject
+    if f.rule == "high_level":
+        src = f.alerts[0].source if f.alerts else "wazuh"
+        return HIGH_LEVEL_CODES.get(src, "EP-01"), f.subject or f.agent_name or f.src_ip
+    if f.rule == "web_threat":
+        return RULE_CODES[f.rule], f.subject or f.src_ip or f.agent_name
+    if f.rule == "spread":
+        return RULE_CODES[f.rule], f.subject or (f.alerts[0].rule_id if f.alerts else None)
+    return RULE_CODES.get(f.rule, "EP-01"), f.subject or f.agent_name or f.src_ip
 
 
 def _severity(level: int) -> str:
     from .connectors.wazuh import severity_for
     return severity_for(level)
+
+
+EDR_MIN_LEVEL = 8      # SentinelOne alerts are level 8+ (high) by construction
 
 
 def _high_level(alerts: list[Alert], min_level: int) -> Iterable[Finding]:
@@ -281,7 +306,7 @@ def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                           agent_name="Microsoft 365", title=f"Password spraying from {ip} against {len(users)} "
                                                             "Microsoft 365 accounts",
                           summary=f"Correlation: {len(rs)} failed sign-ins from {ip} for {len(users)} different "
-                                  "accounts within 30 minutes. Check the Identity Security page for any successful "
+                                  "accounts within 30 minutes. Check the M365 Security page for any successful "
                                   "sign-in from this address.", alerts=rs)
     for user, rs in by_user.items():
         ips = {a.src_ip for a in rs if a.src_ip}
@@ -371,7 +396,9 @@ def m365_accounts(db: Session, now: datetime) -> Iterable[Finding]:
                   for a in oks[:3]]
         if not oks:
             facts.append("no suspicious successful sign-in seen for this account")
-        yield Finding(rule="m365_account", key=f"m365_account:{ref}", severity=severity,
+        code = "ID-03" if never else "ID-02" if oks else "ID-01"
+        yield Finding(rule="m365_account", key=f"m365_account:{ref}", severity=severity, code=code,
+                      subject=user if real else "unknown account name",
                       agent_name="Microsoft 365", src_ip=(oks[-1].src_ip if oks else None), title=title,
                       summary="Correlation (24 hours, one account): " + "; ".join(facts) + ".",
                       alerts=sorted(rs, key=lambda a: a.ts))
@@ -434,7 +461,10 @@ CORRELATION_RULES = {
 def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
     out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
-    out += list(_high_level(alerts, s.incident_min_level))
+    edr = [a for a in alerts if a.source == "sentinelone"]
+    out += list(_high_level([a for a in alerts if a.source != "sentinelone"], s.incident_min_level))
+    # Every SentinelOne threat or detection-rule alert is a genuine EDR detection: it opens an incident (high at least)
+    out += list(_high_level(edr, EDR_MIN_LEVEL))
     for rule in (_password_spray, _attack_chain, _spread, _web_threat, _cloud_spray):
         out += list(rule(alerts, now))
     return out
@@ -464,7 +494,9 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
                      .order_by(Incident.id.desc()).limit(1)).scalars().first()
     created = inc is None
     if created:
+        code, subject = code_subject(f)
         inc = Incident(title=f.title[:300], severity=f.severity, status="new", rule=f.rule, dedup_key=f.key[:300],
+                       code=code, subject=(subject or "")[:256] or None,
                        summary=f.summary[:1000], agent_name=f.agent_name, src_ip=f.src_ip, mitre_ids=[],
                        alert_count=0, first_seen=min(a.ts for a in fresh), last_seen=max(a.ts for a in fresh),
                        created_by="system", created_at=now, updated_at=now)
@@ -475,6 +507,8 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
             inc.severity = f.severity
         if f.rule in ("web_threat", "m365_account"):   # the verdict can change: keep title and summary current
             inc.title, inc.summary = f.title[:300], f.summary[:1000]
+            code, subject = code_subject(f)
+            inc.code, inc.subject = code, (subject or "")[:256] or None
     db.execute(insert(IncidentAlert).values([{"incident_id": inc.id, "alert_id": a.id} for a in fresh])
                .on_conflict_do_nothing())
     inc.alert_count = db.execute(select(func.count()).select_from(IncidentAlert)

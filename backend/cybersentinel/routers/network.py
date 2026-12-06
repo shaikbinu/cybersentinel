@@ -36,7 +36,7 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
             "source": name, "label": label, "configured": bool(row and row.secret_fields),
             "enabled": bool(row and row.enabled), "last_success": st.last_success if st else None,
             "last_error": st.last_error if st else None, "device": d.get("device"),
-            "address": d.get("address"), "unavailable": d.get("unavailable") or []})
+            "address": d.get("address"), "unavailable": d.get("unavailable") or [], "snapshot": d.get("snapshot")})
 
     totals = {r[0]: {"alerts": r[1], "blocked": r[2], "critical": r[3], "high": r[4]} for r in db.execute(
         select(Alert.source, func.count(), func.count().filter(blocked),
@@ -65,8 +65,15 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
                "flow": a.location, "blocked": bool(b)}
               for a, b in db.execute(select(Alert, blocked.label("blocked")).where(*base)
                                      .order_by(Alert.ts.desc()).limit(50)).all()]
+    admin = [{"id": a.id, "ts": a.ts, "severity": a.severity, "rule_id": a.rule_id, "rule": a.rule_description,
+              "device": a.agent_name, "src_ip": a.src_ip, "user": (a.raw or {}).get("user"),
+              "interface": (a.raw or {}).get("ui"), "object": (a.raw or {}).get("cfgobj"),
+              "change": (a.raw or {}).get("cfgattr")}
+             for a in db.execute(select(Alert).where(Alert.source == "fortigate", Alert.ts >= since,
+                                                     Alert.rule_groups.any("admin"))
+                                 .order_by(Alert.ts.desc()).limit(50)).scalars()]
     return {"hours": hours, "devices": devices, "totals": totals, "rules": rules, "talkers": talkers,
-            "recent": recent}
+            "recent": recent, "admin": admin}
 
 
 def _direction(src: str | None, dst: str | None) -> str | None:

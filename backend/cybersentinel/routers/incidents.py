@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
-from .. import audit, incidents, playbooks
+from .. import audit, incidents, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -60,6 +60,18 @@ def incident_rules(p: Principal = Depends(require("incidents.read"))):
     return {"min_level": get_settings().incident_min_level, "correlation": incidents.CORRELATION_RULES}
 
 
+def _facts(alerts: list) -> dict:
+    """Plain evidence from an incident's alerts for the Evidence panel: hosts, addresses, countries, rules."""
+    from collections import Counter
+    countries = Counter(str((a.raw or {}).get("country") or (a.raw or {}).get("srccountry"))
+                        for a in alerts if (a.raw or {}).get("country") or (a.raw or {}).get("srccountry"))
+    return {"first": min((a.ts for a in alerts), default=None), "last": max((a.ts for a in alerts), default=None),
+            "hosts": sorted({a.agent_name for a in alerts if a.agent_name})[:20],
+            "addresses": [ip for ip, _ in Counter(a.src_ip for a in alerts if a.src_ip).most_common(50)],
+            "countries": [c for c, _ in countries.most_common(20)],
+            "rules": [{"rule": r, "count": n} for r, n in Counter(a.rule_description for a in alerts).most_common(8)]}
+
+
 @router.get("/{iid}")
 def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     inc = _get(db, iid)
@@ -71,6 +83,8 @@ def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db
         "incident": _out(inc),
         "playbooks": playbooks.for_incident(db, iid),
         "evidence": m365.evidence(list(alerts)),
+        "about": rulebook.about(inc.code),
+        "facts": _facts(list(alerts)),
         "alerts": [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule_id": a.rule_id,
                     "rule": a.rule_description, "agent": a.agent_name, "src_ip": a.src_ip, "mitre": a.mitre_ids,
                     "tactics": a.mitre_tactics, "location": a.location} for a in alerts],

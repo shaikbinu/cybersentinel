@@ -225,6 +225,19 @@ class M365SigninSeen(Base):
     successes: Mapped[int] = mapped_column(Integer, default=1)
 
 
+class ExposedAccount(Base):
+    """An own email account checked against public breach data (dark web and exposure monitoring)."""
+    __tablename__ = "exposed_accounts"
+    __table_args__ = {"schema": "events"}
+
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)     # the integration that checked it
+    account: Mapped[str] = mapped_column(String(256), primary_key=True)
+    exposed: Mapped[bool] = mapped_column(Boolean, default=False)
+    breaches: Mapped[list] = mapped_column(JSONB, default=list)          # [{name, date, data, password_risk}]
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # first found exposed
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Endpoint(Base):
     __tablename__ = "endpoints"
     __table_args__ = {"schema": "assets"}
@@ -238,6 +251,20 @@ class Endpoint(Base):
     version: Mapped[str | None] = mapped_column(String(64))
     groups: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AdComputer(Base):
+    """Computer objects of the latest Active Directory assessment (to match against endpoint agents)."""
+    __tablename__ = "ad_computers"
+    __table_args__ = {"schema": "assets"}
+
+    dn: Mapped[str] = mapped_column(String(512), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))            # host name, lower case, without the domain
+    dns: Mapped[str | None] = mapped_column(String(256))
+    os: Mapped[str | None] = mapped_column(String(128))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_logon: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -276,6 +303,8 @@ class Incident(Base):
     severity: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(24), default="new")
     rule: Mapped[str] = mapped_column(String(64))
+    code: Mapped[str | None] = mapped_column(String(16))          # rule code shown on the Alerts page, e.g. ID-01
+    subject: Mapped[str | None] = mapped_column(String(256))      # the account, host or address it is about
     dedup_key: Mapped[str] = mapped_column(String(300))
     summary: Mapped[str] = mapped_column(String(1000), default="")
     agent_name: Mapped[str | None] = mapped_column(String(128))

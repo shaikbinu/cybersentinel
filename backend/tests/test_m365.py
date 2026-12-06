@@ -1,5 +1,5 @@
 # ruff: noqa: E501  (test data)
-"""Module 8: Microsoft 365 / Entra ID connector (read-only Microsoft Graph), its card and the Identity Security page."""
+"""Module 8: Microsoft 365 / Entra ID connector (read-only Microsoft Graph), its card and the M365 Security page."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -399,3 +399,32 @@ def test_account_titles_mfa_unknown_names_and_merge_of_daily_duplicates(db):
     u = next(i for t, i in incs.items() if "does not exist" in t)
     assert "zz-made-up" not in u.title and u.severity == "medium"
     assert db.query(Incident).filter(Incident.rule == "m365_account").count() == 2
+
+
+def test_alerts_queue_threats_findings_and_detail(db, client, login_as):
+    from cybersentinel.models import ConnectorStatus as CS
+    db.add(CS(name="m365", detail={"posture": {"at": _iso(), "security_defaults": False,
+                                               "conditional_access": {"total": 0, "enabled": 0, "mfa_all_users": False, "blocks_legacy_auth": False},
+                                               "mfa": {"users": 10, "without_mfa": 4, "admins": 1, "admins_without_mfa": [],
+                                                       "users_without_mfa": ["victim@corp.example"]}}}))
+    lan.store_alerts(db, [fail_at(f"45.9.20.{i}", "victim@corp.example", 30 + i, 50126, c) for i, c in enumerate("BR US FR".split())])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).filter(Incident.rule == "m365_account").one()
+    assert inc.code == "ID-01" and inc.subject == "victim@corp.example"
+    login_as(["soc_analyst"])
+    q = client.get("/api/v1/alerts/queue").json()
+    t = q["threats"][0]
+    assert t["code"] == "ID-01" and t["subject"] == "victim@corp.example" and t["source"] == "Microsoft 365" and t["category"] == "Identity"
+    assert q["counts"]["high"] == 1
+    assert {f["code"] for f in q["findings"]} >= {"PS-01", "PS-02", "PS-03", "PS-04"}
+    assert client.get("/api/v1/alerts/queue?q=nomatch").json()["threats"] == []
+    assert client.get("/api/v1/alerts/queue?category=Network").json()["threats"] == []
+    d = client.get(f"/api/v1/incidents/{inc.id}").json()
+    assert d["about"]["code"] == "ID-01" and d["about"]["steps"] and sorted(d["facts"]["countries"]) == ["BR", "FR", "US"]
+    assert d["facts"]["addresses"][0].startswith("45.9.20.")
+    dash = client.get("/api/v1/identity/summary").json()["dashboard"]
+    assert dash["tiles"]["attacked_accounts"] == 1 and dash["tiles"]["failed"] == 3 and dash["tiles"]["mfa_coverage"] == 60
+    assert len(dash["trend"]) == 7 and sum(d["failed"] for d in dash["trend"]) == 3 and dash["gaps"][0]["severity"] == "high"
+    s = client.get("/api/v1/identity/summary").json()["analytics"]
+    assert s["failed"] == 3 and s["top_users"][0]["account"] == "victim@corp.example" and s["top_users"][0]["failed_from"] == 3

@@ -7,8 +7,8 @@ describe("navigation", () => {
   it("covers every area from the design, grouped by SOC function", () => {
     expect(NAV.map((g) => g.title)).toEqual(["Operations", "Threat", "Identity", "Exposure", "Governance", "Administration"]);
     const all = ALL_ITEMS.map((i) => i.label);
-    for (const area of ["Overview", "SOC Operations", "Incidents", "AI Analyst", "Threat Hunting", "Active Directory",
-      "Password Audit", "Identity Security", "Network Security", "Endpoint Security", "Vulnerabilities", "Attack Surface",
+    for (const area of ["Overview", "Alerts", "Incidents", "AI Analyst", "Threat Hunting", "Active Directory",
+      "Password Audit", "M365 Security", "Network Security", "Endpoint Security", "Vulnerabilities", "Attack Surface",
       "Email Security", "Backup Security", "Threat Intelligence", "Compliance", "Security Validation", "Response",
       "Reports", "Integrations", "Users and roles", "Audit log"]) {
       expect(all).toContain(area);
@@ -18,7 +18,7 @@ describe("navigation", () => {
 
   it("has no numbering or build labels in what users see", () => {
     for (const i of ALL_ITEMS) {
-      expect(i.label).not.toMatch(/^\d|module|\bM\d/i);
+      expect(i.label).not.toMatch(/^\d|module|\bM\d{1,2}\b/i);
       expect(i.about).not.toMatch(/module|\bM\d/i);
     }
   });
