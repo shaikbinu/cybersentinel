@@ -42,7 +42,7 @@ AGENTS_EVERY = 15 * 60
 COUNTS_EVERY = 60 * 60
 _last_agents: list[float | None] = [None]   # monotonic time of the last agent pass (None: not yet)
 _last_counts: list[float | None] = [None]
-STAR_LEVEL = {"critical": 12, "high": 10, "medium": 7, "low": 5, "info": 3}
+STAR_LEVEL = {"critical": 12, "high": 10, "medium": 8, "low": 8, "info": 8}     # high at least
 
 
 def base_url(db: Session) -> str:
@@ -60,9 +60,10 @@ def _ts(v: Any) -> datetime | None:
 
 
 def level_for(confidence: str, mitigated: bool) -> int:
+    """Every SentinelOne threat is high at least (SB, 6 Dec): critical when malicious and not mitigated."""
     if confidence == "malicious":
         return 10 if mitigated else 12
-    return 6 if mitigated else 8
+    return 8 if mitigated else 10
 
 
 def normalise(t: dict) -> dict | None:
@@ -129,7 +130,7 @@ def normalise_star(t: dict) -> dict | None:
     if ts is None or str(info.get("analystVerdict") or "").lower() == "false_positive":
         return None
     sev = str(rule.get("severity") or "medium").lower()
-    level = STAR_LEVEL.get(sev, 7)
+    level = STAR_LEVEL.get(sev, 8)
     name = clean(rule.get("name"), 160) or "detection rule"
     host = clean(agent.get("name") or det.get("name"), 128) or None
     aid = clean(info.get("alertId") or t.get("id"), 200)

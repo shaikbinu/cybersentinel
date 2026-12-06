@@ -32,6 +32,8 @@ export const NAV: NavGroup[] = [
       { label: "Alerts", path: "/soc", icon: "pulse", anyOf: SOC, live: true, about: "Threats to act on now, posture findings and the alert stream" },
       { label: "Alert noise", path: "/soc/noise", icon: "log", anyOf: SOC, live: true, about: "Noisiest rules and agents, agent health and the audited suppression list" },
       { label: "Incidents", path: "/incidents", icon: "incident", anyOf: SOC, live: true, about: "Correlated incidents with timelines, evidence and ownership" },
+      { label: "Identity Security", path: "/identity", icon: "identity", anyOf: ASSESS, live: true, about: "Entra ID / Microsoft 365 posture and risky sign-ins" },
+      { label: "Dark Web Monitoring", path: "/darkweb", icon: "globe", anyOf: ASSESS, live: true, about: "Own email accounts found in breaches and dark web leaks" },
       { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: true, about: "AI-assisted investigations using local models first, with every step audited" },
       { label: "Threat Hunting", path: "/hunting", icon: "hunt", anyOf: ["hunts.run"], live: false, about: "Hypothesis-driven searches across normalised events" },
       { label: "Response", path: "/response", icon: "response", anyOf: ["response.request", "response.approve"], live: false, about: "Containment actions with human approval" },
@@ -50,7 +52,6 @@ export const NAV: NavGroup[] = [
     items: [
       { label: "Active Directory", path: "/ad", icon: "directory", anyOf: ASSESS, live: true, about: "Read-only AD security assessment: privileged accounts, Kerberos, delegation and hygiene" },
       { label: "Password Audit", path: "/passwords", icon: "key", anyOf: ASSESS, live: true, about: "Password policy and risky password settings from the AD assessment" },
-      { label: "Identity Security", path: "/identity", icon: "identity", anyOf: ASSESS, live: true, about: "Entra ID / Microsoft 365 posture and risky sign-ins" },
     ],
   },
   {

@@ -75,6 +75,9 @@ def _severity(level: int) -> str:
     return severity_for(level)
 
 
+EDR_MIN_LEVEL = 8      # SentinelOne alerts are level 8+ (high) by construction
+
+
 def _high_level(alerts: list[Alert], min_level: int) -> Iterable[Finding]:
     groups: dict[tuple, list[Alert]] = defaultdict(list)
     for a in alerts:
@@ -458,7 +461,10 @@ CORRELATION_RULES = {
 def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
     out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
-    out += list(_high_level(alerts, s.incident_min_level))
+    edr = [a for a in alerts if a.source == "sentinelone"]
+    out += list(_high_level([a for a in alerts if a.source != "sentinelone"], s.incident_min_level))
+    # Every SentinelOne threat or detection-rule alert is a genuine EDR detection: it opens an incident (high at least)
+    out += list(_high_level(edr, EDR_MIN_LEVEL))
     for rule in (_password_spray, _attack_chain, _spread, _web_threat, _cloud_spray):
         out += list(rule(alerts, now))
     return out

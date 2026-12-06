@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { ago, fmtDateTime } from "../time";
 
@@ -25,6 +26,9 @@ interface Summary {
   attention?: Attention[];
   ad?: { assessed_at: string | null; computers: number; active: number; active_days: number; with_sentinelone: number; with_wazuh: number; missing_sentinelone: Gap[]; missing_wazuh: Gap[]; sentinelone_not_in_ad: number } | null;
   coverage: { both: number; wazuh_only: string[]; sentinelone_only: string[] } | null;
+  open_incidents?: { id: number; code: string | null; severity: string; title: string; status: string; subject: string | null; last_seen: string; alerts: number }[];
+  top_alerts?: { source: string; rule_id: string; rule: string; host: string | null; level: number; count: number; last: string }[];
+  missing_edr?: { name: string; os: string | null; seen: string | null; why: string }[];
 }
 
 const STATE = { connected: "status-ok", degraded: "status-degraded", not_connected: "status-down" } as const;
@@ -75,6 +79,7 @@ export function Endpoints() {
   const att = (d?.attention ?? []).filter((a) => !kind || a.kind === kind);
   const bd = d?.breakdown?.[view] ?? d?.breakdown?.[Object.keys(d?.breakdown ?? {})[0]];
   const t = d?.tiles;
+  const nav = useNavigate();
 
   return (
     <>
@@ -93,6 +98,64 @@ export function Endpoints() {
             </div>
           )}
 
+          <h2>Open endpoint incidents ({d.open_incidents?.length ?? 0})</h2>
+          {(d.open_incidents?.length ?? 0) === 0 ? <p className="muted">None open.</p> : (
+            <div className="table-wrap">
+              <table aria-label="Open endpoint incidents">
+                <thead><tr><th>Severity</th><th>Code</th><th>Incident</th><th>Host</th><th>Alerts</th><th>Last seen</th></tr></thead>
+                <tbody>
+                  {d.open_incidents?.map((i) => (
+                    <tr key={i.id} className="clickable" onClick={() => nav(`/incidents?id=${i.id}`)}>
+                      <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
+                      <td><span className="code-chip">{i.code}</span></td>
+                      <td>{i.title}</td><td className="mono small">{i.subject ?? ""}</td><td>{i.alerts}</td>
+                      <td title={fmtDateTime(i.last_seen)}>{ago(i.last_seen)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {(d.missing_edr?.length ?? 0) > 0 && (
+            <>
+              <h2><span className="sev sev-high">high</span> Computers in use without SentinelOne ({d.missing_edr?.length})</h2>
+              <p className="muted small">Logged on to Active Directory or seen by Wazuh in the last 30 days, but no SentinelOne agent. Each is a high finding on Alerts (EP-06). <a href="/api/v1/endpoints/ad-gaps.csv?agent=sentinelone" download>Export CSV (AD computers)</a></p>
+              <div className="table-wrap">
+                <table className="compact" aria-label="Without SentinelOne">
+                  <thead><tr><th>Computer</th><th>Seen by</th><th>Operating system</th><th>Last seen</th></tr></thead>
+                  <tbody>
+                    {d.missing_edr?.map((m) => (
+                      <tr key={m.name}>
+                        <td className="mono small">{m.name}</td><td>{m.why}</td><td className="small">{m.os ?? ""}</td>
+                        <td title={m.seen ? fmtDateTime(m.seen) : ""}>{m.seen ? ago(m.seen) : ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          <h2>Top endpoint detections (24 hours)</h2>
+          {(d.top_alerts?.length ?? 0) === 0 ? <p className="muted">No Wazuh or SentinelOne detection at level 7 or above in the last 24 hours.</p> : (
+            <div className="table-wrap">
+              <table className="compact" aria-label="Top endpoint detections">
+                <thead><tr><th>Source</th><th>Detection</th><th>Host</th><th>Level</th><th>Events</th><th>Last</th></tr></thead>
+                <tbody>
+                  {d.top_alerts?.map((a) => (
+                    <tr key={`${a.source}:${a.rule_id}:${a.host}`}>
+                      <td>{LABEL[a.source] ?? a.source}</td><td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
+                      <td className="mono small">{a.host ?? ""}</td><td>{a.level}</td><td>{a.count}</td>
+                      <td title={fmtDateTime(a.last)}>{ago(a.last)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h2>Sources</h2>
           <div className="tiles" aria-label="Endpoint connectors">
             {d.connectors.map((c) => (
               <div key={c.source} className={`tile ${c.configured ? STATE[c.state] : "status-down"}`}>

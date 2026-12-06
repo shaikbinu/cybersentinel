@@ -65,6 +65,7 @@ def _findings(db: Session) -> list[dict]:
                         "source": "Active Directory", "subject": f"{f.count} object(s)" if f.count else a.domain,
                         "title": f.title, "steps": f.recommendation, "seen": a.finished_at, "link": "/ad"})
     out += _exposure_findings(db)
+    out += _edr_findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 
@@ -72,6 +73,16 @@ EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed 
                   "account uses MFA. Ask the user whether they reused this password on other sites and change it "
                   "there too. Check its recent sign-ins on Identity Security for addresses or countries it does not "
                   "normally use.")
+
+
+def _edr_findings(db: Session) -> list[dict]:
+    """EP-06: a computer in use (AD logon or Wazuh agent in the last 30 days) without SentinelOne (high, SB 6 Dec)."""
+    from ..rulebook import THREATS
+    from .endpoints import missing_edr
+    steps = " ".join(THREATS["EP-06"][2])
+    return [{"code": "EP-06", "severity": "high", "category": "Endpoint", "source": "SentinelOne coverage",
+             "subject": m["name"], "title": f"No SentinelOne agent on {m['name']} (in use: {m['why']})",
+             "steps": steps, "seen": m["seen"], "link": "/endpoints"} for m in missing_edr(db)]
 
 
 def _exposure_findings(db: Session) -> list[dict]:

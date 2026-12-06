@@ -248,6 +248,36 @@ export function Network() {
             })}
           </div>
 
+          <h2>Top detections</h2>
+          {data.rules.length === 0 ? <p className="muted">Nothing in the window.</p> : (
+            <div className="table-wrap">
+              <table aria-label="Top detections">
+                <thead><tr><th>Sensor</th><th>Detection</th><th>Level</th><th>Events</th><th>Blocked</th></tr></thead>
+                <tbody>
+                  {data.rules.map((r) => {
+                    const key = `${r.source}-${r.rule_id}`;
+                    return (
+                      <Fragment key={key}>
+                        <tr>
+                          <td>{LABEL[r.source] ?? r.source}</td>
+                          <td>
+                            <button className="linklike" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
+                              {open === key ? "▾" : "▸"} {r.description}
+                            </button> <small className="muted">#{r.rule_id}</small>
+                          </td>
+                          <td>{r.level}</td><td>{r.count}</td><td>{r.blocked}</td>
+                        </tr>
+                        {open === key && (
+                          <tr><td colSpan={5}><DetectionEvents source={r.source} ruleId={r.rule_id} hours={hours} /></td></tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {data.devices.filter((d) => d.snapshot).map((d) => <FirewallDetail key={d.source} d={d} />)}
 
           {data.admin && data.admin.length > 0 && (
@@ -287,36 +317,6 @@ export function Network() {
                       <td title={fmtDateTime(t.last)}>{ago(t.last)}</td>
                     </tr>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <h2>Top detections</h2>
-          {data.rules.length === 0 ? <p className="muted">Nothing in the window.</p> : (
-            <div className="table-wrap">
-              <table aria-label="Top detections">
-                <thead><tr><th>Sensor</th><th>Detection</th><th>Level</th><th>Events</th><th>Blocked</th></tr></thead>
-                <tbody>
-                  {data.rules.map((r) => {
-                    const key = `${r.source}-${r.rule_id}`;
-                    return (
-                      <Fragment key={key}>
-                        <tr>
-                          <td>{LABEL[r.source] ?? r.source}</td>
-                          <td>
-                            <button className="linklike" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
-                              {open === key ? "▾" : "▸"} {r.description}
-                            </button> <small className="muted">#{r.rule_id}</small>
-                          </td>
-                          <td>{r.level}</td><td>{r.count}</td><td>{r.blocked}</td>
-                        </tr>
-                        {open === key && (
-                          <tr><td colSpan={5}><DetectionEvents source={r.source} ruleId={r.rule_id} hours={hours} /></td></tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
                 </tbody>
               </table>
             </div>

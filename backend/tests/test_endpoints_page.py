@@ -46,3 +46,26 @@ def test_endpoint_summary_dashboard_and_ad_gaps(db, client, login_as):
     r = client.get("/api/v1/endpoints/ad-gaps.csv?agent=sentinelone")
     assert r.status_code == 200 and "pc-03" in r.text and "pc-01" not in r.text
     assert db.query(AuditLog).filter(AuditLog.action == "endpoints.export").count() == 1
+    # EP-06: in use (AD logon, or Wazuh agent seen) but no SentinelOne: high finding on Alerts
+    assert [m["name"] for m in d["missing_edr"]] == ["pc-03", "srv-db"]
+    f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["code"] == "EP-06"]
+    assert {x["subject"] for x in f} == {"pc-03", "srv-db"} and all(x["severity"] == "high" for x in f)
+
+
+def test_every_sentinelone_threat_opens_a_high_incident(db, client, login_as):
+    from cybersentinel import incidents
+    from cybersentinel.connectors import lan
+    from cybersentinel.connectors import sentinelone as s1
+    from cybersentinel.models import Incident
+    now = datetime.now(UTC)
+    t = {"id": "t9", "threatInfo": {"threatName": "pup.exe", "classification": "PUA", "confidenceLevel": "suspicious",
+                                    "mitigationStatus": "mitigated", "createdAt": now.isoformat()},
+         "agentRealtimeInfo": {"agentComputerName": "WS-9"}, "agentDetectionInfo": {}}
+    lan.store_alerts(db, [s1.normalise(t)])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).one()
+    assert inc.severity == "high" and inc.code == "EP-05" and "WS-9" in inc.title
+    login_as(["soc_analyst"])
+    d = client.get("/api/v1/endpoints/summary").json()
+    assert d["open_incidents"][0]["code"] == "EP-05" and d["top_alerts"][0]["host"] == "WS-9"

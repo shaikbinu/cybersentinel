@@ -99,7 +99,7 @@ def test_findings_and_identity_page(db, client, login_as):
     login_as(["soc_analyst", "platform_admin"])
     f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["source"] == "Dark web monitoring"]
     assert len(f) == 1 and f[0]["code"] == "DW-01" and f[0]["subject"] == "carol@corp.example" and "ExampleLeak" in f[0]["title"]
-    e = client.get("/api/v1/identity/summary").json()["exposure"]
+    e = client.get("/api/v1/identity/exposure").json()
     assert e["checked"] == 3 and e["exposed"] == 2 and [a["account"] for a in e["accounts"]] == ["carol@corp.example", "erin@corp.example"]
 
 

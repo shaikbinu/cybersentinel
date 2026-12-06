@@ -70,6 +70,28 @@ def _ad(db: Session, agents: list[Endpoint], now: datetime) -> dict | None:
             "sentinelone_not_in_ad": len(have["sentinelone"] - {c.name for c in comps})}
 
 
+def missing_edr(db: Session, now: datetime | None = None) -> list[dict]:
+    """Computers in use without a SentinelOne agent: AD computers that logged on in the last 30 days and hosts whose
+    Wazuh agent was seen in that time. Empty while SentinelOne has no agents (not set up)."""
+    now = now or datetime.now(UTC)
+    agents = db.execute(select(Endpoint)).scalars().all()
+    s1 = {short(a.name) for a in agents if a.source == "sentinelone"}
+    if not s1:
+        return []
+    out: dict[str, dict] = {}
+    for c in db.execute(select(AdComputer).where(AdComputer.enabled.is_(True),
+                                                 AdComputer.last_logon >= now - AD_ACTIVE)).scalars():
+        if c.name and c.name not in s1:
+            out[c.name] = {"name": c.name, "os": c.os, "seen": c.last_logon, "why": "Active Directory logon"}
+    for a in agents:
+        h = short(a.name)
+        if a.source == "wazuh" and h and h not in s1 and a.last_seen and now - a.last_seen <= AD_ACTIVE:
+            prev = out.get(h)
+            out[h] = {"name": h, "os": a.os, "seen": max(filter(None, (a.last_seen, prev and prev["seen"]))),
+                      "why": "Active Directory logon and Wazuh agent" if prev else "Wazuh agent"}
+    return sorted(out.values(), key=lambda x: x["name"])
+
+
 def _attention(agents: list[Endpoint], now: datetime) -> list[dict]:
     out = []
     names = Counter((a.source, short(a.name)) for a in agents)
@@ -146,8 +168,24 @@ def summary(days: int = Query(30, ge=1, le=90), p: Principal = Depends(require("
                 or ((a.raw or {}).get("alertInfo") or {}).get("incidentStatus"), "file": a.location}
                for a in db.execute(select(Alert).where(Alert.source == "sentinelone", Alert.ts >= since)
                                    .order_by(Alert.ts.desc()).limit(200)).scalars()]
+    from .. import incidents, noise
+    from ..models import Incident
+    open_inc = [{"id": i.id, "code": i.code, "severity": i.severity, "title": i.title, "status": i.status,
+                 "subject": i.subject or i.agent_name, "last_seen": i.last_seen, "alerts": i.alert_count}
+                for i in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
+                                                           Incident.code.like("EP-%"))
+                                    .order_by(Incident.last_seen.desc()).limit(50)).scalars()]
+    day = now - timedelta(hours=24)
+    top = [{"source": r[0], "rule_id": r[1], "rule": r[2], "host": r[3], "level": r[4], "count": r[5], "last": r[6]}
+           for r in db.execute(select(Alert.source, Alert.rule_id, func.max(Alert.rule_description), Alert.agent_name,
+                                      func.max(Alert.level), func.count(), func.max(Alert.ts))
+                               .where(Alert.source.in_(tuple(SOURCES)), Alert.ts >= day, Alert.level >= 7,
+                                      noise.visible())
+                               .group_by(Alert.source, Alert.rule_id, Alert.agent_name)
+                               .order_by(func.max(Alert.level).desc(), func.count().desc()).limit(15)).all()]
     return {
-        "days": days, "tiles": tiles, "connectors": connectors, "breakdown": breakdown, "coverage": coverage,
+        "days": days, "tiles": tiles, "open_incidents": open_inc, "top_alerts": top,
+        "missing_edr": missing_edr(db, now), "connectors": connectors, "breakdown": breakdown, "coverage": coverage,
         "ad": ad, "attention": _attention(agents, now)[:1000], "threats": threats,
         "agents": [{"source": a.source, "name": a.name, "ip": a.ip, "os": a.os, "status": a.status,
                     "version": a.version, "groups": a.groups or [], "last_seen": a.last_seen,

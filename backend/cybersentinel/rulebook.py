@@ -50,8 +50,13 @@ THREATS = {
               ["Treat the host as possibly compromised: isolate it if you can and investigate."]),
     "EP-04": ("Same alert on several hosts", "The same serious rule fired on three or more hosts in 30 minutes.",
               ["Check whether a change or a spreading threat explains it."]),
-    "EP-05": ("SentinelOne threat", "SentinelOne reported a malicious threat that was not mitigated.",
-              ["Open the threat in the SentinelOne console; mitigate or isolate the endpoint."]),
+    "EP-05": ("SentinelOne threat", "SentinelOne reported a threat or a detection-rule alert on this endpoint (every "
+              "SentinelOne detection opens an incident, high at least; critical when malicious and not mitigated).",
+              ["Open the threat in the SentinelOne console; mitigate or isolate the endpoint.",
+               "Confirm the verdict (true or false positive) in the console so it is not raised again."]),
+    "EP-06": ("Computer in use without SentinelOne", "An Active Directory computer that logged on in the last 30 "
+              "days, or a host with a Wazuh agent seen in that time, has no SentinelOne agent.",
+              ["Install the SentinelOne agent, or disable the computer object if it is no longer used."]),
 }
 
 

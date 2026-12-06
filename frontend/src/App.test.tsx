@@ -314,9 +314,6 @@ describe("console", () => {
         days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
         failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
         recent: [],
-        exposure: { checked: 40, exposed: 1, last_check: t, sources: ["XposedOrNot (free breach check)"], accounts: [
-          { account: "carol@corp.example", severity: "high", first_seen: t, checked_at: t, latest: "2021", sources: ["xposedornot"],
-            breaches: [{ name: "ExampleLeak", date: "2021", data: "Email addresses;Passwords", password_risk: "plaintext" }] }] },
       } }),
       "GET /api/v1/identity/failed-signins": () => ({ status: 200, body: { days: 7, rows: [
         { id: 1, ts: t, account: "info@corp.example", src_ip: "185.220.101.4", country: "NL", city: "Amsterdam", reason: "wrong password", error_code: 50126,
@@ -345,10 +342,24 @@ describe("console", () => {
     expect(screen.getByLabelText("Sign-in analytics")).toHaveTextContent("900");
     await userEvent.click(within(screen.getByRole("table", { name: "Top users" })).getByText("bob@corp.example"));
     expect(screen.getByLabelText("Filter")).toHaveValue("bob@corp.example");
-    const exposed = screen.getByRole("table", { name: "Exposed accounts" });
+  });
+
+  it("lists exposed accounts on Dark Web Monitoring", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/identity/exposure": () => ({ status: 200, body: { checked: 40, exposed: 1, last_check: t, sources: ["XposedOrNot (free breach check)"], accounts: [
+          { account: "carol@corp.example", severity: "high", first_seen: t, checked_at: t, latest: "2021", sources: ["xposedornot"],
+            breaches: [{ name: "ExampleLeak", date: "2021", data: "Email addresses;Passwords", password_risk: "plaintext" }] }] } }),
+    };
+    window.history.pushState({}, "", "/darkweb");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Dark Web Monitoring" })).toBeInTheDocument();
+    const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));
     expect(exposed).toHaveTextContent("password in clear text");
+    expect(within(screen.getByRole("navigation")).getByRole("link", { name: /Dark Web Monitoring/ })).toBeInTheDocument();
   });
 
   it("shows SentinelOne activity, agents, AD coverage and attention items on Endpoint Security", async () => {
@@ -363,6 +374,9 @@ describe("console", () => {
         ad: { assessed_at: t, computers: 4, active: 2, active_days: 30, with_sentinelone: 1, with_wazuh: 1, sentinelone_not_in_ad: 0,
           missing_sentinelone: [{ name: "pc-03", dns: "pc-03.corp.example", os: "Windows 11 Pro", last_logon: t }], missing_wazuh: [] },
         coverage: { both: 1, wazuh_only: ["srv-db"], sentinelone_only: [] },
+        open_incidents: [{ id: 7, code: "EP-05", severity: "high", title: "SentinelOne: pup.exe on WS-9", status: "new", subject: "WS-9", last_seen: t, alerts: 1 }],
+        top_alerts: [{ source: "sentinelone", rule_id: "s1-pua", rule: "SentinelOne: pup.exe", host: "WS-9", level: 8, count: 1, last: t }],
+        missing_edr: [{ name: "pc-03", os: "Windows 11 Pro", seen: t, why: "Active Directory logon" }],
         connectors: [
           { source: "wazuh", label: "Wazuh", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 0, latest_version: "Wazuh v4.14.1", agents_updated: t, threats: null, threats_last_pass: null, new_last_pass: null, console: null },
           { source: "sentinelone", label: "SentinelOne", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 1, latest_version: "25.1.4.434", agents_updated: t, threats: 0, threats_last_pass: 0, new_last_pass: 0, console: "https://x.sentinelone.net",
@@ -383,6 +397,9 @@ describe("console", () => {
     expect(screen.getByText(/Without SentinelOne \(1\)/)).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Export CSV" })[0]).toHaveAttribute("href", "/api/v1/endpoints/ad-gaps.csv?agent=sentinelone");
     expect(screen.getByRole("table", { name: "Needs attention" })).toHaveTextContent("TSH-DT232");
+    expect(screen.getByRole("table", { name: "Open endpoint incidents" })).toHaveTextContent("SentinelOne: pup.exe on WS-9");
+    expect(screen.getByRole("table", { name: "Without SentinelOne" })).toHaveTextContent("pc-03");
+    expect(screen.getByRole("table", { name: "Top endpoint detections" })).toHaveTextContent("WS-9");
     await userEvent.selectOptions(screen.getByLabelText("Source"), "sentinelone");
     const agents = screen.getByRole("table", { name: "Agents" });
     expect(agents).toHaveTextContent("PC-01");

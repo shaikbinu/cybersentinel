@@ -221,7 +221,9 @@ def test_sentinelone_normalisation():
     assert r["level"] == 12 and r["severity"] == "critical" and r["agent_name"] == "WS-BOB" and r["agent_ip"] == "172.16.30.77"
     assert r["mitre_ids"] == ["T1059"] and r["mitre_tactics"] == ["Execution"] and r["external_id"] == "t1"
     assert s1.normalise(_threat(2, now, status="mitigated"))["level"] == 10
-    assert s1.normalise(_threat(3, now, confidence="suspicious"))["level"] == 8
+    assert s1.normalise(_threat(3, now, confidence="suspicious"))["level"] == 10
+    low = s1.normalise(_threat(5, now, confidence="suspicious", status="mitigated"))
+    assert low["level"] == 8 and low["severity"] == "high"          # every SentinelOne threat is high at least
     assert s1.normalise(_threat(4, now, verdict="false_positive")) is None
 
 
