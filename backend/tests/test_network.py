@@ -254,6 +254,10 @@ def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
     def fake_http(method, u, headers=None, body=None, max_bytes=0):
         assert method == "GET" and u.startswith("https://usea1-acme.sentinelone.net/web/api/v2.1/")
         calls.append((u, headers))
+        if "/cloud-detection/alerts" in u:
+            star = {"alertInfo": {"alertId": "9", "createdAt": (now - timedelta(minutes=3)).isoformat(), "incidentStatus": "UNRESOLVED"},
+                    "ruleInfo": {"name": "Suspicious PowerShell", "severity": "High"}, "agentRealtimeInfo": {"name": "WS-BOB", "id": "a1"}}
+            return 200, _json.dumps({"data": [star], "pagination": {"nextCursor": None, "totalItems": 1}}).encode()
         if "/threats" in u:
             page = [_threat(1, now - timedelta(minutes=5)), _threat(2, now - timedelta(minutes=4), verdict="false_positive")]
             return 200, _json.dumps({"data": page, "pagination": {"nextCursor": None, "totalItems": 2}}).encode()
@@ -262,7 +266,11 @@ def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
                                  "pagination": {"nextCursor": None, "totalItems": 1}}).encode()
     monkeypatch.setattr(s1, "http", fake_http)
     d = s1.poll(db, {"api_token": "tok"})
-    assert d["new_alerts"] == 1 and d["agents"] == 1 and d["console"] == "https://usea1-acme.sentinelone.net"
+    assert d["new_alerts"] == 2 and d["star_read"] == 1 and d["agents"] == 1 and d["console"] == "https://usea1-acme.sentinelone.net"
+    assert d["reported"]["threats_30d"] == 2 and d["reported"]["star_30d"] == 1 and d["backfilled"]
+    from cybersentinel.models import Alert
+    star = db.query(Alert).filter(Alert.external_id == "star-9").one()
+    assert star.level == 10 and "Suspicious PowerShell" in star.rule_description and star.agent_name == "WS-BOB"
     assert all(h["Authorization"] == "ApiToken tok" for _, h in calls)
     assert "createdAt__gt=" in calls[0][0] and "sortOrder=asc" in calls[0][0]
     from cybersentinel.models import Endpoint

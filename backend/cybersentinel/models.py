@@ -254,6 +254,20 @@ class Endpoint(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class AdComputer(Base):
+    """Computer objects of the latest Active Directory assessment (to match against endpoint agents)."""
+    __tablename__ = "ad_computers"
+    __table_args__ = {"schema": "assets"}
+
+    dn: Mapped[str] = mapped_column(String(512), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))            # host name, lower case, without the domain
+    dns: Mapped[str | None] = mapped_column(String(256))
+    os: Mapped[str | None] = mapped_column(String(128))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_logon: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ConnectorStatus(Base):
     __tablename__ = "connector_status"
     __table_args__ = {"schema": "core"}

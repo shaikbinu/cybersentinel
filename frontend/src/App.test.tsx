@@ -351,29 +351,42 @@ describe("console", () => {
     expect(exposed).toHaveTextContent("password in clear text");
   });
 
-  it("shows SentinelOne activity, agents and coverage on Endpoint Security", async () => {
+  it("shows SentinelOne activity, agents, AD coverage and attention items on Endpoint Security", async () => {
     const t = new Date(now).toISOString();
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
       "GET /api/v1/endpoints/summary": () => ({ status: 200, body: {
         days: 30, threats: [],
+        tiles: { hosts: 3, agents: 4, active: 4, offline: 1, outdated: 1, edr_coverage: 50, edr_coverage_basis: "ad" },
+        breakdown: { sentinelone: { os: [{ value: "Windows 11 Pro", count: 2 }], groups: [{ value: "Default site / Default Group", count: 2 }], versions: [{ value: "25.1.4.434", count: 1 }, { value: "25.1.3.334", count: 1 }] } },
+        attention: [{ kind: "duplicate", source: "sentinelone", name: "TSH-DT232", ip: "172.16.10.5", last_seen: t, detail: "2 agents share this host name" }],
+        ad: { assessed_at: t, computers: 4, active: 2, active_days: 30, with_sentinelone: 1, with_wazuh: 1, sentinelone_not_in_ad: 0,
+          missing_sentinelone: [{ name: "pc-03", dns: "pc-03.corp.example", os: "Windows 11 Pro", last_logon: t }], missing_wazuh: [] },
         coverage: { both: 1, wazuh_only: ["srv-db"], sentinelone_only: [] },
         connectors: [
-          { source: "wazuh", label: "Wazuh", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, agents_updated: t, threats: null, threats_last_pass: null, new_last_pass: null, console: null },
-          { source: "sentinelone", label: "SentinelOne", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 1, active: 1, stale: 0, agents_updated: t, threats: 0, threats_last_pass: 0, new_last_pass: 0, console: "https://x.sentinelone.net" }],
+          { source: "wazuh", label: "Wazuh", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 0, latest_version: "Wazuh v4.14.1", agents_updated: t, threats: null, threats_last_pass: null, new_last_pass: null, console: null },
+          { source: "sentinelone", label: "SentinelOne", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 1, latest_version: "25.1.4.434", agents_updated: t, threats: 0, threats_last_pass: 0, new_last_pass: 0, console: "https://x.sentinelone.net",
+            reported: { at: t, threats_30d: 0, threats_365d: 0, threats_all: 0, unresolved: 0, star_30d: null, star_error: "403" } }],
         agents: [
           { source: "wazuh", name: "srv-db", ip: "172.16.30.5", os: "Ubuntu 24.04", status: "active", version: "4.14.1", groups: ["default"], last_seen: t, stale: false },
-          { source: "sentinelone", name: "PC-01", ip: "172.16.40.9", os: "Windows 11", status: "active", version: "24.1", groups: ["Default site"], last_seen: t, stale: false }],
+          { source: "sentinelone", name: "PC-01", ip: "172.16.40.9", os: "Windows 11", status: "active", version: "25.1.3.334", groups: ["Default site"], last_seen: t, stale: false, outdated: true }],
       } }),
     };
     window.history.pushState({}, "", "/endpoints");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Endpoint Security" })).toBeInTheDocument();
-    expect(await screen.findByLabelText("Endpoint connectors")).toHaveTextContent("0 threat(s) in 30 days; last pass read 0");
-    expect(screen.getByText(/SentinelOne reported no threats/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Endpoint summary")).toHaveTextContent("50%");
+    const cards = screen.getByLabelText("Endpoint connectors");
+    expect(cards).toHaveTextContent("Console reports (every status): 0 threats in 30 days, 0 in a year, 0 ever, 0 unresolved");
+    expect(cards).toHaveTextContent("not readable with this token (403)");
+    expect(screen.getByLabelText("Agent version")).toHaveTextContent("25.1.3.334");
+    expect(screen.getByText(/Without SentinelOne \(1\)/)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Export CSV" })[0]).toHaveAttribute("href", "/api/v1/endpoints/ad-gaps.csv?agent=sentinelone");
+    expect(screen.getByRole("table", { name: "Needs attention" })).toHaveTextContent("TSH-DT232");
     await userEvent.selectOptions(screen.getByLabelText("Source"), "sentinelone");
     const agents = screen.getByRole("table", { name: "Agents" });
     expect(agents).toHaveTextContent("PC-01");
+    expect(agents).toHaveTextContent("(older)");
     expect(agents).not.toHaveTextContent("srv-db");
   });
 
