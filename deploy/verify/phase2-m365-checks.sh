@@ -10,7 +10,7 @@ chk() { local d=$1; shift; if "$@" >/dev/null 2>&1; then printf '  PASS  %s\n' "
 chk "cs-m365 running and healthy"                 sh -c "[ \$(docker inspect -f '{{.State.Health.Status}}' cs-m365) = healthy ]"
 chk "cs-m365 has the fixed address 172.31.20.32"  sh -c "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' cs-m365 | grep -qw 172.31.20.32"
 chk "proxy: cs-m365 limited to its own host list" grep -q 'http_access allow m365_connector m365_egress' "$CS_CONFIG/squid/squid.conf"
-chk "proxy list holds only Microsoft hosts"       sh -c "! grep -v '^#' $CS_CONFIG/squid/m365-egress.txt | grep -vqxE 'login\.microsoftonline\.com|graph\.microsoft\.com|'"
+chk "proxy list holds only Microsoft hosts"       sh -c "! grep -v '^#' $CS_CONFIG/squid/m365-egress.txt | grep -vqxE 'login\.microsoftonline\.com|graph\.microsoft\.com|manage\.office\.com|'"
 chk "cs-m365 has no direct internet access"       docker exec cs-m365 python -c "
 import socket
 try:

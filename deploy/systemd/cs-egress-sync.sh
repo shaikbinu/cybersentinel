@@ -4,7 +4,7 @@
 #
 # Guardrails: only lines that are plain public host names are accepted, at most 25; anything else stops the sync and
 # leaves the current list in place. The list is used by one Squid rule only (source 172.31.20.30, the intel worker).
-# The SentinelOne and Microsoft 365 connectors have their own lists (at most 2 hosts each, one Squid rule each).
+# The SentinelOne and Microsoft 365 connectors have their own lists (at most 3 hosts each, one Squid rule each).
 set -uo pipefail
 list=/opt/cybersentinel/config/squid/integration-egress.txt
 max=25
@@ -22,12 +22,13 @@ while IFS= read -r h; do
 done <<<"$hosts"
 [[ $count -le $max ]] || { log "refused: $count hosts is over the limit of $max; list unchanged"; exit 1; }
 
-# Connectors with their own proxy list (module 8): only the hosts approved for that connector, at most 2
+# Connectors with their own proxy list (module 8): only the hosts approved for that connector, at most 3
+# (Microsoft 365: login, graph and manage.office.com)
 own_list() { # connector file label
   local name=$1 file=/opt/cybersentinel/config/squid/$2 label=$3 got new
   [[ -f $file ]] || return 0
   got=$(timeout 60 docker exec cs-api python -m cybersentinel.egress approved "$name") || return 0
-  if [[ -n $got ]] && { [[ $(wc -l <<<"$got") -gt 2 ]] || grep -qvE "$host_re" <<<"$got"; }; then
+  if [[ -n $got ]] && { [[ $(wc -l <<<"$got") -gt 3 ]] || grep -qvE "$host_re" <<<"$got"; }; then
     log "refused: invalid $label host list; unchanged"
     return 0
   fi
