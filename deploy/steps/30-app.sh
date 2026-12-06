@@ -59,6 +59,10 @@ fi
 if [[ -s $CS_SECRETS/fortigate_bao_role_id && -s $CS_SECRETS/ndr_bao_role_id && -s $CS_SECRETS/s1_bao_role_id ]]; then
   profiles+=(network); containers+=(cs-fortigate cs-ndr cs-s1)
 fi
+# Microsoft 365 / Entra connector (module 8): once step 34 (run by step 38) has issued its AppRole
+if [[ -s $CS_SECRETS/m365_bao_role_id && -s $CS_SECRETS/m365_bao_secret_id ]]; then
+  profiles+=(m365); containers+=(cs-m365)
+fi
 COMPOSE_PROFILES=$(IFS=,; echo "${profiles[*]}"); export COMPOSE_PROFILES
 log "building and starting: ${containers[*]}"
 compose -f app.yml build --pull

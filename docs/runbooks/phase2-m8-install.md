@@ -38,6 +38,18 @@ the firewall. No new listening port; the two connectors can reach nothing until 
 SentinelOne: Integrations, SentinelOne, Edit: console address (https://<name>.sentinelone.net), Save. Then
 Integrations, Internet access: approve that host (authentication code). Then the API token, Save, Test.
 
+## 4b. Microsoft 365 / Entra ID (optional)
+
+1. Entra admin center, App registrations, New registration: name "Cyber Sentinel (read-only)", single tenant, no
+   redirect URI. Copy the Application (client) ID and the Directory (tenant) ID.
+2. API permissions, Add, Microsoft Graph, Application permissions: SecurityAlert.Read.All, IdentityRiskEvent.Read.All,
+   AuditLog.Read.All, Policy.Read.All, Directory.Read.All. Then Grant admin consent.
+3. Certificates & secrets, New client secret (12 or 24 months): copy the Value. Note the expiry date.
+4. VM2: `deploy/steps/38-m365.sh` (asks for an OpenBao administrator login).
+5. Console, Integrations, Microsoft 365 / Entra ID: tenant ID and application ID, Save; Internet access: approve
+   login.microsoftonline.com and graph.microsoft.com (MFA); then the client secret; Test.
+6. `deploy/verify/phase2-m365-checks.sh`.
+
 ## 5. Checks
 
 ```bash

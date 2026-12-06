@@ -146,6 +146,7 @@ export interface IncidentDetail {
     src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null }[];
   notes: { id: number; ts: string; author: string; kind: string; text: string }[];
   playbooks?: { id: string; title: string; steps: string[] }[];
+  evidence?: SigninEvidence | null;
 }
 
 export interface AiStatus { enabled: boolean; available: boolean; models: string[]; embed_model?: string | null; detail: string | null }
@@ -156,4 +157,10 @@ export interface AiRequestRow {
   response: string | null; error: string | null; prompt_tokens: number | null; completion_tokens: number | null;
   duration_ms: number | null; trigger?: "user" | "auto";
   refs?: { source: string; ref: string; title: string; label: string; score: number }[];
+}
+
+export interface SigninEvidence {
+  failed_signins: number; successful_signins_flagged: number; accounts: number; addresses: string[]; countries: string[];
+  failure_reasons: Record<string, number>; lockouts: number; mfa_results: Record<string, number>;
+  rows: { ts: string; account: string | null; src_ip: string | null; country: string | null; outcome: string; mfa: string | null; client: string | null; why_flagged: string | null }[];
 }

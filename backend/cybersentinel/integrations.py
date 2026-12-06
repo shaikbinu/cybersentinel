@@ -215,8 +215,36 @@ CATALOGUE: tuple[Kind, ...] = (
                 "Kept as alerts: threats (malicious and not mitigated opens an incident on its own). The agent list "
                 "appears with the endpoints.",
                 "Requests go through the egress proxy, to the approved console host only.")),
-    Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud", "Sign-ins, audit and security alerts.", False,
-         planned="module 8"),
+    Kind("m365", "Microsoft 365 / Entra ID", "Identity and cloud",
+         "Security alerts, risky and failed sign-ins and identity posture from Microsoft Graph, read-only.", True,
+         (Field("tenant_id", "Tenant ID", help="Entra admin center, Overview: Tenant ID (a GUID)."),
+          Field("client_id", "Application (client) ID",
+                help="Entra admin center, App registrations, New registration (single tenant, no redirect URI), "
+                     "then copy its Application (client) ID."),
+          Field("client_secret", "Client secret", secret=True, kind="password",
+                help="The app, Certificates & secrets, New client secret: copy the Value (shown once). Note the expiry "
+                     "date."),
+          Field("org_addresses", "Organisation internet addresses (optional)", required=False,
+                help="Your offices' public addresses or networks, comma-separated (for example 203.0.113.10, "
+                     "198.51.100.0/28). A successful sign-in from them is normal. Addresses that 5 or more accounts "
+                     "sign in from are also learned automatically and listed on Identity Security."),
+          Field("never_use_accounts", "Emergency (never-use) accounts", required=False,
+                default="emergency, breakglass, break-glass, break.glass",
+                help="Accounts that should never sign in (break-glass): full addresses, or words in the account "
+                     "name, comma-separated. Any sign-in attempt on them, failed or successful, opens an incident.")),
+         worker="cs-m365", hosts=("login.microsoftonline.com", "graph.microsoft.com"),
+         notes=("API permissions, type Application, all read-only, then Grant admin consent: SecurityAlert.Read.All, "
+                "IdentityRiskEvent.Read.All, AuditLog.Read.All, Policy.Read.All, Directory.Read.All.",
+                "Sign-in logs need Entra ID P1 and risk detections P2; whatever the licence does not cover is skipped "
+                "and named on the card.",
+                "Kept as alerts: security alerts, risk detections, failed sign-ins (wrong password, unknown user, "
+                "lockout) and a successful sign-in only when it is suspicious for that account (after its own "
+                "failures from a new address, from a spraying address, with a risk detection, or from a new country), "
+                "slow attempts on one account over 24 hours, emergency-account use, and directory changes (admin roles, "
+                "app consents and secrets, Conditional Access, MFA methods, guests). "
+                "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on Identity Security.",
+                "Requests go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
+                "after approval under Internet access. Nothing is changed in the tenant.")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",
@@ -245,7 +273,7 @@ BY_NAME = {k.name: k for k in CATALOGUE}
 
 
 # Built-in integrations with their own connector container and their own proxy allowlist (only their hosts)
-OWN_EGRESS = ("sentinelone",)
+OWN_EGRESS = ("sentinelone", "m365")
 MAX_EGRESS_HOSTS = 25      # approved internet destinations for added integrations, at most
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 

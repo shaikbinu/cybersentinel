@@ -52,6 +52,51 @@ Only security-relevant entries become alerts; the rest stays on the device:
   `https://<name>.sentinelone.net`. The intel worker's list leaves that host out, and the intel worker cannot read the
   token.
 
-## Later in module 8
+## Microsoft 365 / Entra ID (optional)
 
-Microsoft 365 / Entra ID (optional, Graph API).
+- Microsoft Graph with an app registration (client credentials), application permissions that only read:
+  SecurityAlert.Read.All, IdentityRiskEvent.Read.All, AuditLog.Read.All, Policy.Read.All, Directory.Read.All. Tenant
+  and client IDs are settings; the client secret lives in OpenBao (kv/connectors/m365, AppRole cs-m365 only).
+- cs-m365 (172.31.20.32) reaches login.microsoftonline.com and graph.microsoft.com only, through Squid with its own
+  list (`m365-egress.txt`), filled by cs-egress-sync once an administrator approves the two hosts on the Integrations
+  page. The intel worker never gets these hosts.
+- Kept as alerts: alerts_v2 security alerts, Entra ID Protection risk detections, failed sign-ins with selected
+  error codes (50126, 50034, 50053, 50057, 50055, 53003), and a successful sign-in only when it is suspicious for that
+  account. Revised 5 Dec after a shared office address (NAT) made one critical alert per user: successes are judged
+  per account, never per address. Every success feeds a baseline (events.m365_signin_seen: account, address,
+  country, first and last time, kept 90 days). Critical (12): 5+ failures of the same account within 1 hour, then a
+  success from an address new for that account; a success from an address that failed for 5+ accounts within 1 hour
+  (spraying); a success with an Entra ID risk detection or from an anonymising service. High (10): a country new for
+  the account, after a 7-day learning period. Never an alert: a success from an organisation address (learned when 5+
+  accounts signed in from it in 30 days, or on the allow-list on the card). At most one alert per account, address and
+  day. Failures from an organisation address are tagged org_address; spraying from it needs 20+ accounts. The alerts
+  of the first rule (m365-signin-ok) are lowered to level 3 (m365-signin-old) and incidents made only of them are
+  closed as false positives, both audited. Routine sign-in interrupts are not kept. Parts the licence does not cover
+  (P1 sign-in logs, P2 risk detections) are skipped and named, the rest runs.
+- Posture every six hours (security defaults, Conditional Access, MFA registration, Global Administrators) is kept
+  in the connector status, not as alerts, and shown on Identity Security.
+- Incidents with sign-ins carry a "verified facts" table (counts, accounts, addresses, countries, failure reasons,
+  lockouts, MFA results, one row per sign-in); the AI gets the same facts and may not call it an attack beyond them.
+  Identity Security lists every failed sign-in (account, address, country, reason, client, MFA, whether the account
+  signed in afterwards), exportable as CSV (audited). Directory sync accounts (Sync_*) are labelled, not counted as
+  administrators without MFA.
+- Slow attempts (5 Dec, after SB's table showed lockouts from DE/BR/US on one account over hours): correlation
+  m365_account reads 24 hours from the database (the incident pass otherwise looks at 2 hours) and opens one incident
+  per account per day: medium for failures from 3+ outside addresses or 2+ countries, a smart lockout outside the
+  organisation's addresses, or an Entra block of a malicious address (50053 with that reason); high when a flagged
+  success follows or for an emergency account; critical when a flagged success is critical. A success from an
+  outside address after such attempts is critical without MFA, high with MFA satisfied (status.additionalDetails).
+  Also flagged: any sign-in of an emergency (never-use) account (list on the card, default names containing
+  emergency or breakglass), a Global Administrator signing in from an outside address, and two countries for one
+  account within 2 hours (impossible travel, or a VPN).
+- Directory audit log (AuditLog.Read.All, no extra permission): role assignments (Global, Privileged Role and
+  Privileged Authentication Administrator critical, other admin roles high), app consent, application permissions,
+  new app secrets or service principal credentials, Conditional Access added, changed or deleted, per-user MFA off,
+  MFA methods removed or set by an administrator, admin password resets, guest invitations, federation and partner
+  changes; user creation, MFA registration and device registration are kept at low levels for context. A posture
+  snapshot that is weaker than the previous one (security defaults off, the MFA or legacy-auth policy gone) is a
+  critical alert.
+- Not yet (needs Office 365 Management APIs > ActivityFeed.Read, host manage.office.com): mailbox inbox rules and
+  forwarding, mailbox permissions, SharePoint/OneDrive downloads and sharing.
+- User principal names are data, never titles. Correlation cloud_spray: one address against 5+ accounts (high) or
+  one account 10+ failures from 3+ addresses (medium) within 30 minutes.

@@ -4,6 +4,7 @@
 #
 # Guardrails: only lines that are plain public host names are accepted, at most 25; anything else stops the sync and
 # leaves the current list in place. The list is used by one Squid rule only (source 172.31.20.30, the intel worker).
+# The SentinelOne and Microsoft 365 connectors have their own lists (at most 2 hosts each, one Squid rule each).
 set -uo pipefail
 list=/opt/cybersentinel/config/squid/integration-egress.txt
 max=25
@@ -21,19 +22,23 @@ while IFS= read -r h; do
 done <<<"$hosts"
 [[ $count -le $max ]] || { log "refused: $count hosts is over the limit of $max; list unchanged"; exit 1; }
 
-# SentinelOne connector (module 8): its own list, only the console host approved for it
-s1list=/opt/cybersentinel/config/squid/sentinelone-egress.txt
-if [[ -f $s1list ]] && s1=$(timeout 60 docker exec cs-api python -m cybersentinel.egress approved sentinelone); then
-  if [[ -z $s1 || ( $(wc -l <<<"$s1") -le 2 && $(grep -cvE "$host_re" <<<"$s1") -eq 0 ) ]]; then
-    s1new=$(printf '# SentinelOne console host approved on the Integrations page\n%s\n' "$s1")
-    if [[ "$s1new" != "$(cat "$s1list")" ]]; then
-      printf '%s\n' "$s1new" > "$s1list"
-      docker exec cs-squid squid -k reconfigure && log "SentinelOne egress updated: ${s1:-none}"
-    fi
-  else
-    log "refused: invalid SentinelOne host list; unchanged"
+# Connectors with their own proxy list (module 8): only the hosts approved for that connector, at most 2
+own_list() { # connector file label
+  local name=$1 file=/opt/cybersentinel/config/squid/$2 label=$3 got new
+  [[ -f $file ]] || return 0
+  got=$(timeout 60 docker exec cs-api python -m cybersentinel.egress approved "$name") || return 0
+  if [[ -n $got ]] && { [[ $(wc -l <<<"$got") -gt 2 ]] || grep -qvE "$host_re" <<<"$got"; }; then
+    log "refused: invalid $label host list; unchanged"
+    return 0
   fi
-fi
+  new=$(printf '# %s hosts approved on the Integrations page\n%s\n' "$label" "$got")
+  if [[ "$new" != "$(cat "$file")" ]]; then
+    printf '%s\n' "$new" > "$file"
+    docker exec cs-squid squid -k reconfigure && log "$label egress updated: ${got:-none}"
+  fi
+}
+own_list sentinelone sentinelone-egress.txt SentinelOne
+own_list m365 m365-egress.txt "Microsoft 365"
 
 new=$(printf '# Approved on the Integrations page or with deploy/steps/35-egress.sh; one host per line\n%s\n' "$hosts")
 [[ "$new" == "$(cat "$list")" ]] && exit 0

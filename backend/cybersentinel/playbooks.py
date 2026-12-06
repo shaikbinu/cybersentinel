@@ -1,4 +1,4 @@
-"""Practical response steps for an incident, chosen from what its alerts show (FortiGate first). Shown on the
+"""Practical response steps for an incident, chosen from what its alerts show (FortiGate, Microsoft 365). Shown on the
 incident page and given to the local AI as reference steps. Advice only: nothing is ever changed on a device.
 
 Commands are FortiOS 7.4 CLI; check them against the firmware in use before applying, in a change window."""
@@ -81,11 +81,50 @@ OUTBOUND_BAD = {
 }
 
 
+M365_SUCCESS = {
+    "id": "m365_suspicious_signin",
+    "title": "Suspicious Microsoft 365 sign-in: confirm with the user, then contain",
+    "steps": [
+        "Ask the account owner (by phone, not by e-mail) whether they signed in at that time, from that place. The "
+        "account, address and country are in the evidence table above.",
+        "If not confirmed: Entra admin center > Users > the account > Revoke sessions, then Reset password, and "
+        "remove any MFA method the user does not recognise (Authentication methods). Block sign-in until done.",
+        "Check what the session did: Microsoft Purview > Audit (mailbox access, new inbox rules, forwarding, file "
+        "downloads) and Exchange admin center > the mailbox > forwarding and inbox rules.",
+        "Check Entra admin center > Enterprise applications > Consent and permissions for apps the user consented "
+        "to recently.",
+    ],
+}
+
+M365_SPRAY = {
+    "id": "m365_password_spray",
+    "title": "Failed Microsoft 365 sign-ins against several accounts: close the gaps they target",
+    "steps": [
+        "Identity Security > Failed sign-ins shows each account and address; the column \"Success for the account "
+        "afterwards\" tells whether any of them signed in later. Treat such an account with the suspicious sign-in "
+        "steps.",
+        "Require MFA for all users with Conditional Access (template \"Require multifactor authentication for all "
+        "users\") and block legacy authentication (template \"Block legacy authentication\"): spraying works "
+        "mostly through legacy protocols that skip MFA.",
+        "Entra admin center > Protection > Authentication methods > Password protection: smart lockout threshold "
+        "10, duration 60 seconds or more, and a custom banned-password list with the company and product names.",
+        "If the source is abroad and you have no users there: Conditional Access > Named locations, a "
+        "countries location, and a policy that blocks sign-ins from it.",
+    ],
+}
+
+
 def for_alerts(alerts: list[Alert]) -> list[dict]:
     """The playbooks that apply to these alerts, most urgent first."""
     from .incidents import blocked
     fg = [a for a in alerts if a.source == "fortigate"]
+    ms = [a for a in alerts if a.source == "m365"]
     out: list[dict] = []
+    if any("authentication_success" in (a.rule_groups or []) and a.level >= 7 for a in ms):
+        out.append(M365_SUCCESS)
+    if len({str((a.raw or {}).get("user")).lower() for a in ms
+            if "authentication_failed" in (a.rule_groups or [])}) >= 5:
+        out.append(M365_SPRAY)
     if any("authentication_success" in (a.rule_groups or []) for a in fg):
         out.append(VPN_SUCCESS)
     if any(a.rule_id.startswith("fgt-vpn") and set(a.rule_groups or []) & AUTH_FAIL for a in fg):

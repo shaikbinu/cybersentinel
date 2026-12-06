@@ -17,13 +17,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, func, literal, select
+from sqlalchemy import and_, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from . import audit, noise
 from .config import get_settings
-from .models import Alert, Incident, IncidentAlert, IncidentNote
+from .models import Alert, ConnectorStatus, Incident, IncidentAlert, IncidentNote
 
 log = logging.getLogger("cybersentinel.incidents")
 
@@ -32,7 +32,8 @@ CLOSED = ("resolved", "false_positive")
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 AUTH_GROUPS = ("authentication_failed", "authentication_failures", "invalid_login", "brute_force")
 MERGE_WINDOW = timedelta(hours=24)
-SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne"}
+SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne",
+                 "m365": "Microsoft 365"}
 
 
 @dataclass
@@ -258,6 +259,129 @@ def describe_bad(rows: list[Alert], matcher, asset: str) -> tuple[str, str, str,
     return title, summary, severity, ip
 
 
+def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
+    """Microsoft 365 sign-in failures within 30 minutes: one address against 5+ different accounts (password
+    spraying, high), or one account failing 10+ times from 3+ addresses (brute force on that account, medium).
+    Account names stay out of titles (they may be attacker-chosen); they are in the alerts' data."""
+    since = now - timedelta(minutes=30)
+    rows = [a for a in alerts if a.source == "m365" and a.ts >= since
+            and "authentication_failed" in (a.rule_groups or []) and (a.raw or {}).get("user")]
+    by_ip: dict[str, list[Alert]] = defaultdict(list)
+    by_user: dict[str, list[Alert]] = defaultdict(list)
+    for a in rows:
+        if a.src_ip:
+            by_ip[a.src_ip].append(a)
+        by_user[str(a.raw["user"]).lower()].append(a)
+    for ip, rs in by_ip.items():
+        users = {str(a.raw["user"]).lower() for a in rs}
+        # The organisation's own shared address: users mistyping is normal there, so it takes many more accounts
+        own = any("org_address" in (a.rule_groups or []) for a in rs)
+        if len(users) >= (20 if own else 5):
+            yield Finding(rule="cloud_spray", key=f"cloud_spray:{ip}", severity="high", src_ip=ip,
+                          agent_name="Microsoft 365", title=f"Password spraying from {ip} against {len(users)} "
+                                                            "Microsoft 365 accounts",
+                          summary=f"Correlation: {len(rs)} failed sign-ins from {ip} for {len(users)} different "
+                                  "accounts within 30 minutes. Check the Identity Security page for any successful "
+                                  "sign-in from this address.", alerts=rs)
+    for user, rs in by_user.items():
+        ips = {a.src_ip for a in rs if a.src_ip}
+        if len(rs) >= 10 and len(ips) >= 3:
+            ref = external_ref(user)
+            yield Finding(rule="cloud_spray", key=f"cloud_bruteforce:{ref}", severity="medium",
+                          agent_name="Microsoft 365",
+                          title=f"Brute force on one Microsoft 365 account from {len(ips)} addresses (ref {ref})",
+                          summary=f"Correlation: {len(rs)} failed sign-ins for one account from {len(ips)} addresses "
+                                  "within 30 minutes. The account is named in the alerts' data. Make sure it has MFA "
+                                  "and check for a successful sign-in.", alerts=rs)
+
+
+def m365_accounts(db: Session, now: datetime) -> Iterable[Finding]:
+    """One incident per Microsoft 365 account per day when, within 24 hours, the account is under attempt (failures
+    from 3+ outside addresses or 2+ countries, a smart lockout or an Entra block of a malicious address), when an
+    emergency (never-use) account is used at all, or when a suspicious successful sign-in was flagged. Medium for
+    attempts; high when a success followed or for an emergency account; critical when a flagged success is critical.
+    Reads 24 hours from the database (the incident pass otherwise looks at the last two hours)."""
+    from .connectors import m365
+    rows = list(db.execute(select(Alert).where(
+        Alert.source == "m365", Alert.ts >= now - timedelta(hours=24), Alert.rule_groups.any("signin"),
+        Alert.rule_id != "m365-signin-old", noise.visible())).scalars())
+    org = m365.org_addresses(db)
+    st = db.get(ConnectorStatus, "m365")
+    lst = ((((st.detail or {}) if st else {}).get("posture") or {}).get("mfa") or {}).get("users_without_mfa")
+    no_mfa = set(lst) if isinstance(lst, list) else None
+    by: dict[str, list[Alert]] = defaultdict(list)
+    for a in rows:
+        u = str((a.raw or {}).get("user") or "").lower()
+        if u:
+            by[u].append(a)
+    for user, rs in by.items():
+        fails = [a for a in rs if "authentication_failed" in (a.rule_groups or [])]
+        oks = [a for a in rs if "authentication_success" in (a.rule_groups or []) and a.level >= 10]
+        never = [a for a in rs if "never_use_account" in (a.rule_groups or [])
+                 or "basis_neveruse" in (a.rule_groups or [])]
+        why = m365.account_pattern([{"src_ip": a.src_ip, "country": (a.raw or {}).get("country"),
+                                     "code": (a.raw or {}).get("errorCode"),
+                                     "reason": (a.raw or {}).get("failureReason") or (a.raw or {}).get("reason"),
+                                     "org": a.src_ip in org} for a in fails])
+        if not (why or oks or never):
+            continue
+        ref = external_ref(user)
+        top = max((a.level for a in oks), default=0)
+        countries = sorted({str((a.raw or {}).get("country")) for a in fails if (a.raw or {}).get("country")})
+        addrs = {a.src_ip for a in fails if a.src_ip}
+        # A name nobody in the tenant has (every failure "account does not exist") was typed by the attacker: it
+        # stays out of the title, in the alerts' data only.
+        real = bool(oks or never) or any((a.raw or {}).get("errorCode") != 50034 for a in fails)
+        who = user if real else "an account name that does not exist in the tenant"
+        mfa = None if no_mfa is None else user not in no_mfa
+        n_c = f"{len(countries)} countr{'y' if len(countries) == 1 else 'ies'}" if countries else "unknown countries"
+        counts = (f"{len(fails)} failed sign-in{'s' if len(fails) != 1 else ''} from {len(addrs)} "
+                  f"address{'es' if len(addrs) != 1 else ''} in {n_c} (24 h)")
+        if never:
+            n_ok = sum("authentication_success" in (a.rule_groups or []) for a in never)
+            title = (f"Emergency account used: {who} - {len(never)} sign-in attempt(s), {n_ok} successful "
+                     "(it should never sign in)")
+            severity = "critical" if n_ok else "high"
+        elif oks:
+            b = ((oks[-1].raw or {}).get("basis") or [{}])[0].get("text") or oks[-1].rule_description
+            what = b.replace("Microsoft 365 sign-in succeeded ", "").replace("Microsoft 365 sign-ins ", "")
+            title = f"Suspicious sign-in to {who}: succeeded {what}"
+            if what.startswith("for one account"):
+                title = f"Suspicious sign-ins to {who}: {what.removeprefix('for one account ')}"
+            severity = "critical" if top >= 12 else "high"
+        else:
+            blocked = sum(m365.malicious_block((a.raw or {}).get("errorCode"),
+                                               (a.raw or {}).get("failureReason") or (a.raw or {}).get("reason"))
+                          for a in fails)
+            if len(addrs) >= 3 or len(countries) >= 2:
+                lead = ("Account under attack has no MFA" if mfa is False else "Account under attack" if mfa is None
+                        else "Account under attack (MFA registered)")
+                title = f"{lead}: {who} - {counts}"
+            elif blocked:
+                title = (f"Microsoft blocked sign-ins to {who} from a malicious address: {blocked} attempt(s) "
+                         f"from {', '.join(sorted(addrs)[:3])}")
+            else:
+                title = f"Outside sign-in attempts locked {who}: {counts}"
+            severity = "high" if mfa is False and real else "medium"
+        facts = [counts.removesuffix(" (24 h)") + (f" ({', '.join(countries[:8])})" if countries else "")]
+        facts += why
+        if mfa is not None and real:
+            facts.append("MFA registered" if mfa else "no MFA registered")
+        facts += [f"flagged success: {(a.raw or {}).get('basis', [{}])[0].get('text', a.rule_description)}"
+                  for a in oks[:3]]
+        if not oks:
+            facts.append("no suspicious successful sign-in seen for this account")
+        yield Finding(rule="m365_account", key=f"m365_account:{ref}", severity=severity,
+                      agent_name="Microsoft 365", src_ip=(oks[-1].src_ip if oks else None), title=title,
+                      summary="Correlation (24 hours, one account): " + "; ".join(facts) + ".",
+                      alerts=sorted(rs, key=lambda a: a.ts))
+
+
+def external_ref(value: str) -> str:
+    import hashlib
+    return hashlib.sha256(value.encode()).hexdigest()[:8]
+
+
 def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
     """An internal host and malicious web sites (FortiGate web filter), within an hour: any visit that was let through
     (high), 3 or more different blocked sites (medium, possible phish click or infection), or 20+ blocked requests to
@@ -294,6 +418,11 @@ def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
 CORRELATION_RULES = {
     "known_bad_ip": ("Addresses on a known-bad list (abuse.ch, Spamhaus, MISP, added feeds): one incident per asset, "
                      "low when the firewall blocked them all"),
+    "cloud_spray": ("Microsoft 365 failed sign-ins within 30 minutes: one address against 5+ accounts, or one account "
+                    "10+ times from 3+ addresses"),
+    "m365_account": ("Microsoft 365, one account within 24 hours: failures from 3+ outside addresses or 2+ "
+                     "countries, a smart lockout, an Entra block of a malicious address, a flagged successful "
+                     "sign-in, or any use of an emergency account"),
     "web_threat": ("An internal host and malicious web sites within an hour: any visit let through, 3+ different "
                    "blocked sites, or 20+ blocked requests to one site"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
@@ -306,7 +435,7 @@ def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
     out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
     out += list(_high_level(alerts, s.incident_min_level))
-    for rule in (_password_spray, _attack_chain, _spread, _web_threat):
+    for rule in (_password_spray, _attack_chain, _spread, _web_threat, _cloud_spray):
         out += list(rule(alerts, now))
     return out
 
@@ -328,8 +457,10 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
     fresh = [a for a in f.alerts if a.id not in linked]
     if not fresh:
         return None, False
+    # One open incident per Microsoft 365 account while it stays open (attacks on one account go on for days)
+    window = timedelta(days=7) if f.rule == "m365_account" else MERGE_WINDOW
     inc = db.execute(select(Incident).where(Incident.dedup_key == f.key, Incident.status.in_(OPEN),
-                                            Incident.last_seen >= now - MERGE_WINDOW)
+                                            Incident.last_seen >= now - window)
                      .order_by(Incident.id.desc()).limit(1)).scalars().first()
     created = inc is None
     if created:
@@ -342,7 +473,7 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
     else:
         if SEVERITY_RANK[f.severity] > SEVERITY_RANK[inc.severity]:
             inc.severity = f.severity
-        if f.rule == "web_threat":      # the verdict can change (a visit let through): keep title and summary current
+        if f.rule in ("web_threat", "m365_account"):   # the verdict can change: keep title and summary current
             inc.title, inc.summary = f.title[:300], f.summary[:1000]
     db.execute(insert(IncidentAlert).values([{"incident_id": inc.id, "alert_id": a.id} for a in fresh])
                .on_conflict_do_nothing())
@@ -411,6 +542,8 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
                      details={"merged": [o.id for o in others], "severity": keep.severity,
                               "reason": "known-bad addresses: one incident per asset"})
         merged += len(others)
+    closed += _reclassify_m365(db, now)
+    merged += _merge_m365_days(db, now)
     has_visible = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
                    .where(noise.visible()))
     for inc in db.execute(select(Incident).where(Incident.status == "new", Incident.created_by == "system",
@@ -425,6 +558,81 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
     return {k: v for k, v in (("merged", merged), ("closed", closed)) if v}
 
 
+def _merge_m365_days(db: Session, now: datetime) -> int:
+    """Microsoft 365 account incidents were first keyed per account AND day, so an account attacked across midnight
+    (UTC) got a second incident. Open ones of the same account are merged into the oldest, keyed per account.
+    Audited; does nothing once done."""
+    rows = list(db.execute(select(Incident).where(Incident.rule == "m365_account", Incident.status.in_(OPEN),
+                                                  Incident.created_by == "system").order_by(Incident.id)).scalars())
+    groups: dict[str, list[Incident]] = defaultdict(list)
+    for inc in rows:
+        groups[":".join(inc.dedup_key.split(":")[:2])].append(inc)
+    n = 0
+    for key, incs in groups.items():
+        keep, others = incs[0], incs[1:]
+        if not others and keep.dedup_key == key:
+            continue
+        keep.dedup_key = key
+        for o in others:
+            db.execute(insert(IncidentAlert).from_select(
+                ["incident_id", "alert_id"],
+                select(literal(keep.id), IncidentAlert.alert_id).where(IncidentAlert.incident_id == o.id))
+                .on_conflict_do_nothing())
+            db.execute(delete(IncidentAlert).where(IncidentAlert.incident_id == o.id))
+            keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
+            if SEVERITY_RANK[o.severity] > SEVERITY_RANK[keep.severity]:
+                keep.severity = o.severity
+            o.status, o.closed_at, o.updated_at, o.alert_count = "resolved", now, now, 0
+            o.resolution = f"Merged into #{keep.id}: one incident per Microsoft 365 account"
+            db.add(IncidentNote(incident_id=o.id, author="system", kind="system", ts=now,
+                                text=f"Closed automatically: {o.resolution}. Its alerts moved to #{keep.id}."))
+        keep.alert_count = db.execute(select(func.count()).select_from(IncidentAlert)
+                                      .where(IncidentAlert.incident_id == keep.id)).scalar_one()
+        keep.updated_at = now
+        if others:
+            db.add(IncidentNote(incident_id=keep.id, author="system", kind="system", ts=now,
+                                text="Merged incident(s) of the same account into this one: "
+                                     + ", ".join(f"#{o.id}" for o in others)))
+            audit.record(db, "incident.merge", actor="system", object_type="incident", object_id=str(keep.id),
+                         details={"merged": [o.id for o in others], "reason": "one incident per Microsoft 365 account"})
+        n += len(others)
+    return n
+
+
+OLD_M365_SUCCESS = "m365-signin-ok"
+REVIEWED_M365_SUCCESS = "m365-signin-old"
+
+
+def _reclassify_m365(db: Session, now: datetime) -> int:
+    """The first Microsoft 365 rule kept every successful sign-in from an address with failures (per address, not per
+    account), so a shared office address made one critical alert per user. Those alerts are lowered to informational
+    and the incidents made only of them are closed as false positives. Audited; does nothing once done."""
+    n = db.execute(update(Alert).where(Alert.source == "m365", Alert.rule_id == OLD_M365_SUCCESS).values(
+        rule_id=REVIEWED_M365_SUCCESS, level=3, severity="low",
+        rule_description="Microsoft 365 sign-in succeeded (informational: kept by the earlier per-address rule, "
+                         "reviewed under the per-account rule)")).rowcount
+    if not n:
+        return 0
+    audit.record(db, "alert.reclassify", actor="system", object_type="rule", object_id=OLD_M365_SUCCESS,
+                 details={"alerts": n, "new_level": 3, "reason": "successes were judged per address, not per "
+                          "account: a shared organisation address made one critical alert per user"})
+    other = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
+             .where(Alert.rule_id != REVIEWED_M365_SUCCESS))
+    closed = 0
+    for inc in db.execute(select(Incident).where(Incident.status.in_(OPEN), Incident.created_by == "system",
+                                                 Incident.alert_count > 0, Incident.id.not_in(other))).scalars():
+        inc.status, inc.closed_at, inc.updated_at = "false_positive", now, now
+        inc.resolution = ("Closed automatically: the successful sign-ins were from a shared address and were flagged "
+                          "by the earlier per-address rule. Sign-ins are now judged per account; its alerts were "
+                          "lowered to informational.")
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now, text=inc.resolution))
+        audit.record(db, "incident.auto_close", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"reason": "rule corrected: Microsoft 365 successes judged per account", "rule": inc.rule,
+                              "alerts": inc.alert_count, "status": "false_positive"})
+        closed += 1
+    return closed
+
+
 def run(db: Session, now: datetime | None = None) -> dict:
     """Evaluate the recent alert window and open or extend incidents. Commits."""
     now = now or datetime.now(UTC)
@@ -435,7 +643,8 @@ def run(db: Session, now: datetime | None = None) -> dict:
     from .intel import Matcher
     matcher = Matcher.load(db)
     cleaned = consolidate(db, matcher, now)
-    for f in findings(alerts, now, matcher):
+    # Per-account Microsoft 365 first, so its alerts stay together (an alert joins one incident)
+    for f in [*m365_accounts(db, now), *findings(alerts, now, matcher)]:
         inc, created = _apply(db, f, now, matcher)
         if inc is not None:
             opened += created

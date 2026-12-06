@@ -8,6 +8,7 @@ from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
 from .. import audit, incidents, playbooks
+from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
@@ -63,12 +64,13 @@ def incident_rules(p: Principal = Depends(require("incidents.read"))):
 def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     inc = _get(db, iid)
     alerts = db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
-                        .where(IncidentAlert.incident_id == iid).order_by(Alert.ts.desc()).limit(200)).scalars()
+                        .where(IncidentAlert.incident_id == iid).order_by(Alert.ts.desc()).limit(200)).scalars().all()
     notes = db.execute(select(IncidentNote).where(IncidentNote.incident_id == iid)
                        .order_by(IncidentNote.ts, IncidentNote.id)).scalars()
     return {
         "incident": _out(inc),
         "playbooks": playbooks.for_incident(db, iid),
+        "evidence": m365.evidence(list(alerts)),
         "alerts": [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule_id": a.rule_id,
                     "rule": a.rule_description, "agent": a.agent_name, "src_ip": a.src_ip, "mitre": a.mitre_ids,
                     "tactics": a.mitre_tactics, "location": a.location} for a in alerts],

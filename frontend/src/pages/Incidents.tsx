@@ -12,7 +12,7 @@ const STATUS: Record<IncidentStatus, string> = {
   new: "New", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive",
 };
 const RULE: Record<string, string> = {
-  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
+  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
 };
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
 
@@ -158,6 +158,35 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
               onClick={() => void patch({ status, ...(closing ? { resolution } : {}) })}>Update status</button>
             {i.assignee !== me?.username && <button className="ghost" onClick={() => void patch({ assignee: me?.username })}>Assign to me</button>}
           </div>
+        )}
+
+        {d.evidence && (
+          <section aria-label="Verified facts">
+            <h3>Verified facts (sign-in logs)</h3>
+            <dl className="facts">
+              <dt>Failed sign-ins</dt><dd>{d.evidence.failed_signins}{Object.keys(d.evidence.failure_reasons).length > 0 && ` (${Object.entries(d.evidence.failure_reasons).map(([k, v]) => `${k}: ${v}`).join(", ")})`}</dd>
+              <dt>Successful sign-ins flagged</dt><dd>{d.evidence.successful_signins_flagged}</dd>
+              <dt>Accounts</dt><dd>{d.evidence.accounts}</dd>
+              <dt>Addresses</dt><dd className="mono">{d.evidence.addresses.join(", ") || "none"}</dd>
+              <dt>Countries</dt><dd>{d.evidence.countries.join(", ") || "not recorded"}</dd>
+              <dt>Lockouts</dt><dd>{d.evidence.lockouts}</dd>
+              <dt>MFA</dt><dd>{Object.entries(d.evidence.mfa_results).map(([k, v]) => `${k} (${v})`).join(", ")}</dd>
+            </dl>
+            <div className="table-wrap">
+              <table className="compact" aria-label="Sign-ins in this incident">
+                <thead><tr><th>Time</th><th>Account</th><th>Address</th><th>Country</th><th>Outcome</th><th>MFA</th><th>Why flagged</th></tr></thead>
+                <tbody>
+                  {d.evidence.rows.map((r, n) => (
+                    <tr key={n}>
+                      <td>{fmtDateTime(r.ts)}</td><td className="mono small">{r.account ?? ""}</td>
+                      <td className="mono small">{r.src_ip ?? ""}</td><td>{r.country ?? ""}</td>
+                      <td>{r.outcome}</td><td className="small">{r.mfa ?? ""}</td><td className="small">{r.why_flagged ?? ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         )}
 
         {d.playbooks && d.playbooks.length > 0 && (

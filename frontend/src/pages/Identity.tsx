@@ -1,0 +1,168 @@
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import { ago, fmtDateTime } from "../time";
+
+// Identity Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
+
+interface Check { key: string; status: "pass" | "warn" | "fail"; text: string; steps: string | null }
+interface FailedRow {
+  id: number; ts: string; account: string | null; src_ip: string | null; country: string | null; city: string | null;
+  reason: string | null; error_code: number | null; client: string | null; app: string | null; mfa: string | null;
+  success_after: boolean; success_after_same_address: boolean; organisation_address: string | null;
+}
+interface Top { value: string; count: number }
+interface Summary {
+  configured: boolean; enabled: boolean; last_success: string | null; last_error: string | null; skipped: string[];
+  posture_at: string | null; missing: string[]; checks: Check[];
+  posture: {
+    mfa: { users: number; without_mfa: number; admins: number; admins_without_mfa: string[] } | null;
+    roles: { global_admins: number; privileged_roles: Record<string, number> } | null;
+    conditional_access: { total: number; enabled: number; report_only: number } | null;
+    security_defaults: boolean | null;
+  };
+  days: number;
+  rules: { rule_id: string; description: string; level: number; count: number; addresses: number; last: string }[];
+  organisation_addresses: { address: string; accounts: number | null; source: string }[];
+  failed_signins: { total: number; addresses: number; accounts: number; top_countries: Top[]; top_accounts: Top[] };
+  recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
+}
+
+const CHIP = { pass: "good", warn: "warn", fail: "bad" } as const;
+const WORD = { pass: "OK", warn: "Review", fail: "Fix" } as const;
+const tops = (rows: Top[]) => rows.map((t) => `${t.value} (${t.count})`).join(", ");
+
+export function Identity() {
+  const [d, setD] = useState<Summary | null>(null);
+  const [error, setError] = useState("");
+  const [failed, setFailed] = useState<FailedRow[] | null>(null);
+  const [filter, setFilter] = useState("");
+  useEffect(() => { api<Summary>("/identity/summary").then(setD).catch((e: Error) => setError(e.message)); }, []);
+  useEffect(() => {
+    if (d?.configured) api<{ rows: FailedRow[] }>(`/identity/failed-signins?days=${d.days}`).then((r) => setFailed(r.rows)).catch((e: Error) => setError(e.message));
+  }, [d]);
+  const q = filter.trim().toLowerCase();
+  const shown = (failed ?? []).filter((r) => !q || [r.account, r.src_ip, r.country, r.reason].some((v) => (v ?? "").toLowerCase().includes(q)));
+
+  return (
+    <>
+      <h1>Identity Security</h1>
+      <p className="muted small">Microsoft 365 / Entra ID, read-only through Microsoft Graph: identity posture every six hours, security alerts and sign-in activity every two minutes.</p>
+      {error && <p role="alert" className="error">{error}</p>}
+      {d && !d.configured && (
+        <p className="muted">Not connected yet. An administrator sets it up under Integrations, Microsoft 365 / Entra ID.</p>
+      )}
+      {d && d.configured && (
+        <>
+          <div className="tiles" aria-label="Connector">
+            <div className={`tile ${d.last_error ? "status-down" : d.last_success ? "status-ok" : "status-degraded"}`}>
+              <span className="dot" aria-hidden="true" />
+              <div>
+                <strong>Microsoft 365 / Entra ID</strong>
+                <small>{d.last_error ? `Error: ${d.last_error}` : d.last_success ? `Connected, last data ${ago(d.last_success)}` : "Waiting for the first pass"}</small>
+                {d.skipped.length > 0 && <small>Not readable (permission or licence): {d.skipped.map((s) => s.split(":")[0]).join(", ")}</small>}
+              </div>
+            </div>
+          </div>
+
+          <h2>Posture {d.posture_at && <small className="muted">checked {ago(d.posture_at)}</small>}</h2>
+          {d.checks.length === 0 ? <p className="muted">No posture snapshot yet (taken every six hours).</p> : (
+            <ul className="check-list" aria-label="Posture checks">
+              {d.checks.map((c) => (
+                <li key={c.key}>
+                  <span className={`pill ${CHIP[c.status]}`}>{WORD[c.status]}</span> {c.text}
+                  {c.steps && <div className="muted small">How: {c.steps}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {d.missing.length > 0 && <p className="muted small">Not checked (permission missing): {d.missing.map((m) => m.split(":")[0]).join(", ")}</p>}
+          {d.posture.mfa && d.posture.mfa.admins_without_mfa.length > 0 && (
+            <>
+              <h3>Administrators without MFA</h3>
+              <ul className="mono small">{d.posture.mfa.admins_without_mfa.map((u) => (
+                <li key={u}>{u}{/^sync_.*\.onmicrosoft\.com$/i.test(u) && <span className="muted"> (directory sync account, Entra Connect: no MFA by design)</span>}</li>
+              ))}</ul>
+            </>
+          )}
+
+          <h2>Failed sign-ins ({d.days} days)</h2>
+          <dl className="facts">
+            <dt>Failed sign-ins</dt><dd>{d.failed_signins.total} from {d.failed_signins.addresses} address(es) for {d.failed_signins.accounts} account(s)</dd>
+            {d.failed_signins.top_countries.length > 0 && (<><dt>Countries</dt><dd>{tops(d.failed_signins.top_countries)}</dd></>)}
+            {d.failed_signins.top_accounts.length > 0 && (<><dt>Accounts tried most</dt><dd className="mono">{tops(d.failed_signins.top_accounts)}</dd></>)}
+          </dl>
+
+          <h3>Failed sign-ins by account and address</h3>
+          <div className="row">
+            <label className="grow">Filter<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Account, address, country or reason" /></label>
+            <a className="btn-link ghost" href={`/api/v1/identity/failed-signins?days=${d.days}&format=csv`} download>Export CSV</a>
+          </div>
+          {failed === null ? <p className="muted">Loading…</p> : shown.length === 0 ? <p className="muted">No failed sign-ins{q ? " match" : " in the window"}.</p> : (
+            <div className="table-wrap">
+              <table className="compact" aria-label="Failed sign-ins">
+                <thead><tr><th>Time</th><th>Account</th><th>Source address</th><th>Country</th><th>Error reason</th><th>Client app</th><th>MFA</th><th>Success afterwards</th></tr></thead>
+                <tbody>
+                  {shown.slice(0, 500).map((r) => (
+                    <tr key={r.id}>
+                      <td title={fmtDateTime(r.ts)}>{fmtDateTime(r.ts)}</td>
+                      <td className="mono small">{r.account ?? ""}</td>
+                      <td className="mono small">{r.src_ip ?? ""}{r.organisation_address && <span className="muted" title={r.organisation_address}> (organisation)</span>}</td>
+                      <td>{[r.country, r.city].filter(Boolean).join(", ")}</td>
+                      <td>{r.reason ?? ""}</td><td>{r.client ?? ""}</td><td className="small">{r.mfa ?? ""}</td>
+                      <td>{r.success_after ? (r.success_after_same_address ? "Yes, same address" : "Yes, other address") : "No"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {shown.length > 500 && <p className="muted small">Showing 500 of {shown.length}; the CSV export has all of them.</p>}
+            </div>
+          )}
+
+          <h3>Organisation addresses</h3>
+          <p className="muted small">A successful sign-in from these is normal (shared office address). Learned when 5 or more accounts sign in from an address within 30 days; add your own under Integrations, Microsoft 365 / Entra ID.</p>
+          {d.organisation_addresses.length === 0 ? <p className="muted">None yet.</p> : (
+            <ul className="mono small">{d.organisation_addresses.map((o) => <li key={o.address}>{o.address} <span className="muted">({o.source === "learned" ? `${o.accounts} accounts` : "allow-list"})</span></li>)}</ul>
+          )}
+
+          <h2>Detections</h2>
+          {d.rules.length === 0 ? <p className="muted">Nothing in the window.</p> : (
+            <div className="table-wrap">
+              <table aria-label="Identity detections">
+                <thead><tr><th>Detection</th><th>Level</th><th>Events</th><th>Addresses</th><th>Last seen</th></tr></thead>
+                <tbody>
+                  {d.rules.map((r) => (
+                    <tr key={r.rule_id}>
+                      <td>{r.description} <small className="muted">#{r.rule_id}</small></td>
+                      <td>{r.level}</td><td>{r.count}</td><td>{r.addresses}</td>
+                      <td title={fmtDateTime(r.last)}>{ago(r.last)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h2>Latest notable events</h2>
+          {d.recent.length === 0 ? <p className="muted">Nothing at level 7 or above.</p> : (
+            <div className="table-wrap">
+              <table className="compact" aria-label="Latest identity events">
+                <thead><tr><th>Time</th><th>Severity</th><th>Event</th><th>Account</th><th>Address</th></tr></thead>
+                <tbody>
+                  {d.recent.map((a) => (
+                    <tr key={a.id}>
+                      <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                      <td><span className={`sev sev-${a.severity}`}>{a.severity}</span></td>
+                      <td>{a.url ? <a href={a.url} target="_blank" rel="noreferrer noopener">{a.rule}</a> : a.rule}</td>
+                      <td className="mono small">{a.user ?? ""}</td>
+                      <td className="mono small">{a.src_ip ?? ""}{a.country ? ` ${a.country}` : ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}

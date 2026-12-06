@@ -298,6 +298,45 @@ services:
     mem_limit: 512m
     pids_limit: 128
 
+  # Microsoft 365 / Entra connector (module 8): read-only Microsoft Graph through the egress proxy, which lets this
+  # container (172.31.20.32) reach only login.microsoftonline.com and graph.microsoft.com once approved.
+  m365:
+    <<: *hardening
+    image: cybersentinel/api:local
+    container_name: cs-m365
+    profiles: [m365]
+    depends_on: { api: { condition: service_healthy } }
+    entrypoint: ["python", "-m", "cybersentinel.connectors.m365"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    environment:
+      CS_DB_HOST: postgres
+      CS_DB_PASSWORD_FILE: /run/secrets/postgres_app
+      CS_DB_SSLROOTCERT: /run/cs-tls/ca.crt
+      CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
+      CS_EGRESS_PROXY: http://172.31.20.10:3128
+      CS_BAO_ROLE_ID_FILE: /run/secrets/m365_bao_role_id
+      CS_BAO_SECRET_ID_FILE: /run/secrets/m365_bao_secret_id
+      TZ: UTC
+    volumes:
+      - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
+      - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
+      - /opt/cybersentinel/secrets/m365_bao_role_id:/run/secrets/m365_bao_role_id:ro
+      - /opt/cybersentinel/secrets/m365_bao_secret_id:/run/secrets/m365_bao_secret_id:ro
+      - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
+    networks:
+      cs_app: { ipv4_address: 172.31.20.32 }
+      cs_data: {}
+    healthcheck:
+      test: ["CMD", "python", "-m", "cybersentinel.connectors.m365", "--health"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 2m
+    mem_limit: 512m
+    pids_limit: 128
+
   # Automatic incident summaries (module 5): one at a time through the AI Gateway, never in the way of alert
   # ingestion or incident creation. Does nothing while AI is off (CS_AI_ENABLED / CS_AI_AUTO_SUMMARY=false).
   ai-worker:

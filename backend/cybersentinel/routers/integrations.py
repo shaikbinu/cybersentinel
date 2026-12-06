@@ -234,6 +234,18 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                     raise Problem(400, "Enter the SentinelOne console address, for example "
                                        "https://usea1-company.sentinelone.net")
                 v = f"https://{host}"
+            if k.name == "m365" and f.key in ("tenant_id", "client_id"):
+                v = v.lower()
+                if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", v):
+                    raise Problem(400, f"The {f.label} is a GUID, for example 0a1b2c3d-1111-2222-3333-444455556666")
+            if k.name == "m365" and f.key == "org_addresses" and v:
+                v = _org_addresses(v)
+            if k.name == "m365" and f.key == "never_use_accounts" and v:
+                parts = [x.strip().lower() for x in v.split(",") if x.strip()]
+                if len(parts) > 20 or not all(re.fullmatch(r"[a-z0-9._@'-]{3,128}", x) for x in parts):
+                    raise Problem(400, "Enter at most 20 account addresses or name words (3+ characters), "
+                                       "comma-separated")
+                v = ", ".join(parts)
             if f.key == "header_name" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
                 raise Problem(400, "The header name may only contain letters, digits and dashes")
             if k.name == "active_directory" and f.key == "dcs":
@@ -250,6 +262,22 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, "Enter the account as user@domain or DOMAIN\\user")
         out[key] = v
     return out
+
+
+def _org_addresses(value: str) -> str:
+    """Public addresses or networks (IPv4 /16 or smaller, IPv6 /48 or smaller), at most 20."""
+    from ..connectors import m365
+    try:
+        nets = m365.parse_networks(value)
+    except ValueError:
+        raise Problem(400, "Enter public addresses or networks, comma-separated, for example 203.0.113.10, "
+                           "198.51.100.0/28") from None
+    if len(nets) > 20:
+        raise Problem(400, "At most 20 organisation addresses or networks")
+    for n in nets:
+        if not n.is_global or n.prefixlen < (16 if n.version == 4 else 48):
+            raise Problem(400, f"{n} is not a public address or is too wide (IPv4 /16 or smaller)")
+    return ", ".join(str(n) if n.num_addresses > 1 else str(n.network_address) for n in nets)
 
 
 def _dcs(value: str) -> str:
