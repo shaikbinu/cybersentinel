@@ -246,7 +246,7 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                     raise Problem(400, "Enter at most 20 account addresses or name words (3+ characters), "
                                        "comma-separated")
                 v = ", ".join(parts)
-            if k.name in ("xposedornot", "hibp") and f.key == "domains" and v:
+            if k.name in ("xposedornot", "hibp", "hudsonrock") and f.key == "domains" and v:
                 parts = [x.strip().lower().strip(".") for x in v.split(",") if x.strip()]
                 if len(parts) > 5 or not all(ig.HOST_RE.match(x) for x in parts):
                     raise Problem(400, "Enter up to 5 email domains, comma-separated, for example example.com")

@@ -191,6 +191,20 @@ CATALOGUE: tuple[Kind, ...] = (
          notes=("Only the domain name and the API key are sent.",
                 "Optional: XposedOrNot covers most of the same breaches for free.")),
 
+    Kind("hudsonrock", "Hudson Rock infostealer summary (free)", "Dark web and exposure",
+         "Computers infected by password-stealing malware (infostealers) that held logins of your domain: how many "
+         "employee and user credentials were captured, the newest infection, the login pages involved, malware "
+         "families and password strength. Counts only: no accounts or passwords (for those, import a full report "
+         "on the Dark Web Monitoring page).", True,
+         (Field("domains", "Your domains", help="Comma-separated, for example example.com. Only the domain name is "
+                "sent."),
+          _interval(1440)),
+         worker="cs-intel", addable=True, hosts=("cavalier.hudsonrock.com",), feed=True,
+         notes=("Free community API of Hudson Rock (an infostealer intelligence company); only the domain name is "
+                "sent, once a day.",
+                "Employee credentials found here are a finding on Alerts (DW-06). Per-account detail needs their "
+                "paid service, or a report you import.")),
+
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "

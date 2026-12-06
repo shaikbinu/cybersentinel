@@ -67,6 +67,7 @@ def _findings(db: Session) -> list[dict]:
     out += _exposure_findings(db)
     out += _edr_findings(db)
     out += _vuln_findings(db)
+    out += _darkweb_findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 
@@ -74,6 +75,61 @@ EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed 
                   "account uses MFA. Ask the user whether they reused this password on other sites and change it "
                   "there too. Check its recent sign-ins on M365 Security for addresses or countries it does not "
                   "normally use.")
+
+
+STEALER_STEPS = ("Reset the password now and revoke the account's sign-in sessions (Entra ID: the user, Revoke "
+                 "sessions); remove MFA methods the user does not recognise. The computer that leaked it was infected "
+                 "with password-stealing malware (often a personal or home device): have it cleaned or reinstalled "
+                 "before it is used for work again, and change every password saved in its browser. Check sign-ins "
+                 "since the infection date.")
+
+
+def _darkweb_findings(db: Session) -> list[dict]:
+    """DW-03 credentials stolen by infostealer malware (per account for Microsoft 365, own sites and remote access;
+    other websites grouped), DW-04 access offered for sale, DW-06 employee computers infected (domain summary)."""
+    from datetime import UTC, datetime
+
+    from .. import darkweb
+    from ..models import DarkwebRecord
+    out = []
+    other = []
+    for a in darkweb.by_account(db):
+        if not set(a["categories"]) & {"own", "m365", "remote"}:
+            other.append(a)
+            continue
+        when = f", infected {a['latest']:%d %b %Y}" if a["latest"] else ""
+        sites = ", ".join(a["sites"][:3]) + (" …" if len(a["sites"]) > 3 else "")
+        out.append({"code": "DW-03", "severity": a["severity"], "category": "Identity", "source": "Dark web monitoring",
+                    "subject": a["subject"], "title": f"Password of {a['subject']} stolen by infostealer malware "
+                    f"({sites}{when})", "steps": STEALER_STEPS, "seen": a["latest"], "link": "/darkweb"})
+    if other:
+        out.append({"code": "DW-03", "severity": "medium", "category": "Identity", "source": "Dark web monitoring",
+                    "subject": f"{len(other)} account(s)", "title": f"{len(other)} account(s) with passwords for other "
+                    "websites stolen by infostealer malware (reused passwords put work accounts at risk)",
+                    "steps": STEALER_STEPS, "seen": max((a["latest"] for a in other if a["latest"]), default=None),
+                    "link": "/darkweb"})
+    for r in db.execute(select(DarkwebRecord).where(DarkwebRecord.kind == "for_sale")).scalars():
+        subject = r.account or r.site_host
+        out.append({"code": "DW-04", "severity": r.severity, "category": "Identity", "source": "Dark web monitoring",
+                    "subject": subject, "title": f"Access to {subject} offered for sale"
+                    + (f" on {r.venue}" if r.venue else ""),
+                    "steps": "Treat the related accounts as compromised: reset passwords, revoke sessions, check the "
+                             "infected computer and recent sign-ins.", "seen": r.infected_at or r.found_at,
+                    "link": "/darkweb"})
+    now = datetime.now(UTC)
+    for s in darkweb.domain_summaries(db):
+        sev = s.get("severity")
+        if not s.get("employees") or sev not in ("high", "medium"):
+            continue
+        out.append({"code": "DW-06", "severity": sev, "category": "Identity", "source": "Dark web monitoring",
+                    "subject": s.get("domain"),
+                    "title": f"{s['employees']} employee credential(s) of {s.get('domain')} "
+                    f"captured from computers infected by infostealer malware"
+                    + (f" (newest {str(s.get('last_employee'))[:10]})" if s.get("last_employee") else ""),
+                    "steps": "Get the per-account detail (an infostealer report imported on Dark Web Monitoring, or a "
+                             "paid feed), then reset those passwords and check the computers.",
+                    "seen": s.get("last_employee") or now, "link": "/darkweb"})
+    return out
 
 
 def _vuln_findings(db: Session) -> list[dict]:

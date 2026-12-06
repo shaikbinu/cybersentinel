@@ -385,14 +385,23 @@ describe("console", () => {
   it("lists exposed accounts on Dark Web Monitoring", async () => {
     const t = new Date(now).toISOString();
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read", "connectors.manage"] } }),
       "GET /api/v1/identity/exposure": () => ({ status: 200, body: { checked: 40, exposed: 1, last_check: t, sources: ["XposedOrNot (free breach check)"], accounts: [
           { account: "carol@corp.example", severity: "high", first_seen: t, checked_at: t, latest: "2021", sources: ["xposedornot"],
             breaches: [{ name: "ExampleLeak", date: "2021", data: "Email addresses;Passwords", password_risk: "plaintext" }] }] } }),
     };
+    routes["GET /api/v1/darkweb/detail"] = () => ({ status: 200, body: {
+      tiles: { stolen_credentials: 2, accounts: 1, important: 1, for_sale: 1, leaks: 0, mentions: 0, latest_infection: t, machines: 1 },
+      accounts: [{ account: "dana@corp.example", subject: "dana@corp.example", severity: "critical", sites: ["portal.corp.example"], categories: ["own"], latest: t, machines: ["DESKTOP-1"], count: 1 }],
+      domains: [{ domain: "corp.example", employees: 3, users: 117, third_parties: 4, last_employee: t, last_user: t, employee_urls: [{ url: "https://portal.corp.example/login", count: 2 }],
+        user_urls: [], families: [{ name: "Lumma", count: 2 }], employee_passwords: { total: 3, too_weak: 1, weak: 0, medium: 0, strong: 2 }, antivirus: [], checked_at: t }],
+      own_domains: ["corp.example"], imports: [] } });
     window.history.pushState({}, "", "/darkweb");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Dark Web Monitoring" })).toBeInTheDocument();
+    expect(await screen.findByLabelText("Infostealer summary corp.example")).toHaveTextContent("Employee logins stolen3");
+    expect(await screen.findByRole("table", { name: "Stolen logins by account" })).toHaveTextContent("dana@corp.example");
+    expect(screen.getByLabelText("Import a report")).toBeInTheDocument();
     const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Bars, type DayPoint, SigninTrend } from "../components/Bars";
-import { ago, fmtDateTime } from "../time";
+import { ago, fmtDateTime, fmtTime } from "../time";
 
 // M365 Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
 
@@ -36,7 +36,8 @@ interface Summary {
     trend: DayPoint[];
     gaps: { key: string; status: "fail" | "warn"; severity: string; text: string; steps: string | null }[];
   };
-  activity?: { state?: "ok" | "waiting" | "no_permission" | "error"; message?: string; at?: string; enabled?: string[]; events?: Record<string, number> };
+  activity?: { state?: "ok" | "waiting" | "no_permission" | "error" | "retrying"; message?: string; at?: string; enabled?: string[]; events?: Record<string, number>;
+    problems?: Record<string, string>; retry_at?: string; since?: string; fails?: number };
   mail_share?: { id: number; ts: string; severity: string; rule_id: string; rule: string; user: string | null; src_ip: string | null; kind: string }[];
   recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
 }
@@ -110,10 +111,11 @@ export function Identity() {
 
           <h2>Mailbox and SharePoint / OneDrive</h2>
           {(!d.activity || d.activity.state !== "ok") ? (
-            <p className="muted">{!d.activity?.state ? "Not started yet (checked every 5 minutes)." : d.activity.state === "waiting" ? "Waiting: approve manage.office.com under Integrations, Internet access." : d.activity.state === "no_permission" ? "Needs the permission Office 365 Management APIs > ActivityFeed.Read (Application) with admin consent in Entra." : `Error: ${d.activity.message ?? ""}`}</p>
+            <p className="muted">{!d.activity?.state ? "Not started yet (checked every 5 minutes)." : d.activity.state === "waiting" ? "Waiting: approve manage.office.com under Integrations, Internet access." : d.activity.state === "no_permission" ? `Needs the permission Office 365 Management APIs > ActivityFeed.Read (Application) with admin consent in Entra. ${d.activity.message ?? ""}` : d.activity.state === "retrying" ? `Microsoft's service is not answering yet: ${d.activity.message ?? ""}. Trying again automatically${d.activity.retry_at ? ` at ${fmtTime(d.activity.retry_at)}` : ""} (attempt ${d.activity.fails ?? 1}${d.activity.since ? `, since ${ago(d.activity.since)}` : ""}). For a tenant that has just been connected this can take a few hours.` : `Error: ${d.activity.message ?? ""}`}</p>
           ) : (
             <p className="muted small">Reading {(d.activity.enabled ?? []).join(", ")}{d.activity.at ? `, last read ${ago(d.activity.at)}` : ""}: forwarding and hiding inbox rules, mailbox forwarding, transport rules, mailbox permissions, "anyone" links, guest sharing, malware in files, mass download or delete.</p>
           )}
+          {d.activity?.state === "ok" && Object.entries(d.activity.problems ?? {}).map(([k, v]) => <p key={k} className="muted small">{k}: {v}</p>)}
           {(d.mail_share?.length ?? 0) > 0 && (
             <div className="table-wrap">
               <table className="compact" aria-label="Mailbox and SharePoint alerts">

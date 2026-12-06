@@ -42,6 +42,34 @@ class NotPermitted(RuntimeError):
     pass
 
 
+class Unavailable(RuntimeError):
+    """Microsoft answered 5xx or 429: try again later (with backoff)."""
+
+
+def ms_error(data: bytes | None) -> str:
+    """Microsoft's own error code and message from an error body, e.g. 'AF20023: The subscription was disabled'."""
+    try:
+        doc = json.loads(data or b"{}")
+    except ValueError:
+        return ""
+    err = doc.get("error") if isinstance(doc, dict) else None
+    if isinstance(err, dict):
+        return clean(f"{err.get('code') or ''}: {err.get('message') or ''}".strip(": "), 240)
+    if isinstance(doc, dict) and doc.get("Message"):
+        return clean(str(doc["Message"]), 240)
+    return ""
+
+
+def _fail(status: int, data: bytes | None) -> RuntimeError:
+    why = ms_error(data)
+    if status in (401, 403):
+        return NotPermitted(f"{status}: grant ActivityFeed.Read (Office 365 Management APIs) and admin consent"
+                            + (f" ({why})" if why else ""))
+    if status == 429 or status >= 500:
+        return Unavailable(f"Microsoft answered {status}" + (f" ({why})" if why else "") + "; will retry")
+    return RuntimeError(f"Management API answered {status}" + (f" ({why})" if why else ""))
+
+
 def _sev(level: int) -> str:
     return "critical" if level >= 12 else "high" if level >= 8 else "medium" if level >= 5 else "low"
 
@@ -58,21 +86,23 @@ def _get(token: str, url: str) -> tuple[Any, dict]:
     if not url.startswith(MANAGE + "/"):
         raise RuntimeError("unexpected Management API link")
     status, data, headers = http_with_headers("GET", url, {"Authorization": f"Bearer {token}"})
-    if status in (401, 403):
-        raise NotPermitted(f"{status}: grant ActivityFeed.Read (Office 365 Management APIs) and admin consent")
-    if status == 429:
-        raise RuntimeError("Management API rate limit (429): will retry")
     if status != 200:
-        raise RuntimeError(f"Management API answered {status}")
+        raise _fail(status, data)
     try:
         return json.loads(data or b"null"), headers
     except ValueError:
         raise RuntimeError("Management API sent an answer that is not JSON") from None
 
 
-def ensure_subscriptions(token: str, tenant: str) -> list[str]:
-    """Start the subscriptions this connector reads (once; later calls see them enabled). Returns enabled types."""
-    doc, _ = _get(token, f"{MANAGE}/{tenant}/activity/feed/subscriptions/list")
+def ensure_subscriptions(token: str, tenant: str, problems: dict | None = None) -> list[str]:
+    """Start the subscriptions this connector reads (once; later calls see them enabled). Returns enabled types.
+    When the list call fails with a Microsoft-side error the start calls are still tried (starting is idempotent)."""
+    problems = problems if problems is not None else {}
+    try:
+        doc, _ = _get(token, f"{MANAGE}/{tenant}/activity/feed/subscriptions/list")
+    except Unavailable as e:
+        problems["list"] = str(e)
+        doc = []
     on = {str(x.get("contentType")) for x in (doc or []) if isinstance(x, dict) and x.get("status") == "enabled"}
     for ct in CONTENT_TYPES:
         if ct in on:
@@ -81,11 +111,14 @@ def ensure_subscriptions(token: str, tenant: str) -> list[str]:
                                             f"contentType={ct}", {"Authorization": f"Bearer {token}",
                                                                   "Content-Type": "application/json"}, b"")
         if status in (401, 403):
-            raise NotPermitted(f"{status}: grant ActivityFeed.Read (Office 365 Management APIs) and admin consent")
+            raise _fail(status, data)
         if status == 200 or b"AF20024" in (data or b""):      # AF20024: already enabled
             on.add(ct)
         else:
-            log.warning("m365 activity: could not start %s (%s)", ct, status)
+            problems[ct] = str(_fail(status, data))
+            log.warning("m365 activity: could not start %s: %s", ct, problems[ct])
+    if not on and problems:
+        raise Unavailable("; ".join(f"{k}: {v}" for k, v in problems.items())[:400])
     return sorted(on & set(CONTENT_TYPES))
 
 
@@ -267,7 +300,8 @@ def own_domains(graph_get) -> set[str]:
 def poll(token: str, tenant: str, cursors: dict, own: set[str], now: datetime | None = None) -> tuple[list[dict], dict]:
     """New alerts and the updated cursors. Raises NotPermitted when ActivityFeed.Read is missing."""
     now = now or datetime.now(UTC)
-    enabled = ensure_subscriptions(token, tenant)
+    problems: dict[str, str] = {}
+    enabled = ensure_subscriptions(token, tenant, problems)
     rows: list[dict] = []
     counts = {}
     for ct in enabled:
@@ -275,11 +309,14 @@ def poll(token: str, tenant: str, cursors: dict, own: set[str], now: datetime | 
         try:
             events = read_events(token, tenant, ct, start, now)
         except ServiceError as e:
-            raise RuntimeError(str(e)) from None
+            raise Unavailable(str(e)) from None
+        except Unavailable as e:
+            problems[ct] = str(e)        # one content type failing (often the first hours) does not stop the other
+            continue
         counts[ct] = len(events)
         if ct == "Audit.Exchange":
             rows += [r for r in (normalise_exchange(e, own) for e in events) if r]
         else:
             rows += normalise_sharepoint(events)
         cursors[ct] = now.isoformat()
-    return rows, {"enabled": enabled, "events": counts}
+    return rows, {"enabled": enabled, "events": counts, "problems": problems}

@@ -780,7 +780,9 @@ def poll(db: Session, creds: dict) -> dict:
                               "logs. Grant the permissions (admin consent) listed on the card. "
                               + "; ".join(skipped)[:300])
     activity = pd.get("activity") or {}
-    if _last_activity[0] is None or time.monotonic() - _last_activity[0] >= ACTIVITY_EVERY:
+    retry_at = _ts(activity.get("retry_at")) if activity.get("state") == "retrying" else None
+    if (_last_activity[0] is None or time.monotonic() - _last_activity[0] >= ACTIVITY_EVERY) and \
+            (retry_at is None or datetime.now(UTC) >= retry_at):
         _last_activity[0] = time.monotonic()
         activity, added = _activity(db, creds, s, token, cursors, pd)
         new += added
@@ -833,8 +835,18 @@ def _activity(db: Session, creds: dict, s: dict, graph_token: str, cursors: dict
                 "domains_at": domains_at}, added
     except act.NotPermitted as e:
         _tokens.pop(act.SCOPE, None)
-        return {"state": "no_permission", "message": str(e)[:200], "at": now.isoformat()}, 0
-    except (PermissionError, RuntimeError, ServiceError) as e:
+        return {"state": "no_permission", "message": str(e)[:300], "at": now.isoformat()}, 0
+    except (act.Unavailable, ServiceError) as e:
+        # Microsoft-side or network trouble: back off 5, 10, 20, 40, then 60 minutes; the card says when
+        db.rollback()
+        prev = pd.get("activity") or {}
+        fails = int(prev.get("fails") or 0) + 1 if prev.get("state") == "retrying" else 1
+        wait = min(ACTIVITY_EVERY * 2 ** (fails - 1), 3600)
+        return {"state": "retrying", "message": str(e)[:300], "at": now.isoformat(), "fails": fails,
+                "since": prev.get("since") if prev.get("state") == "retrying" else now.isoformat(),
+                "retry_at": (now + timedelta(seconds=wait)).isoformat(), "enabled": prev.get("enabled"),
+                "domains": prev.get("domains"), "domains_at": prev.get("domains_at")}, 0
+    except (PermissionError, RuntimeError) as e:
         db.rollback()
         return {"state": "error", "message": str(e)[:200], "at": now.isoformat()}, 0
 

@@ -22,7 +22,7 @@ log = logging.getLogger("cybersentinel.sources")
 _creds_cache: dict[str, tuple[object, dict]] = {}
 SEVERITIES = ("critical", "high", "medium")
 URL_FEEDS = ("feed", "advisory_feed")   # always import (no separate "feed" switch)
-ALWAYS = (*URL_FEEDS, *exposure.KINDS)
+ALWAYS = (*URL_FEEDS, *exposure.KINDS, "hudsonrock")
 
 
 def creds(db: Session, name: str) -> dict:
@@ -76,6 +76,11 @@ def _items(name: str, entries: list[tuple[str, str, str]], severity: str, label:
     return out
 
 
+def _dw_test(name: str):
+    from . import darkweb
+    return darkweb.hr_test if name == "hudsonrock" else None
+
+
 def fetch(db: Session, name: str) -> str:
     """Import the indicators of one added integration now. Returns a short result line."""
     r = ig.row(db, name)
@@ -88,6 +93,12 @@ def fetch(db: Session, name: str) -> str:
     label = r.label or k.label
     if k.name in exposure.KINDS:
         return exposure.run(db, name, k.name, c, st)
+    if k.name == "hudsonrock":
+        from . import darkweb
+        doms = exposure.domains(st)
+        if not doms:
+            raise providers.ServiceError("no email domain set")
+        return darkweb.run_hr(db, name, st, doms)
     if k.name == "advisory_feed":
         from .feeds import store
         severity = st.get("severity") if st.get("severity") in (*SEVERITIES, "info") else "info"
@@ -160,7 +171,7 @@ def answer_tests(db: Session) -> None:
             ok, why = ig.egress_ready(db, r.name)
             if not ok:
                 raise providers.ServiceError(why)
-            test = (providers.TEST.get(k.name) or exposure.TEST[k.name]) if k else None
+            test = (providers.TEST.get(k.name) or exposure.TEST.get(k.name) or _dw_test(k.name)) if k else None
             msg = test(creds(db, r.name), ig.settings(db, r.name)) if test else "unknown template"
             if k and k.feed and (k.name in ALWAYS or ig.settings(db, r.name).get("feed")) and r.enabled:
                 msg += f"; import: {fetch(db, r.name)}"

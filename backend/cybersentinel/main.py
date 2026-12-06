@@ -14,6 +14,7 @@ from .routers import (
     ai,
     alerts,
     auth,
+    darkweb,
     endpoints,
     identity,
     incidents,
@@ -71,5 +72,6 @@ def create_app() -> FastAPI:
     api.include_router(identity.router)
     api.include_router(endpoints.router)
     api.include_router(vulnerabilities.router)
+    api.include_router(darkweb.router)
     app.include_router(api)
     return app
