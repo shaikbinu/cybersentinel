@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import audit, intel, lookups, providers
+from . import audit, exposure, intel, lookups, providers
 from . import integrations as ig
 from .feeds import _status, clean
 from .models import Incident, Lookup
@@ -22,6 +22,7 @@ log = logging.getLogger("cybersentinel.sources")
 _creds_cache: dict[str, tuple[object, dict]] = {}
 SEVERITIES = ("critical", "high", "medium")
 URL_FEEDS = ("feed", "advisory_feed")   # always import (no separate "feed" switch)
+ALWAYS = (*URL_FEEDS, *exposure.KINDS)
 
 
 def creds(db: Session, name: str) -> dict:
@@ -85,6 +86,8 @@ def fetch(db: Session, name: str) -> str:
         raise providers.ServiceError(why)
     c = creds(db, name)
     label = r.label or k.label
+    if k.name in exposure.KINDS:
+        return exposure.run(db, name, k.name, c, st)
     if k.name == "advisory_feed":
         from .feeds import store
         severity = st.get("severity") if st.get("severity") in (*SEVERITIES, "info") else "info"
@@ -129,7 +132,7 @@ def feeds_due(db: Session, last_run: dict[str, float], now: float) -> list[str]:
     for r in ig.added(db):
         k = ig.BY_NAME.get(r.template or "")
         st = ig.settings(db, r.name)
-        if not k or not k.feed or not r.enabled or (k.name not in URL_FEEDS and not st.get("feed")):
+        if not k or not k.feed or not r.enabled or (k.name not in ALWAYS and not st.get("feed")):
             continue
         if now - last_run.get(r.name, -1e12) >= interval(db, r.name):
             out.append(r.name)
@@ -157,8 +160,9 @@ def answer_tests(db: Session) -> None:
             ok, why = ig.egress_ready(db, r.name)
             if not ok:
                 raise providers.ServiceError(why)
-            msg = providers.TEST[k.name](creds(db, r.name), ig.settings(db, r.name)) if k else "unknown template"
-            if k and k.feed and (k.name in URL_FEEDS or ig.settings(db, r.name).get("feed")) and r.enabled:
+            test = (providers.TEST.get(k.name) or exposure.TEST[k.name]) if k else None
+            msg = test(creds(db, r.name), ig.settings(db, r.name)) if test else "unknown template"
+            if k and k.feed and (k.name in ALWAYS or ig.settings(db, r.name).get("feed")) and r.enabled:
                 msg += f"; import: {fetch(db, r.name)}"
             ig.report_test(db, r, True, msg)
         except Exception as exc:  # noqa: BLE001

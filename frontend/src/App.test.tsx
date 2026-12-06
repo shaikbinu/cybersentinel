@@ -314,6 +314,9 @@ describe("console", () => {
         days: 7, rules: [{ rule_id: "m365-signin-50126", description: "Microsoft 365 sign-in failed: invalid user name or password", level: 5, count: 40, addresses: 6, last: t }],
         failed_signins: { total: 40, addresses: 6, accounts: 9, top_countries: [{ value: "NL", count: 30 }], top_accounts: [{ value: "info@corp.example", count: 12 }] },
         recent: [],
+        exposure: { checked: 40, exposed: 1, last_check: t, sources: ["XposedOrNot (free breach check)"], accounts: [
+          { account: "carol@corp.example", severity: "high", first_seen: t, checked_at: t, latest: "2021", sources: ["xposedornot"],
+            breaches: [{ name: "ExampleLeak", date: "2021", data: "Email addresses;Passwords", password_risk: "plaintext" }] }] },
       } }),
       "GET /api/v1/identity/failed-signins": () => ({ status: 200, body: { days: 7, rows: [
         { id: 1, ts: t, account: "info@corp.example", src_ip: "185.220.101.4", country: "NL", city: "Amsterdam", reason: "wrong password", error_code: 50126,
@@ -342,6 +345,10 @@ describe("console", () => {
     expect(screen.getByLabelText("Sign-in analytics")).toHaveTextContent("900");
     await userEvent.click(within(screen.getByRole("table", { name: "Top users" })).getByText("bob@corp.example"));
     expect(screen.getByLabelText("Filter")).toHaveValue("bob@corp.example");
+    const exposed = screen.getByRole("table", { name: "Exposed accounts" });
+    expect(exposed).toHaveTextContent("carol@corp.example");
+    await userEvent.click(within(exposed).getByText("carol@corp.example"));
+    expect(exposed).toHaveTextContent("password in clear text");
   });
 
   it("lists threats and findings on Alerts and opens a threat with its evidence", async () => {

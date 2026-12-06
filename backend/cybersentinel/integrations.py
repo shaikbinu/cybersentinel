@@ -164,6 +164,33 @@ CATALOGUE: tuple[Kind, ...] = (
          worker="cs-intel", addable=True, multiple=True, feed=True,
          notes=("Advisories appear on the Threat Intelligence page. Nothing is sent to the feed except the request.",)),
 
+    Kind("xposedornot", "XposedOrNot (free breach check)", "Dark web and exposure",
+         "Finds your own email accounts in public data breaches and leaks traded on the dark web: which breach, when, "
+         "which data and how exposed the password was.", True,
+         (Field("domains", "Your email domains", help="Comma-separated, for example example.com. Only accounts of "
+                "these domains are ever checked."),
+          Field("api_key", "Domain API key (optional)", secret=True, kind="password", required=False,
+                help="Free from xposedornot.com after you verify the domain: one call then returns every breached "
+                     "address of the domain. Without a key, accounts are checked one by one."),
+          Field("per_day", "Accounts checked per day (without a key)", kind="int", required=False, min=1, max=90,
+                default=20, help="The free service allows 100 checks a day; each account is re-checked every 30 days."),
+          _interval(60)),
+         worker="cs-intel", addable=True, hosts=("api.xposedornot.com",), feed=True,
+         notes=("Only the email addresses of your own domains are sent, one at a time (with a domain key, only the key): "
+                "never passwords, names, logs or anything else.",
+                "Accounts checked: those that sign in to Microsoft 365, administrators first.",
+                "The free service is meant for low-volume use; XposedOrNot offers a paid plan for higher limits.")),
+    Kind("hibp", "Have I Been Pwned (paid)", "Dark web and exposure",
+         "Domain search of Have I Been Pwned: every address of your verified domain found in a breach.", True,
+         (Field("domains", "Your email domains", help="Comma-separated. Each must be verified in your Have I Been "
+                "Pwned dashboard."),
+          Field("api_key", "API key", secret=True, kind="password",
+                help="Needs a paid subscription that covers the size of your domain."),
+          _interval(1440)),
+         worker="cs-intel", addable=True, hosts=("haveibeenpwned.com",), feed=True,
+         notes=("Only the domain name and the API key are sent.",
+                "Optional: XposedOrNot covers most of the same breaches for free.")),
+
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "

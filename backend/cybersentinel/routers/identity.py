@@ -184,6 +184,7 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                                                                                   "security_defaults")},
         "days": days, "rules": rules, "organisation_addresses": _org_list(db),
         "analytics": _analytics(db, since, list(fails)),
+        "exposure": _exposure(db),
         "failed_signins": {"total": len(fails), "addresses": len({a.src_ip for a in fails if a.src_ip}),
                            "accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
                            "top_countries": [{"value": c, "count": n} for c, n in countries.most_common(8)],
@@ -193,6 +194,15 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                     "src_ip": a.src_ip, "country": (a.raw or {}).get("country"), "device": a.agent_name,
                     "url": (a.raw or {}).get("url")} for a in recent],
     }
+
+
+def _exposure(db: Session) -> dict:
+    """Dark web and exposure monitoring: own accounts found in public breach data (XposedOrNot, HIBP)."""
+    from .. import exposure
+    from .. import integrations as ig
+    sources = [r.label or ig.BY_NAME[r.template].label for r in ig.added(db)
+               if r.template in exposure.KINDS and r.enabled]
+    return {**exposure.summary(db), "sources": sources, "accounts": exposure.accounts(db)[:500]}
 
 
 def _lean(part):

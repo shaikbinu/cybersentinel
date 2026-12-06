@@ -64,7 +64,32 @@ def _findings(db: Session) -> list[dict]:
             out.append({"code": f"AD-{f.check_id}"[:24], "severity": f.severity, "category": "Active Directory",
                         "source": "Active Directory", "subject": f"{f.count} object(s)" if f.count else a.domain,
                         "title": f.title, "steps": f.recommendation, "seen": a.finished_at, "link": "/ad"})
+    out += _exposure_findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
+
+
+EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed since the breach, and make sure the "
+                  "account uses MFA. Ask the user whether they reused this password on other sites and change it "
+                  "there too. Check its recent sign-ins on Identity Security for addresses or countries it does not "
+                  "normally use.")
+
+
+def _exposure_findings(db: Session) -> list[dict]:
+    """Own accounts found in public breach data with a password exposed (dark web and exposure monitoring)."""
+    from .. import exposure
+    out = []
+    for a in exposure.accounts(db):
+        if a["severity"] == "low":
+            continue   # only an address, name or phone number leaked: shown on Identity Security, not here
+        names = [b["name"] for b in a["breaches"]]
+        how = "exposed in clear or easy to crack" if a["severity"] == "high" else "exposed (hashed)"
+        title = (f"Password of {a['account']} {how}: {len(names)} breach(es), "
+                 + ", ".join(names[:3]) + (" …" if len(names) > 3 else "")
+                 + (f" (latest {a['latest'][:4]})" if a["latest"] else ""))
+        out.append({"code": "DW-01" if a["severity"] == "high" else "DW-02", "severity": a["severity"],
+                    "category": "Identity", "source": "Dark web monitoring", "subject": a["account"],
+                    "title": title, "steps": EXPOSURE_STEPS, "seen": a["first_seen"], "link": "/identity"})
+    return out
 
 
 def _prefix(code: str | None) -> str:

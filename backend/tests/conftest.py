@@ -67,7 +67,7 @@ def clean(database):
                        "intel.feed_status, intel.indicators, events.incident_notes, events.incident_alerts, "
                        "events.incidents, events.alerts, assets.endpoints, core.connector_status, core.ai_requests, "
                        "core.integrations, core.egress_hosts, intel.lookups, ad.findings, ad.assessments, "
-                       "intel.knowledge_docs, intel.knowledge_chunks, events.m365_signin_seen "
+                       "intel.knowledge_docs, intel.knowledge_chunks, events.m365_signin_seen, events.exposed_accounts "
                        "RESTART IDENTITY"))
     eng.dispose()
 

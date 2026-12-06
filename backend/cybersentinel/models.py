@@ -225,6 +225,19 @@ class M365SigninSeen(Base):
     successes: Mapped[int] = mapped_column(Integer, default=1)
 
 
+class ExposedAccount(Base):
+    """An own email account checked against public breach data (dark web and exposure monitoring)."""
+    __tablename__ = "exposed_accounts"
+    __table_args__ = {"schema": "events"}
+
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)     # the integration that checked it
+    account: Mapped[str] = mapped_column(String(256), primary_key=True)
+    exposed: Mapped[bool] = mapped_column(Boolean, default=False)
+    breaches: Mapped[list] = mapped_column(JSONB, default=list)          # [{name, date, data, password_risk}]
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # first found exposed
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Endpoint(Base):
     __tablename__ = "endpoints"
     __table_args__ = {"schema": "assets"}
