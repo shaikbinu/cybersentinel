@@ -36,6 +36,8 @@ interface Summary {
     trend: DayPoint[];
     gaps: { key: string; status: "fail" | "warn"; severity: string; text: string; steps: string | null }[];
   };
+  activity?: { state?: "ok" | "waiting" | "no_permission" | "error"; message?: string; at?: string; enabled?: string[]; events?: Record<string, number> };
+  mail_share?: { id: number; ts: string; severity: string; rule_id: string; rule: string; user: string | null; src_ip: string | null; kind: string }[];
   recent: { id: number; ts: string; severity: string; level: number; rule: string; user: string | null; src_ip: string | null; country: string | null; url: string | null }[];
 }
 
@@ -104,6 +106,29 @@ export function Identity() {
                 <Bars label="Most targeted accounts" rows={d.failed_signins.top_accounts} onPick={setFilter} />
               </div>
             </section>
+          )}
+
+          <h2>Mailbox and SharePoint / OneDrive</h2>
+          {(!d.activity || d.activity.state !== "ok") ? (
+            <p className="muted">{!d.activity?.state ? "Not started yet (checked every 5 minutes)." : d.activity.state === "waiting" ? "Waiting: approve manage.office.com under Integrations, Internet access." : d.activity.state === "no_permission" ? "Needs the permission Office 365 Management APIs > ActivityFeed.Read (Application) with admin consent in Entra." : `Error: ${d.activity.message ?? ""}`}</p>
+          ) : (
+            <p className="muted small">Reading {(d.activity.enabled ?? []).join(", ")}{d.activity.at ? `, last read ${ago(d.activity.at)}` : ""}: forwarding and hiding inbox rules, mailbox forwarding, transport rules, mailbox permissions, "anyone" links, guest sharing, malware in files, mass download or delete.</p>
+          )}
+          {(d.mail_share?.length ?? 0) > 0 && (
+            <div className="table-wrap">
+              <table className="compact" aria-label="Mailbox and SharePoint alerts">
+                <thead><tr><th>Time</th><th>Severity</th><th>Where</th><th>What</th><th>Account</th><th>From</th></tr></thead>
+                <tbody>
+                  {d.mail_share?.map((a) => (
+                    <tr key={a.id}>
+                      <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                      <td><span className={`sev sev-${a.severity}`}>{a.severity}</span></td>
+                      <td>{a.kind}</td><td>{a.rule}</td><td className="mono small">{a.user ?? ""}</td><td className="mono small">{a.src_ip ?? ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
           <h2>Posture {d.posture_at && <small className="muted">checked {ago(d.posture_at)}</small>}</h2>

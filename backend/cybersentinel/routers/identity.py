@@ -185,6 +185,8 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
         "days": days, "rules": rules, "organisation_addresses": _org_list(db),
         "analytics": _analytics(db, since, list(fails)),
         "dashboard": _dashboard(db, since, days, list(fails), posture),
+        "activity": {k: v for k, v in (d.get("activity") or {}).items() if k != "domains"},
+        "mail_share": _mail_share(db, base),
         "failed_signins": {"total": len(fails), "addresses": len({a.src_ip for a in fails if a.src_ip}),
                            "accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
                            "top_countries": [{"value": c, "count": n} for c, n in countries.most_common(8)],
@@ -194,6 +196,15 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
                     "src_ip": a.src_ip, "country": (a.raw or {}).get("country"), "device": a.agent_name,
                     "url": (a.raw or {}).get("url")} for a in recent],
     }
+
+
+def _mail_share(db: Session, base: tuple) -> list[dict]:
+    """Mailbox and SharePoint / OneDrive alerts (phase 2), worst first."""
+    rows = db.execute(select(Alert).where(*base, Alert.rule_groups.overlap(["mailbox", "sharepoint"]))
+                      .order_by(Alert.level.desc(), Alert.ts.desc()).limit(100)).scalars()
+    return [{"id": a.id, "ts": a.ts, "severity": a.severity, "rule_id": a.rule_id, "rule": a.rule_description,
+             "user": (a.raw or {}).get("user"), "src_ip": a.src_ip,
+             "kind": "Mailbox" if "mailbox" in (a.rule_groups or []) else "SharePoint / OneDrive"} for a in rows]
 
 
 def _dashboard(db: Session, since: datetime, days: int, fails: list, posture: dict) -> dict:

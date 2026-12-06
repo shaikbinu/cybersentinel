@@ -259,7 +259,7 @@ CATALOGUE: tuple[Kind, ...] = (
                 default="emergency, breakglass, break-glass, break.glass",
                 help="Accounts that should never sign in (break-glass): full addresses, or words in the account "
                      "name, comma-separated. Any sign-in attempt on them, failed or successful, opens an incident.")),
-         worker="cs-m365", hosts=("login.microsoftonline.com", "graph.microsoft.com"),
+         worker="cs-m365", hosts=("login.microsoftonline.com", "graph.microsoft.com", "manage.office.com"),
          notes=("API permissions, type Application, all read-only, then Grant admin consent: SecurityAlert.Read.All, "
                 "IdentityRiskEvent.Read.All, AuditLog.Read.All, Policy.Read.All, Directory.Read.All.",
                 "Sign-in logs need Entra ID P1 and risk detections P2; whatever the licence does not cover is skipped "
@@ -270,8 +270,13 @@ CATALOGUE: tuple[Kind, ...] = (
                 "slow attempts on one account over 24 hours, emergency-account use, and directory changes (admin roles, "
                 "app consents and secrets, Conditional Access, MFA methods, guests). "
                 "User names stay in the data, never in titles. Posture (MFA, Conditional Access, admins) appears on M365 Security.",
-                "Requests go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
-                "after approval under Internet access. Nothing is changed in the tenant.")),
+                "Mailbox and SharePoint / OneDrive alerts (optional): add the permission Office 365 Management APIs > "
+                "ActivityFeed.Read (Application) with admin consent and approve manage.office.com. Kept: inbox rules "
+                "that forward mail outside or hide mail, mailbox forwarding, transport rules that copy mail, full "
+                "access / Send As grants, 'anyone' links, guest sharing, malware in files, mass download or delete.",
+                "Requests go through the egress proxy to login.microsoftonline.com, graph.microsoft.com and "
+                "manage.office.com only, after approval under Internet access. Nothing is changed in the tenant "
+                "(the activity feed needs a subscription started for this app, which collects audit content only).")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",

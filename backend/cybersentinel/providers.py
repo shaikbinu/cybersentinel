@@ -24,6 +24,13 @@ class ServiceError(RuntimeError):
 
 def http(method: str, url: str, headers: dict | None = None, body: bytes | None = None,
          max_bytes: int = MAX_BYTES) -> tuple[int, bytes]:
+    status, data, _ = http_with_headers(method, url, headers, body, max_bytes)
+    return status, data
+
+
+def http_with_headers(method: str, url: str, headers: dict | None = None, body: bytes | None = None,
+                      max_bytes: int = MAX_BYTES) -> tuple[int, bytes, dict]:
+    """Like http(), also returning the response headers (lower-case names), for APIs that page by header."""
     s = get_settings()
     proxy = s.egress_proxy
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy, "http": proxy} if proxy else {}))
@@ -35,13 +42,14 @@ def http(method: str, url: str, headers: dict | None = None, body: bytes | None 
         with opener.open(req, timeout=60) as r:  # noqa: S310
             data = r.read(max_bytes + 1)
             status = r.status
+            hdrs = {k.lower(): v for k, v in r.headers.items()}
     except urllib.error.HTTPError as e:
-        data, status = e.read(64 * 1024), e.code
+        data, status, hdrs = e.read(64 * 1024), e.code, {k.lower(): v for k, v in (e.headers or {}).items()}
     except urllib.error.URLError as e:
         raise ServiceError(f"not reachable ({e.reason}); is the host approved on the egress proxy?") from None
     if len(data) > max_bytes:
         raise ServiceError("answer larger than the size limit")
-    return status, data
+    return status, data, hdrs
 
 
 def _json(status: int, data: bytes, service: str, ok: tuple[int, ...] = (200,)) -> dict:

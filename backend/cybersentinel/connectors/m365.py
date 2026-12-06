@@ -48,13 +48,18 @@ log = logging.getLogger("cybersentinel.connectors.m365")
 NAME = "m365"
 LOGIN = "https://login.microsoftonline.com"
 GRAPH = "https://graph.microsoft.com/v1.0"
+BASE_HOSTS = ("login.microsoftonline.com", "graph.microsoft.com")
 BACKFILL = timedelta(hours=24)
 MAX_PAGES = 10
 POSTURE_EVERY = 6 * 3600
 DEVICE = "Microsoft 365"
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_token: dict[str, Any] = {"value": None, "until": 0.0, "key": None}
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+_token: dict[str, Any] = {"value": None, "until": 0.0, "key": None}    # Graph
+_tokens: dict[str, dict[str, Any]] = {}                                 # other scopes (Office 365 Management API)
 _last_posture: list[float | None] = [None]
+_last_activity: list[float | None] = [None]
+ACTIVITY_EVERY = 5 * 60
 
 # Failed sign-ins worth keeping (Entra sign-in error codes); the rest (MFA prompts, "keep me signed in", expired
 # sessions, Conditional Access interrupts) are routine.
@@ -564,16 +569,17 @@ def _save_seen(db: Session, seen: dict, keys: set, now: datetime) -> None:
 
 # -- Graph -------------------------------------------------------------------------------------------------------------
 
-def _token_for(creds: dict, s: dict, fresh: bool = False) -> str:
+def _token_for(creds: dict, s: dict, fresh: bool = False, scope: str = GRAPH_SCOPE) -> str:
     tenant, client = str(s.get("tenant_id") or "").lower(), str(s.get("client_id") or "").lower()
     secret = creds.get("client_secret") or ""
     if not (_GUID.match(tenant) and _GUID.match(client) and secret):
         raise PermissionError("Enter the tenant ID, the application (client) ID and the client secret")
+    cache = _token if scope == GRAPH_SCOPE else _tokens.setdefault(scope, {"value": None, "until": 0.0, "key": None})
     key = (tenant, client, secret[:6])
-    if not fresh and _token["value"] and _token["key"] == key and time.monotonic() < _token["until"]:
-        return _token["value"]
+    if not fresh and cache["value"] and cache["key"] == key and time.monotonic() < cache["until"]:
+        return cache["value"]
     body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": client, "client_secret": secret,
-                                   "scope": "https://graph.microsoft.com/.default"}).encode()
+                                   "scope": scope}).encode()
     status, data = http("POST", f"{LOGIN}/{tenant}/oauth2/v2.0/token",
                         {"Content-Type": "application/x-www-form-urlencoded"}, body)
     try:
@@ -584,8 +590,8 @@ def _token_for(creds: dict, s: dict, fresh: bool = False) -> str:
         code = str(doc.get("error_codes") or doc.get("error") or status)
         raise PermissionError(f"Entra ID refused the app sign-in ({code}): check the tenant ID, client ID and that "
                               "the client secret has not expired")
-    _token.update(value=doc["access_token"], key=key, until=time.monotonic() + int(doc.get("expires_in", 3600)) - 300)
-    return _token["value"]
+    cache.update(value=doc["access_token"], key=key, until=time.monotonic() + int(doc.get("expires_in", 3600)) - 300)
+    return cache["value"]
 
 
 class NotPermitted(RuntimeError):
@@ -702,7 +708,9 @@ def posture(token: str) -> dict:
 def ready(db: Session) -> bool:
     from .. import integrations
     s = _settings(db)
-    return bool(_GUID.match(str(s.get("tenant_id") or "").lower())) and integrations.egress_ready(db, NAME)[0]
+    # Only the sign-in and Graph hosts are needed; manage.office.com (mailbox and SharePoint activity) is optional
+    state = integrations.egress_state(db, BASE_HOSTS)
+    return bool(_GUID.match(str(s.get("tenant_id") or "").lower())) and all(v == "approved" for v in state.values())
 
 
 def poll(db: Session, creds: dict) -> dict:
@@ -771,8 +779,14 @@ def poll(db: Session, creds: dict) -> dict:
         raise PermissionError("the app may read none of: security alerts, risk detections, sign-in logs, audit "
                               "logs. Grant the permissions (admin consent) listed on the card. "
                               + "; ".join(skipped)[:300])
+    activity = pd.get("activity") or {}
+    if _last_activity[0] is None or time.monotonic() - _last_activity[0] >= ACTIVITY_EVERY:
+        _last_activity[0] = time.monotonic()
+        activity, added = _activity(db, creds, s, token, cursors, pd)
+        new += added
     detail: dict[str, Any] = {"new_alerts": new, "items_read": read, "cursors": cursors, "skipped": skipped,
-                              "last_poll": datetime.now(UTC).isoformat(), "tenant": s.get("tenant_id")}
+                              "last_poll": datetime.now(UTC).isoformat(), "tenant": s.get("tenant_id"),
+                              "activity": activity}
     if _last_posture[0] is None or time.monotonic() - _last_posture[0] >= POSTURE_EVERY:
         try:
             detail["posture"] = posture(token)
@@ -787,15 +801,55 @@ def poll(db: Session, creds: dict) -> dict:
     return detail
 
 
+def _activity(db: Session, creds: dict, s: dict, graph_token: str, cursors: dict, pd: dict) -> tuple[dict, int]:
+    """Mailbox and SharePoint / OneDrive activity (phase 2): optional, needs ActivityFeed.Read and the host
+    manage.office.com approved. Its state is shown on the card; failures never stop the sign-in feeds."""
+    from .. import integrations
+    from . import m365_activity as act
+    now = datetime.now(UTC)
+    if integrations.egress_state(db, (act.MANAGE_HOST,)).get(act.MANAGE_HOST) != "approved":
+        integrations.request_egress(db, (act.MANAGE_HOST,), "m365 connector")   # listed under Internet access
+        db.commit()
+        return {"state": "waiting", "message": f"approve {act.MANAGE_HOST} under Internet access",
+                "at": now.isoformat()}, 0
+    try:
+        token = _token_for(creds, s, scope=act.SCOPE)
+        own = set((pd.get("activity") or {}).get("domains") or [])
+        if not own or not (pd.get("activity") or {}).get("domains_at") or \
+                now - (_ts(pd["activity"]["domains_at"]) or now) > timedelta(hours=6):
+            own = act.own_domains(lambda path: _get(graph_token, f"{GRAPH}{path}")) or own
+            domains_at = now.isoformat()
+        else:
+            domains_at = pd["activity"]["domains_at"]
+        if not own:
+            own = {a.rsplit("@", 1)[-1] for a in db.execute(select(M365SigninSeen.account).distinct().limit(5000))
+                   .scalars() if "@" in a}
+        acur = dict(cursors.get("activity") or {})
+        rows, info = act.poll(token, str(s.get("tenant_id")), acur, own, now)
+        cursors["activity"] = acur
+        added = lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
+        db.commit()
+        return {"state": "ok", "at": now.isoformat(), "alerts": added, **info, "domains": sorted(own)[:50],
+                "domains_at": domains_at}, added
+    except act.NotPermitted as e:
+        _tokens.pop(act.SCOPE, None)
+        return {"state": "no_permission", "message": str(e)[:200], "at": now.isoformat()}, 0
+    except (PermissionError, RuntimeError, ServiceError) as e:
+        db.rollback()
+        return {"state": "error", "message": str(e)[:200], "at": now.isoformat()}, 0
+
+
 def connection_test(db: Session) -> tuple[bool, str, dict]:
     from .. import integrations
     from ..vault import VaultError, read_kv
     s = _settings(db)
     if not _GUID.match(str(s.get("tenant_id") or "").lower()):
         return False, "Enter the tenant ID (a GUID, Entra ID > Overview) first", {}
-    ok, why = integrations.egress_ready(db, NAME)
-    if not ok:
-        return False, why, {}
+    state = integrations.egress_state(db, BASE_HOSTS)
+    waiting = [h for h, v in state.items() if v != "approved"]
+    if waiting:
+        return False, ("Waiting for approval of internet access (Integrations, Internet access): "
+                       + ", ".join(waiting)), {}
     try:
         creds = read_kv(f"connectors/{NAME}")
     except VaultError as e:

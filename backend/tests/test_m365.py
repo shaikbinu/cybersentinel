@@ -129,7 +129,7 @@ def test_card_validates_ids_and_requests_the_two_hosts(db, client, login_as):
     assert r.status_code == 400 and "GUID" in r.json()["detail"]
     assert client.put("/api/v1/integrations/m365/settings", headers=H, json={"values": {"tenant_id": T.upper(), "client_id": C}}).status_code == 200
     assert db.get(Integration, "m365").settings["tenant_id"] == T
-    assert {e.host for e in db.query(EgressHost).all()} == {"login.microsoftonline.com", "graph.microsoft.com"}
+    assert {e.host for e in db.query(EgressHost).all()} == {"login.microsoftonline.com", "graph.microsoft.com", "manage.office.com"}
     assert integrations.approved_hosts(db) == []          # never on the intel worker's list
 
 
@@ -423,6 +423,13 @@ def test_alerts_queue_threats_findings_and_detail(db, client, login_as):
     d = client.get(f"/api/v1/incidents/{inc.id}").json()
     assert d["about"]["code"] == "ID-01" and d["about"]["steps"] and sorted(d["facts"]["countries"]) == ["BR", "FR", "US"]
     assert d["facts"]["addresses"][0].startswith("45.9.20.")
+    from cybersentinel.connectors import m365_activity as act
+    row = act.normalise_exchange({"Id": "1", "CreationTime": _iso(), "Operation": "New-InboxRule", "UserId": "victim@corp.example",
+                                  "Parameters": [{"Name": "ForwardTo", "Value": "x@evil.example"}]}, {"corp.example"})
+    lan.store_alerts(db, [row])
+    db.commit()
+    ms = client.get("/api/v1/identity/summary").json()["mail_share"]
+    assert ms[0]["rule_id"] == "m365-mail-fwd-ext" and ms[0]["kind"] == "Mailbox" and ms[0]["user"] == "victim@corp.example"
     dash = client.get("/api/v1/identity/summary").json()["dashboard"]
     assert dash["tiles"]["attacked_accounts"] == 1 and dash["tiles"]["failed"] == 3 and dash["tiles"]["mfa_coverage"] == 60
     assert len(dash["trend"]) == 7 and sum(d["failed"] for d in dash["trend"]) == 3 and dash["gaps"][0]["severity"] == "high"
