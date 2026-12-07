@@ -103,12 +103,12 @@ describe("console", () => {
 
   it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "reports.read"] } }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "hunts.run"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/reports");
+    window.history.pushState({}, "", "/hunting");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Reports" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Threat Hunting" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -422,6 +422,76 @@ describe("console", () => {
     expect(screen.getByRole("table", { name: "Rating by area" })).toHaveTextContent("not monitored");
     expect(screen.getAllByText("Actively exploited CVE-2024-3094 on 2 host(s)").length).toBe(2);
     expect(screen.getByText("Why regular SOC monitoring matters")).toBeInTheDocument();
+  });
+
+  it("lists reports and exports by group with options, readiness and last generated", async () => {
+    const t = new Date(now - 2 * 3600e3).toISOString();
+    const entry = (key: string, group: string, format: string, title: string, href: string, extra: object = {}) =>
+      ({ key, group, format, title, description: `${title} description`, href, permission: "incidents.read", available: true, ready: true, note: null, last: null, ...extra });
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "reports.read"] } }),
+      "GET /api/v1/reports": () => ({ status: 200, body: {
+        scope: "own",
+        reports: [
+          entry("posture", "Executive", "pdf", "Security posture report", "/report/posture", { last: { at: t, by: "jdoe" } }),
+          entry("activity", "Executive", "pdf", "SOC activity report", "/report/activity", { options: { days: [7, 30, 90] } }),
+          entry("incidents_csv", "Operations", "csv", "Incidents", "/api/v1/reports/incidents.csv", { options: { days: [7, 30, 90, 365], status: ["all", "open", "closed"] } }),
+          entry("failed_signins_csv", "Identity", "csv", "Failed Microsoft 365 sign-ins", "/api/v1/identity/failed-signins?format=csv",
+            { ready: false, note: "Microsoft 365 is not connected", options: { days: [7, 14, 30] } }),
+          entry("vulnerabilities_csv", "Exposure", "csv", "Vulnerabilities", "/api/v1/vulnerabilities/export.csv", { available: false, ready: false }),
+        ],
+        recent: [{ ts: t, actor: "jdoe", action: "report.posture", object_id: "posture", details: { score: 61 } }],
+      } }),
+    };
+    window.history.pushState({}, "", "/reports");
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Reports" })).toBeInTheDocument();
+    expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
+    const posture = screen.getByRole("article", { name: "Security posture report" });
+    expect(posture).toHaveTextContent("Last generated 2 h ago by jdoe");
+    expect(within(posture).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/report/posture");
+    const activity = screen.getByRole("article", { name: "SOC activity report" });
+    expect(within(activity).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/report/activity?days=30");
+    await user.selectOptions(within(activity).getByLabelText("Period"), "7");
+    expect(within(activity).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/report/activity?days=7");
+    const inc = screen.getByRole("article", { name: "Incidents" });
+    await user.selectOptions(within(inc).getByLabelText("Incidents"), "open");
+    expect(within(inc).getByRole("link", { name: "Download CSV" })).toHaveAttribute("href", "/api/v1/reports/incidents.csv?days=30&status=open");
+    const m365 = screen.getByRole("article", { name: "Failed Microsoft 365 sign-ins" });
+    expect(m365).toHaveTextContent("Microsoft 365 is not connected");
+    expect(within(m365).queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Vulnerabilities" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 more report(s) need a role you do not have.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your recent reports" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Recent report activity" })).toHaveTextContent("Security posture report (score 61)");
+  });
+
+  it("renders the SOC activity report for the chosen period", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/reports/activity": () => ({ status: 200, body: {
+        generated_at: t, days: 7, since: new Date(now - 7 * 86400e3).toISOString(), until: t, organisation: ["corp.example"],
+        totals: { alerts: 1500, opened: 3, closed: 2, open_now: 2, opened_still_open: 1, handled_auto: 0, false_positive: 1, mean_hours_to_close: 18, median_hours_to_close: 18, truncated: false },
+        severity: { critical: 1, high: 1, medium: 1, low: 0 }, verdicts: { confirmed: 1, none: 2 },
+        rules: [{ code: "ID-01", title: "Password spraying against alice", count: 2 }],
+        assets: [{ name: "alice@corp.example", count: 2 }], addresses: [{ name: "203.0.113.9", count: 1 }], mitre: [],
+        daily: Array.from({ length: 8 }, (_, i) => ({ day: new Date(now - (7 - i) * 86400e3).toISOString().slice(0, 10), opened: i % 2, closed: 0 })),
+        incidents: [{ id: 4, code: "ID-01", title: "Password spraying against alice", severity: "critical", status: "new", verdict: "confirmed", subject: "alice@corp.example", created_at: t, closed_at: null, resolution: null }],
+        more: 0,
+      } }),
+    };
+    window.history.pushState({}, "", "/report/activity?days=7");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Summary" })).toBeInTheDocument();
+    expect(calls.some((c) => c.url === "/api/v1/reports/activity?days=7")).toBe(true);
+    expect(screen.getByRole("table", { name: "Top detections" })).toHaveTextContent("ID-01");
+    expect(screen.getByRole("table", { name: "Verdicts" })).toHaveTextContent("Confirmed malicious");
+    expect(screen.getByText("Top ATT&CK techniques: none in this period.")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Incidents in the period" })).toHaveTextContent("Password spraying against alice");
+    expect(screen.getByRole("img", { name: "Incidents opened and resolved per day" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print / save as PDF" })).toBeInTheDocument();
   });
 
   it("lists exposed accounts on Dark Web Monitoring", async () => {

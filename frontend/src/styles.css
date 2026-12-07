@@ -329,6 +329,10 @@ tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent);
 
 /* Threat intelligence */
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+.report-card { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; }
+.report-card h3 { margin: 0; font-size: 1rem; }
+.report-card p { margin: 0; }
+.report-card .report-foot { margin: auto 0 0; padding-top: 0.5rem; border-top: 1px solid var(--line); }
 .feed-list { list-style: none; padding: 0; margin: 0; }
 .feed-list li { padding: 0.35rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 
