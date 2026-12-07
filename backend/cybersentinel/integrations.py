@@ -219,7 +219,10 @@ CATALOGUE: tuple[Kind, ...] = (
                      "can only view events."),
           Field("min_severity", "Lowest alert severity copied", kind="select", required=False, default="2 (medium)",
                 options=("1 (high)", "2 (medium)", "3 (low)"),
-                help="Suricata severity: 1 is the most serious. Lower-severity alerts stay in Clear NDR.")),
+                help="Suricata severity: 1 is the most serious. Lower-severity alerts stay in Clear NDR."),
+          Field("api_path", "API path", required=False, default="/rest/",
+                help="Leave /rest/ unless Clear NDR sits behind single sign-on (for example Authentik) and its web "
+                     "server has a separate path for this server, such as /cs-rest/.")),
          worker="cs-ndr",
          notes=("Read-only: the connector only reads alerts; it never changes rules or settings in Clear NDR.",
                 "The certificate is pinned: a test shows the certificate Clear NDR presents, and an administrator trusts it.",

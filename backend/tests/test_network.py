@@ -213,6 +213,22 @@ def test_connection_test_waits_for_firewall_and_certificate(db, monkeypatch):
     assert not ok and "login page" in msg and "redirect to /accounts/login/" in msg
 
 
+def test_clear_ndr_api_path_behind_sso(db, monkeypatch):
+    _setup(db, "clear_ndr", "172.16.30.169")
+    r = db.get(Integration, "clear_ndr")
+    r.settings = {**r.settings, "api_path": "cs-rest"}
+    db.commit()
+    monkeypatch.setattr("cybersentinel.vault.read_kv", lambda path: {"cert_172_16_30_169_443": "ab" * 32, "api_token": "t"})
+    monkeypatch.setattr(lan, "presented_fingerprint", lambda url, timeout=8: "ab" * 32)
+    dev = FakeDevice({"/cs-rest/rules/es/alerts_tail/": lambda p: (200, {"count": 5, "results": []})})
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: dev)
+    ok, msg, _ = clear_ndr.connection_test(db)
+    assert ok and "5 alerts" in msg, msg
+    assert dev.calls[0][0].startswith("/cs-rest/rules/es/alerts_tail/?")
+    assert clear_ndr.api_base("") == "/rest/" and clear_ndr.api_base("/a/../b/") == "/rest/"
+    assert clear_ndr.api_base("x y") == "/rest/" and clear_ndr.api_base("/cs-rest/") == "/cs-rest/"
+
+
 def test_not_json_error_text():
     e = NotJson(502, "text/html", "", b"<html><title>502 Bad Gateway</title><body><h1>502 Bad Gateway</h1> nginx</body></html>")
     assert e.html and e.title == "502 Bad Gateway" and "HTTP 502" in str(e) and "nginx" in str(e)
