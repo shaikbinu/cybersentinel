@@ -1,12 +1,12 @@
 """AI assistance (modules 5 and 6): incident summaries, knowledge questions, runbooks, the AI audit trail."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, audit, knowledge, runbooks
+from .. import ai, ai_digest, audit, knowledge, runbooks
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -195,6 +195,70 @@ def _proposals(db: Session) -> dict:
         .group_by(AuditLog.action)).all()
     n = {a.removeprefix("incident.ai_proposal").lstrip("_") or "made": c for a, c in rows}
     return {"made": n.get("made", 0), "accepted": n.get("accept", 0), "rejected": n.get("reject", 0)}
+
+
+# --- Daily SOC briefing and report executive summaries (ai_digest.py) ---------------------------------------------
+
+def _can_start(db: Session) -> None:
+    _expire_stale(db)
+    if db.execute(select(func.count()).select_from(AiRequest)
+                  .where(AiRequest.status == "running")).scalar_one() >= MAX_RUNNING:
+        raise Problem(429, "The local model is busy with other requests; try again in a minute")
+    st = ai.status()
+    if not st["available"]:
+        raise Problem(409, f"AI is not available: {st['detail']}")
+
+
+@router.get("/ai/briefing")
+def get_briefing(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The latest daily SOC briefing (written automatically once a day when the model is idle)."""
+    _expire_stale(db)
+    return ai_digest.briefing_out(db) | {"enabled": get_settings().ai_enabled}
+
+
+@router.post("/ai/briefing", status_code=202)
+def new_briefing(request: Request, tasks: BackgroundTasks, p: Principal = Depends(require("ai.investigate")),
+                 db: Session = Depends(get_db)):
+    _can_start(db)
+    last = ai_digest.latest(db, ai_digest.BRIEFING, "daily")
+    if last is not None and last.status == "running":
+        return ai_digest.briefing_out(db)
+    row = ai_digest.start(db, purpose=ai_digest.BRIEFING, object_type="briefing", object_id="daily",
+                          prompt=ai_digest.briefing_prompt(db), user_id=p.user.id, username=p.user.username,
+                          trigger="user", ip=client_ip(request))
+    db.commit()
+    tasks.add_task(ai.run, row.id)
+    return ai_digest.briefing_out(db)
+
+
+@router.get("/reports/ai-summary")
+def get_report_summary(report: str = Query(..., pattern="^(posture|activity)$"), days: int = Query(30, ge=1, le=90),
+                       p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The latest AI executive summary for a report (written within the last 7 days), or null."""
+    _expire_stale(db)
+    row = ai_digest.latest(db, ai_digest.REPORT, ai_digest.report_id(report, days))
+    if row is not None and row.created_at < datetime.now(UTC) - timedelta(days=7):
+        row = None
+    return ai_digest.report_out(row)
+
+
+@router.post("/reports/ai-summary", status_code=202)
+def new_report_summary(request: Request, tasks: BackgroundTasks,
+                       report: str = Query(..., pattern="^(posture|activity)$"), days: int = Query(30, ge=1, le=90),
+                       p: Principal = Depends(require("ai.investigate")), db: Session = Depends(get_db)):
+    if "incidents.read" not in p.permissions:
+        raise Problem(403, "Reading this report needs incident access")
+    _can_start(db)
+    oid = ai_digest.report_id(report, days)
+    last = ai_digest.latest(db, ai_digest.REPORT, oid)
+    if last is not None and last.status == "running":
+        return ai_digest.report_out(last)
+    row = ai_digest.start(db, purpose=ai_digest.REPORT, object_type="report", object_id=oid,
+                          prompt=ai_digest.report_prompt(db, report, days), user_id=p.user.id,
+                          username=p.user.username, trigger="user", ip=client_ip(request))
+    db.commit()
+    tasks.add_task(ai.run, row.id)
+    return ai_digest.report_out(row)
 
 
 RUNBOOK_PERMS = ("ai.providers.manage", "detections.manage")   # AI administrators and SOC leads

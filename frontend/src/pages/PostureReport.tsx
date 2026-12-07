@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { fmtDay } from "../time";
+import { ReportAiSummary } from "../components/ReportAiSummary";
 import { CSS, Page } from "./DarkWebReport";
 
 // Full security posture report: every area the console monitors, an overall rating, what happens if each issue is
@@ -57,6 +58,8 @@ export function PostureReport() {
         <div className={`rp-score ${sevClass(gradeSev(d.overall.grade))}`}><strong>{d.overall.score}</strong><span>Security score, grade {d.overall.grade}<br /><b>{d.overall.label}</b></span></div>
         <div className="rp-cover-foot"><div><small>Prepared by</small>Security operations</div><div><small>Prepared for</small>{org}</div><div><small>Date</small>{today}</div></div>
       </section>
+
+      <ReportAiSummary report="posture" kind={K} org={org} />
 
       <Page kind={K} title="Where you stand" sub={`${issues} open issue(s), ${d.totals.critical} critical and ${d.totals.high} high; ${d.open_incidents} open incident(s).`} org={org} n={pg()}>
         <div className="rp-tiles">

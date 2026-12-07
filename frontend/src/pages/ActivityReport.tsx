@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { fmtDay } from "../time";
+import { ReportAiSummary } from "../components/ReportAiSummary";
 import { CSS, Page } from "./DarkWebReport";
 
 // SOC activity report for a period: incidents opened and resolved, time to resolve, verdicts, the rules, assets,
@@ -100,6 +101,8 @@ export function ActivityReport() {
         <div className="rp-score"><strong>{t.opened}</strong><span>Incidents opened<br /><b>{t.closed} resolved · {t.open_now} open now</b></span></div>
         <div className="rp-cover-foot"><div><small>Prepared by</small>Security operations</div><div><small>Prepared for</small>{org}</div><div><small>Period</small>{period}</div></div>
       </section>
+
+      <ReportAiSummary report="activity" days={d.days} kind={K} org={org} />
 
       <Page kind={K} title="Summary" sub={`What the security operations handled in the last ${d.days} days.`} org={org} n={pg()}>
         <div className="rp-tiles">

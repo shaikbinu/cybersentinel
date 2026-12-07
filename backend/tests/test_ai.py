@@ -398,3 +398,106 @@ def test_ai_admin_shows_coverage_and_failures(client, login_as, db, gateway):
     assert d["coverage"]["open"] == 1 and d["coverage"]["scored_current"] == 0 and d["coverage"]["summarised"] == 0
     assert d["errors"][0]["purpose"] == "incident_risk" and "not in the requested format" in d["errors"][0]["error"]
     assert d["proposals_30d"] == {"made": 0, "accepted": 0, "rejected": 0}
+
+
+# --- Scheduled AI work: daily briefing, report summaries, noise-tuning proposals ---------------------------------
+
+
+def test_daily_briefing_is_written_once_a_day_and_links_real_incidents(client, login_as, db, gateway):
+    from cybersentinel import ai_digest, ai_worker
+    fake, _ = gateway
+    inc = _incident(db)
+    fake.answer = json.dumps({"headline": "One incident needs action.", "summary": "2 alerts, 1 incident.",
+                              "priorities": [{"incident_id": inc.id, "action": "Check web-01."},
+                                             {"incident_id": 99999, "action": "Invented."}],
+                              "watch": ["Rule 100 on web-01."]})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.briefing_job,)) == "soc_briefing daily: ok"
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.briefing_job,)) is None   # once a day
+    sent = fake.calls[0]["messages"][1]["content"]
+    assert sent.startswith("<soc_data>") and "open_incidents_needing_action" in sent
+    login_as(["soc_analyst"])
+    b = client.get("/api/v1/ai/briefing").json()["briefing"]
+    assert b["headline"] == "One incident needs action." and b["watch"] == ["Rule 100 on web-01."]
+    assert b["priorities"][0]["incident_id"] == inc.id and b["priorities"][0]["title"] == inc.title
+    assert b["priorities"][1]["incident_id"] is None                                     # unknown ids dropped
+    assert client.post("/api/v1/ai/briefing", headers=H).status_code == 202             # on request too
+    assert db.query(AiRequest).filter(AiRequest.purpose == "soc_briefing").count() == 2
+
+
+def test_report_executive_summary_on_request_and_on_schedule(client, login_as, db, gateway):
+    from cybersentinel import ai_digest, ai_worker
+    fake, _ = gateway
+    _incident(db)
+    fake.answer = json.dumps({"summary": "A quiet month.", "highlights": ["1 incident opened"],
+                              "recommendations": ["Patch web-01"]})
+    login_as(["soc_analyst"])
+    assert client.get("/api/v1/reports/ai-summary?report=activity&days=30").json() is None
+    assert client.post("/api/v1/reports/ai-summary?report=activity&days=30", headers=H).status_code == 202
+    got = client.get("/api/v1/reports/ai-summary?report=activity&days=30").json()
+    assert got["status"] == "ok" and got["summary"]["summary"] == "A quiet month."
+    assert got["summary"]["recommendations"] == ["Patch web-01"]
+    assert fake.calls[-1]["messages"][1]["content"].startswith("<report_data>")
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.activity_job,)) is None   # written today already
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.posture_job,)) == "report_summary posture: ok"
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["customer_viewer"])
+    assert client.post("/api/v1/reports/ai-summary?report=posture", headers=H).status_code == 403
+    assert client.get("/api/v1/reports/ai-summary?report=posture").json()["status"] == "ok"
+
+
+def _noisy(db, rule="61999", host="TSH-HV03", n=5, level=7, groups=("syslog",)):
+    wazuh.store_alerts(db, [hit(rule, level, host, m, groups=groups) for m in range(1, n + 1)])
+    db.commit()
+
+
+def test_noise_review_proposes_and_only_a_lead_can_accept(client, login_as, db, gateway, monkeypatch):
+    from cybersentinel import ai_digest, ai_worker
+    from cybersentinel.models import Alert, AlertSuppression, Incident, IncidentAlert
+    fake, _ = gateway
+    monkeypatch.setattr(ai_digest, "NOISE_MIN_COUNT", 3)
+    _noisy(db)                                                            # routine and noisy
+    _noisy(db, "5710", "web-01", groups=("authentication_failed",))      # protected: never proposed
+    _noisy(db, "7001", "db-01")                                          # behind an incident: never proposed
+    _noisy(db, "100", "web-01", level=12)                                # incident level: never proposed
+    incidents.run(db)
+    inc = db.query(Incident).first()
+    db.add(IncidentAlert(incident_id=inc.id, alert_id=db.query(Alert.id).filter(Alert.rule_id == "7001").first()[0]))
+    db.commit()
+    assert [c["rule_id"] for c in ai_digest.noise_candidates(db)] == ["61999"]
+    fake.answer = json.dumps({"decision": "suppress", "category": "operational", "scope": "rule_on_agent",
+                              "agent": "TSH-HV03", "reason": "Routine application errors on one host."})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.noise_job,)) == "noise_review wazuh:61999: ok (pending)"
+    assert fake.calls[-1]["messages"][1]["content"].startswith("<noise_data>")
+    assert ai_digest.noise_candidates(db) == []                                         # not reviewed twice
+    assert db.query(AlertSuppression).filter(AlertSuppression.rule_id == "61999").count() == 0   # nothing hidden
+    login_as(["soc_analyst"])
+    pid = client.get("/api/v1/alerts/noise/proposals").json()["pending"][0]["id"]
+    assert client.post(f"/api/v1/alerts/noise/proposals/{pid}/accept", headers=H).status_code == 403
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_lead"], username="lee")
+    r = client.post(f"/api/v1/alerts/noise/proposals/{pid}/accept", headers=H).json()
+    assert r["status"] == "accepted" and r["decided_by"] == "lee"
+    assert client.post(f"/api/v1/alerts/noise/proposals/{pid}/reject", headers=H).status_code == 409
+    s = db.query(AlertSuppression).filter(AlertSuppression.rule_id == "61999").one()
+    assert s.agent_name == "TSH-HV03" and s.created_by == "lee" and s.category == "operational"
+    assert "AI proposal" in s.reason and len(s.reason) <= 300
+    actions = {a for (a,) in db.query(AuditLog.action)}
+    assert {"alerts.noise_proposal", "alerts.noise_proposal.accept", "alerts.suppression.add"} <= actions
+
+
+def test_noise_review_keeps_signal_and_never_trusts_an_invented_host(db, gateway, monkeypatch):
+    from cybersentinel import ai_digest, ai_worker
+    from cybersentinel.models import NoiseProposal
+    fake, _ = gateway
+    monkeypatch.setattr(ai_digest, "NOISE_MIN_COUNT", 3)
+    _noisy(db)
+    fake.answer = json.dumps({"decision": "suppress", "category": "noise", "scope": "rule_on_agent",
+                              "agent": "SOME-OTHER-HOST", "reason": "x"})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.noise_job,)).endswith("(kept)")
+    p = db.query(NoiseProposal).one()
+    assert p.status == "kept" and p.agent_name is None and "not in the data" in p.reason
+    _noisy(db, "62000")
+    fake.answer = json.dumps({"decision": "keep", "category": "noise", "scope": "rule", "agent": "",
+                              "reason": "Could be misuse."})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.noise_job,)).endswith("(kept)")
+    assert ai_digest.noise_candidates(db) == []                                         # both reviewed for 30 days
