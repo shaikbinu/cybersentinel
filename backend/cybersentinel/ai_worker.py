@@ -174,6 +174,43 @@ def draft_round(force: bool = False) -> int | None:
     return doc
 
 
+_next_digest = 0.0
+DIGEST_EVERY = 300
+
+
+def digest_round(force: bool = False, jobs=None) -> str | None:
+    """Scheduled AI work when idle (ai_digest.py): the daily briefing, report summaries, noise-tuning proposals.
+    At most one request per round, in that order of importance."""
+    global _next_digest
+    s = get_settings()
+    if not s.ai_enabled or not s.ai_auto_digest or (not force and time.monotonic() < _next_digest):
+        return None
+    _next_digest = time.monotonic() + DIGEST_EVERY
+    from . import ai_digest
+    db = _sessionmaker()()
+    try:
+        if db.execute(select(func.count()).select_from(AiRequest).where(AiRequest.status == "running")).scalar_one():
+            return None
+        if not ai.status()["available"]:
+            return None
+        now = datetime.now(UTC)
+        started = None
+        for job in jobs or ai_digest.JOBS:
+            started = job(db, now)
+            if started is not None:
+                break
+        if started is None:
+            return None
+        row, extra = started
+        db.commit()
+        rid = row.id
+    finally:
+        db.close()
+    _next_digest = 0.0   # more may be due: look again next idle round
+    ai.run(rid)
+    return ai_digest.finish(_sessionmaker(), rid, extra)
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if "--health" in argv:
@@ -195,6 +232,9 @@ def main(argv: list[str]) -> int:
             elif result == "idle":
                 knowledge_round()
                 draft_round()
+                done = digest_round()
+                if done:
+                    log.info("scheduled AI work: %s", done)
         except Exception:  # keep running; the next round retries
             log.exception("AI worker round failed")
         HEARTBEAT.touch()

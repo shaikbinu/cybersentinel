@@ -64,6 +64,7 @@ interface Doc {
 
 const PURPOSE: Record<string, string> = {
   incident_summary: "Incident summary", incident_risk: "Incident triage (score, summary, proposal)", knowledge_question: "Question", ai_check: "Health check",
+  soc_briefing: "Daily SOC briefing", report_summary: "Report executive summary", noise_review: "Noise review",
 };
 
 export function AiAdmin() {

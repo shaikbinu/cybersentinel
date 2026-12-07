@@ -4,6 +4,7 @@ import { api, type Health, type Overview as OverviewData } from "../api";
 import { can, useAuth } from "../auth";
 import { HourlyBars, SeverityDonut } from "../components/Charts";
 import { Icon } from "../components/Icon";
+import { SocBriefing } from "../components/SocBriefing";
 import { ThreatTicker } from "../components/ThreatTicker";
 import { TopCountries, WorldMap, fmtCount } from "../components/WorldMap";
 import { ago, fmtDateTime, fmtTime } from "../time";
@@ -143,6 +144,8 @@ export function Overview() {
       </div>
 
       <div className="soc-grid">
+        {data.incidents_visible && <SocBriefing />}
+
         <Panel title={`Attack map · last ${data.attack_map?.hours ?? 24} h`} className="span-2 map-panel"
           action={<span className="legend-inline"><span className="swatch origin" /> Attack sources <span className="swatch site" /> Your site
             {data.attack_map ? <span className="muted"> · {fmtCount(data.attack_map.total)} events from {data.threat_origins.length} countries</span> : null}</span>}>

@@ -246,6 +246,49 @@ describe("console", () => {
     expect(await screen.findByRole("table", { name: "Incidents" })).toBeInTheDocument();
   });
 
+  it("shows AI noise suggestions and adds a suppression only when a SOC lead accepts", async () => {
+    const lead = { ...ME, roles: ["soc_lead"], permissions: [...ME.permissions, "detections.manage"] };
+    const t = new Date(now).toISOString();
+    const decided: string[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: lead }),
+      "GET /api/v1/alerts/noise": () => ({ status: 200, body: { hours: 24, total: 500, suppressed: 0, top_rules: [], top_agents: [], agent_health: [], operational: [], protected_groups: [] } }),
+      "GET /api/v1/alerts/suppressions": () => ({ status: 200, body: [] }),
+      "GET /api/v1/alerts/noise/proposals": () => ({ status: 200, body: {
+        pending: [{ id: 5, created_at: t, source: "wazuh", rule_id: "60602", agent_name: "TSH-HV03", description: "Windows application error event", level: 9,
+          count_24h: 480, agents: 1, category: "operational", reason: "Routine application crashes on one host.", status: "pending", model: "qwen3:30b", decided_by: null, decided_at: null }],
+        recent: [] } }),
+      "POST /api/v1/alerts/noise/proposals/5/accept": () => { decided.push("accept"); return { status: 200, body: {} }; },
+    };
+    window.history.pushState({}, "", "/soc/noise");
+    render(<App />);
+    const table = await screen.findByRole("table", { name: "AI noise suggestions" });
+    expect(table).toHaveTextContent("rule 60602 on TSH-HV03");
+    expect(table).toHaveTextContent("Routine application crashes on one host.");
+    expect(decided).toEqual([]);
+    await userEvent.click(within(table).getByRole("button", { name: "Accept" }));
+    expect(decided).toEqual(["accept"]);
+  });
+
+  it("shows the daily SOC briefing on the Overview with links to the incidents it names", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: OVERVIEW }),
+      "GET /api/v1/ai/briefing": () => ({ status: 200, body: { enabled: true, running: false, error: null, briefing: {
+        id: 1, created_at: t, model: "qwen3:30b", trigger: "auto", username: "system",
+        headline: "One confirmed sign-in attack needs action.", summary: "1,200 alerts and 3 new incidents in 24 hours.",
+        priorities: [{ incident_id: 4, action: "Reset alice's password and check her sign-ins.", title: "Password spraying against alice", severity: "critical", open: true }],
+        watch: ["Rule 60602 is firing 480 times a day on TSH-HV03."] } } }),
+    };
+    render(<App />);
+    const b = await screen.findByRole("region", { name: "Daily SOC briefing" });
+    expect(b).toHaveTextContent("One confirmed sign-in attack needs action.");
+    expect(within(b).getByRole("link", { name: "#4 Password spraying against alice" })).toHaveAttribute("href", "/incidents?id=4");
+    expect(b).toHaveTextContent("Rule 60602 is firing 480 times a day");
+    expect(within(b).getByRole("button", { name: "Write a new briefing" })).toBeInTheDocument();
+  });
+
   it("shows an AI triage proposal and applies it only when the analyst accepts", async () => {
     const t = new Date(now).toISOString();
     const inc = { id: 9, title: "Blocked scan from 203.0.113.5", severity: "medium", status: "new", rule: "known_bad_ip",
@@ -509,10 +552,16 @@ describe("console", () => {
         incidents: [{ id: 4, code: "ID-01", title: "Password spraying against alice", severity: "critical", status: "new", verdict: "confirmed", subject: "alice@corp.example", created_at: t, closed_at: null, resolution: null }],
         more: 0,
       } }),
+      "GET /api/v1/reports/ai-summary": () => ({ status: 200, body: { id: 3, status: "ok", created_at: t, finished_at: t, model: "qwen3:30b", trigger: "auto", username: "system", error: null,
+        summary: { summary: "A quiet week with one confirmed password-spraying attack.", highlights: ["3 incidents opened"], recommendations: ["Enforce MFA for alice"] } } }),
     };
     window.history.pushState({}, "", "/report/activity?days=7");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Summary" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Executive summary" })).toBeInTheDocument();
+    expect(screen.getByText("A quiet week with one confirmed password-spraying attack.")).toBeInTheDocument();
+    expect(screen.getByText("Enforce MFA for alice")).toBeInTheDocument();
+    expect(calls.some((c) => c.url === "/api/v1/reports/ai-summary?report=activity&days=7")).toBe(true);
     expect(calls.some((c) => c.url === "/api/v1/reports/activity?days=7")).toBe(true);
     expect(screen.getByRole("table", { name: "Top detections" })).toHaveTextContent("ID-01");
     expect(screen.getByRole("table", { name: "Verdicts" })).toHaveTextContent("Confirmed malicious");

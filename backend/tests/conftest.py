@@ -70,7 +70,7 @@ def clean(database):
                        "intel.knowledge_docs, intel.knowledge_chunks, events.m365_signin_seen, "
                        "events.exposed_accounts, events.darkweb_records, events.darkweb_imports, "
                        "assets.vulnerabilities, intel.kev, "
-                       "assets.ad_computers "
+                       "assets.ad_computers, core.noise_proposals "
                        "RESTART IDENTITY"))
     eng.dispose()
 

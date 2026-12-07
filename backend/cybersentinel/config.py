@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     ollama_url: str = "http://172.31.40.1:11434"
     ai_embed_model: str = ""        # module 6: embedding model for the knowledge search (e.g. qwen3-embedding:0.6b)
     ai_auto_summary: bool = True     # cs-ai-worker summarises new and growing open incidents
+    ai_auto_digest: bool = True      # when idle: daily SOC briefing, report summaries, noise-tuning proposals
 
     # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.
     bao_addr: str = "https://openbao:8200"

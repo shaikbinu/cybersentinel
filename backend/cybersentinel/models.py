@@ -373,6 +373,31 @@ class AlertSuppression(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class NoiseProposal(Base):
+    """The local AI's view on one noisy rule (ai_digest.py): a suppression proposal a person accepts or rejects,
+    or "kept" when the AI says the alerts carry signal. Accepting creates a normal, audited suppression."""
+    __tablename__ = "noise_proposals"
+    __table_args__ = {"schema": "core"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    source: Mapped[str] = mapped_column(String(32))
+    rule_id: Mapped[str] = mapped_column(String(32))
+    agent_name: Mapped[str | None] = mapped_column(String(128))     # set: only on this host
+    description: Mapped[str | None] = mapped_column(String(300))
+    level: Mapped[int | None] = mapped_column(Integer)
+    count_24h: Mapped[int] = mapped_column(Integer, default=0)
+    agents: Mapped[int] = mapped_column(Integer, default=0)
+    category: Mapped[str] = mapped_column(String(32), default="noise")
+    reason: Mapped[str] = mapped_column(String(1000), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending / accepted / rejected / kept
+    ai_request_id: Mapped[int | None] = mapped_column(BigInteger)
+    model: Mapped[str | None] = mapped_column(String(128))
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suppression_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = {"schema": "events"}
