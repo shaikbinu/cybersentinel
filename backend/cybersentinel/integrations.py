@@ -238,6 +238,10 @@ CATALOGUE: tuple[Kind, ...] = (
                 help="System, Administrators, Create New, REST API Admin, with a read-only administrator profile and "
                      "this server's address as the only trusted host. The token is shown once on the FortiGate."),
           Field("vdom", "VDOM", required=False, default="root"),
+          Field("trusted_ranges", "Trusted site ranges", required=False,
+                help="Public address ranges of your own offices and partner sites, comma-separated (for example "
+                     "94.57.99.0/24, 2.50.6.4/32). A VPN login after failures from these is treated as expected; from "
+                     "anywhere else it needs a check."),
           Field("log_source", "Read logs from", kind="select", required=False, default="disk",
                 options=("disk", "memory", "fortianalyzer"),
                 help="Where the FortiGate keeps its logs (Log & Report, Log Settings). fortianalyzer = the FortiGate "

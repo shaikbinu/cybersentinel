@@ -57,6 +57,13 @@ THREATS = {
                ["Confirm the use is approved and that no confidential data is sent."]),
     "NET-16": ("Abused top-level domains (Clear NDR)", "Lookups of domains under top-level domains that are widely "
                "abused (.cc, .to, .icu ...).", ["Check the names; block them if they are not business sites."]),
+    "NET-17": ("Possible lateral movement (Clear NDR)", "An internal computer sent remote commands (encoded "
+               "PowerShell, PsExec, service control) or program files to other internal computers over the network: "
+               "how attackers and ransomware spread after the first computer.",
+               ["Check the source computer with SentinelOne now: processes that started the connections, and who "
+                "was logged on.",
+                "Ask IT whether this computer runs admin tools or software deployment to the listed computers.",
+                "If not explained: isolate the source computer and check the destination computers."]),
     "EP-01": ("Endpoint alert (Wazuh level 12+)", "A Wazuh rule at its highest levels fired on this host.",
               ["Read the alerts below; check the host's recent logins, processes and changes."]),
     "EP-02": ("Password spraying across hosts", "Sign-in failures from one address on three or more hosts.",

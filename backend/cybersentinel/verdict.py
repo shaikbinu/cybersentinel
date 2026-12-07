@@ -75,6 +75,32 @@ class Context:
             except ValueError:
                 continue
 
+        from . import integrations
+        self.trusted_nets = []
+        for part in str(integrations.settings(db, "fortigate").get("trusted_ranges") or "").replace(";", ",") \
+                .split(","):
+            try:
+                if part.strip():
+                    self.trusted_nets.append(ipaddress.ip_network(part.strip(), strict=False))
+            except ValueError:
+                continue
+
+    def trusted(self, ip: str | None) -> str | None:
+        try:
+            a = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return None
+        return next((str(n) for n in self.trusted_nets if a in n), None)
+
+    def vpn_history(self, users: set[str], remote: str, before: datetime) -> list[str]:
+        """Users among these who had a successful VPN login from this address before the given time."""
+        if not users or not remote:
+            return []
+        rows = self.db.execute(select(Alert.raw).where(
+            Alert.source == "fortigate", Alert.rule_id == "fgt-vpn-login-ok", Alert.ts < before,
+            Alert.ts >= before - timedelta(days=90), Alert.src_ip == remote).limit(500)).scalars()
+        return sorted({str((r or {}).get("user")) for r in rows} & users)
+
     def site_of(self, ip: str | None) -> str | None:
         try:
             return self.sites.get(str(ipaddress.ip_network(f"{ip}/24", strict=False)))
@@ -221,23 +247,35 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                        "computer connected out to one.", "Check the internal computer named in the evidence with "
                        "SentinelOne and block the address on the firewall.", evidence)
 
+    if rule == "lateral_movement":
+        return Verdict("check", 65, "An internal computer sent remote commands or program files to other computers. "
+                       "IT admin tools and software deployment do this too, so a person must confirm; it is never "
+                       "handled automatically.", default_action, evidence)
+
     if any(a.rule_id == "fgt-vpn-login-ok" for a in alerts):
         ok = [a for a in alerts if a.rule_id == "fgt-vpn-login-ok"]
-        remote = (ok[0].raw or {}).get("remip") or ok[0].src_ip
+        remote = str((ok[0].raw or {}).get("remip") or ok[0].src_ip or "")
         users = Counter(str((a.raw or {}).get("user") or "") for a in ok if (a.raw or {}).get("user"))
-        site = ctx.site_of(remote)
         user_txt = ", ".join(u for u, _ in users.most_common(3)) or "unknown user"
+        site = ctx.site_of(remote)
         if site:
-            evidence = evidence + [{"source": "FortiGate", "weight": "for", "text": f"{remote} is in the same network "
-                                    f"as the IPsec peer of tunnel {site}: a partner or branch office, where several "
-                                    "people share one internet address"}]
-            return Verdict("expected", 75, f"The VPN logins come from a known site's address ({site}); failures "
-                           f"there are other people at that office mistyping passwords, not an attacker. "
-                           f"Successful user(s): {user_txt}.", "Nothing to do. If you expected no VPN users at that "
-                           "site, move this back to Needs action.", evidence)
+            evidence = evidence + [{"source": "FortiGate", "weight": "neutral", "text": f"{remote} is in the same /24 "
+                                    f"network as the IPsec peer of tunnel {site} (a partner or branch office?). Not "
+                                    "proof on its own: add the range under trusted sites on the FortiGate card if "
+                                    "it is one."}]
+        trusted = ctx.trusted(remote)
+        known = ctx.vpn_history(set(users), remote, before=min(a.ts for a in ok) - timedelta(hours=24))
+        if trusted or known:
+            why = (f"{remote} is in the trusted site range {trusted}" if trusted else
+                   f"{', '.join(known)} logged in successfully from {remote} before (more than a day earlier)")
+            evidence = evidence + [{"source": "FortiGate", "weight": "for", "text": why}]
+            return Verdict("expected", 80, f"The VPN login matches a known pattern: {why}. The failed attempts from "
+                           f"that address are most likely other people there mistyping. User(s): {user_txt}.",
+                           "Nothing to do; it comes back if the user or address changes.", evidence)
         return Verdict("check", 60, f"A VPN login succeeded from {remote} after failed logins from the same "
-                       f"address. User(s): {user_txt}.", f"Call {user_txt} to confirm the login; if it was not them, "
-                       "disable the account, reset the password and end the VPN session on the FortiGate.", evidence)
+                       f"address, and this user has not been seen from there before. User(s): {user_txt}.",
+                       f"Call {user_txt} to confirm the login; if it was not them, disable the account, reset the "
+                       "password and end the VPN session on the FortiGate.", evidence)
 
     if rule == "m365_account" or (inc.code or "").startswith("ID-"):
         t = title.lower()

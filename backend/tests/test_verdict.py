@@ -88,29 +88,59 @@ def test_blocked_web_threat_is_handled_unless_the_pc_shows_more(db, client, logi
     assert client.post(f"/api/v1/incidents/{a.id}/needs-action", headers=H).status_code in (200, 403)
 
 
-def test_vpn_login_from_a_known_site_and_superseded_sensor_incident(db):
+def _vpn_ok(user, remote, minutes=1):
+    t = datetime.now(UTC) - timedelta(minutes=minutes)
+    ok = fortigate.normalise("event/vpn", {"eventtime": str(int(t.timestamp() * 1e9)), "logid": "1", "devname": "ATH-FW-01",
+                                           "action": "tunnel-up", "user": user, "remip": remote,
+                                           "tunneltype": "ssl-tunnel", "sessionid": next(_n)}, "ATH-FW-01")
+    ok.update(rule_id="fgt-vpn-login-ok", level=12, severity="critical")
+    return ok
+
+
+def test_vpn_login_after_failures_needs_check_unless_trusted_or_seen_before(db):
+    from cybersentinel.models import Integration
     now = datetime.now(UTC)
     db.add(ConnectorStatus(name="fortigate", last_success=now, detail={"snapshot": {"ipsec": [
         {"name": "HABTOORIMPZ", "peer": "94.57.99.173", "up": 1, "total": 1}]}}))
-    t = now - timedelta(minutes=1)
-    ok = fortigate.normalise("event/vpn", {"eventtime": str(int(t.timestamp() * 1e9)), "logid": "1", "devname": "ATH-FW-01",
-                                           "action": "tunnel-up", "user": "Ashley.2664", "remip": "94.57.99.201",
-                                           "tunneltype": "ssl-tunnel", "sessionid": next(_n)}, "ATH-FW-01")
-    assert ok is not None
-    ok.update(rule_id="fgt-vpn-login-ok", level=12, severity="critical")
-    lan.store_alerts(db, [ok])
-    old = Incident(title="Several attack stages on suricata", severity="high", status="new", rule="attack_chain",
-                   dedup_key="attack_chain:suricata", code="EP-03", subject="suricata", summary="", agent_name="suricata",
-                   mitre_ids=[], alert_count=1, first_seen=now, last_seen=now, created_by="system", created_at=now, updated_at=now)
-    db.add(old)
-    db.flush()
-    lan.store_alerts(db, [ndr("172.16.30.40", "8.8.8.8", "ET INFO x", "Discovery", "dns")])
-    db.flush()
-    from cybersentinel.models import Alert
-    db.add(IncidentAlert(incident_id=old.id, alert_id=db.query(Alert).filter(Alert.source == "clear_ndr").one().id))
+    lan.store_alerts(db, [_vpn_ok("Ashley.2664", "94.57.99.201")])
     db.commit()
     _run(db)
-    vpn_inc = db.query(Incident).filter(Incident.rule == "high_level").one()
-    assert vpn_inc.verdict == "expected" and "HABTOORIMPZ" in vpn_inc.verdict_reason and "Ashley.2664" in vpn_inc.verdict_reason
+    inc = db.query(Incident).filter(Incident.rule == "high_level").one()
+    assert inc.verdict == "check" and not inc.handled_auto                       # near a peer is not proof
+    assert any("HABTOORIMPZ" in e["text"] for e in inc.verdict_evidence)
+    db.add(Integration(name="fortigate", enabled=True, settings={"trusted_ranges": "94.57.99.0/24, bad"}, secret_fields=[]))
+    db.commit()
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "expected" and inc.handled_auto and "94.57.99.0/24" in inc.verdict_reason
+    # seen before from the same address (more than a day earlier) also counts
+    lan.store_alerts(db, [_vpn_ok("Bob.1", "198.51.100.9", minutes=3 * 24 * 60), _vpn_ok("Bob.1", "198.51.100.9", minutes=2)])
+    db.commit()
+    ctx = verdict.Context(db, datetime.now(UTC))
+    assert ctx.vpn_history({"Bob.1"}, "198.51.100.9", datetime.now(UTC) - timedelta(hours=24)) == ["Bob.1"]
+
+
+def test_sensor_incident_split_keeps_the_lateral_movement_signal(db, monkeypatch):
+    monkeypatch.setattr("cybersentinel.ndr_findings.dns_servers", lambda db: {"172.16.30.20", "172.16.30.40"})
+    now = datetime.now(UTC)
+    rows = [ndr("172.16.11.210", "172.16.30.51", "ET INFO SMB2 NT Create AndX Request For a DLL File - Possible Lateral Movement", "Lateral_Movement"),
+            ndr("172.16.11.210", "172.16.30.51", "ET INFO Powershell Command With Encoded Argument Over SMB - Likely Lateral Movement", "Lateral_Movement"),
+            ndr("172.16.30.40", "8.8.8.8", "ET INFO External IP Lookup Domain in DNS Lookup (ipinfo .io)", "Discovery", "dns"),
+            ndr("172.16.9.60", "172.16.30.20", "ET INFO SMB2 NT Create AndX Request For a DLL File - Possible Lateral Movement", "Lateral_Movement")]
+    lan.store_alerts(db, rows)
+    old = Incident(title="Several attack stages on suricata", severity="high", status="new", rule="attack_chain",
+                   dedup_key="attack_chain:suricata", code="EP-03", subject="suricata", summary="", agent_name="suricata",
+                   mitre_ids=[], alert_count=4, first_seen=now, last_seen=now, created_by="system", created_at=now, updated_at=now)
+    db.add(old)
+    db.flush()
+    from cybersentinel.models import Alert
+    for a in db.query(Alert).all():
+        db.add(IncidentAlert(incident_id=old.id, alert_id=a.id))
+    db.commit()
+    _run(db)
     db.refresh(old)
-    assert old.verdict == "false_positive" and old.handled_auto
+    assert old.status == "false_positive" and old.alert_count == 0 and "re-assigned" in old.resolution
+    lat = db.query(Incident).filter(Incident.rule == "lateral_movement").one()          # only .210: .9.60 only reached a DC
+    assert lat.agent_name == "172.16.11.210" and lat.code == "NET-17" and lat.alert_count == 2 and lat.severity == "high"
+    assert lat.verdict == "check" and not lat.handled_auto and "172.16.30.51" in lat.title
+    assert db.query(AuditLog).filter(AuditLog.action == "incident.split").count() == 1
