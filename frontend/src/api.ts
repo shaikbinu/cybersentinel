@@ -149,7 +149,10 @@ export interface Incident {
   verdict_score?: number | null; risk?: number | null;
   ai_score?: number | null; ai_agreement?: "agree" | "higher" | "lower" | null; ai_reasons?: string[] | null;
   ai_needs_human?: boolean | null; ai_model?: string | null; ai_at?: string | null;
+  ai_proposal?: AiProposal | null; ai_proposal_reason?: string | null; ai_proposal_state?: "pending" | "accepted" | "rejected" | null;
+  ai_proposal_by?: string | null; ai_proposal_at?: string | null;
 }
+export type AiProposal = "close_benign" | "close_false_positive" | "escalate";
 export type Verdict = "confirmed" | "likely" | "check" | "patch" | "expected" | "false_positive";
 export interface IncidentDetail {
   incident: Incident;

@@ -247,6 +247,11 @@ class IncidentOut(BaseModel):
     ai_needs_human: bool = False
     ai_model: str | None = None
     ai_at: datetime | None = None
+    ai_proposal: str | None = None
+    ai_proposal_reason: str | None = None
+    ai_proposal_state: str | None = None
+    ai_proposal_by: str | None = None
+    ai_proposal_at: datetime | None = None
     risk: int | None = None
 
 

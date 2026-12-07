@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import audit, incidents, playbooks, rulebook
+from .. import ai_risk, audit, incidents, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -48,11 +48,13 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 @router.get("", response_model=list[IncidentOut])
 def list_incidents(state: Literal["open", "closed", "all"] = "open",
                    severity: Literal["critical", "high", "medium", "low"] | None = None,
-                   queue: Literal["needs_action", "handled", "all"] = "all",
+                   queue: Literal["needs_action", "handled", "proposals", "all"] = "all",
                    limit: int = Query(100, ge=1, le=500),
                    p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     q = select(Incident)
-    if queue != "all":
+    if queue == "proposals":
+        q = q.where(Incident.ai_proposal_state == "pending")
+    elif queue != "all":
         q = q.where(Incident.handled_auto.is_(queue == "handled"))
     if state == "open":
         q = q.where(Incident.status.in_(incidents.OPEN))
@@ -69,12 +71,72 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
 
 @router.get("/queue")
 def queue_counts(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
-    """How many open incidents need action and how many were handled automatically, and by which verdict."""
-    from sqlalchemy import func
+    """How many open incidents need action, how many were handled automatically (and by which verdict), and how
+    many have an AI proposal waiting for a person."""
     rows = db.execute(select(Incident.handled_auto, Incident.verdict, func.count()).where(
         Incident.status.in_(incidents.OPEN)).group_by(Incident.handled_auto, Incident.verdict)).all()
+    proposals = db.execute(select(func.count()).select_from(Incident).where(
+        Incident.status.in_(incidents.OPEN), Incident.ai_proposal_state == "pending")).scalar_one()
     return {"needs_action": sum(n for h, _, n in rows if not h), "handled": sum(n for h, _, n in rows if h),
+            "proposals": proposals,
             "verdicts": {f"{'handled' if h else 'open'}:{v or 'none'}": n for h, v, n in rows}}
+
+
+PROPOSAL_LABEL = {"close_benign": "close as resolved (benign)", "close_false_positive": "close as a false positive",
+                  "escalate": "escalate for investigation"}
+
+
+def _pending(db: Session, iid: int) -> Incident:
+    inc = _get(db, iid)
+    if inc.ai_proposal_state != "pending" or not inc.ai_proposal:
+        raise Problem(409, "This incident has no open AI proposal")
+    if inc.status not in incidents.OPEN:
+        raise Problem(409, "The incident is already closed")
+    return inc
+
+
+@router.post("/{iid}/ai-proposal/accept", response_model=IncidentOut)
+def accept_ai_proposal(iid: int, request: Request, p: Principal = Depends(require("incidents.write")),
+                       db: Session = Depends(get_db)):
+    """A person accepts the AI's proposal: only now is anything changed, in their name, and audited."""
+    inc = _pending(db, iid)
+    now = datetime.now(UTC)
+    kind, reason, before = inc.ai_proposal, (inc.ai_proposal_reason or "").strip(), inc.status
+    who = p.user.username
+    if kind in ai_risk.CLOSE:
+        inc.status, inc.closed_at = ai_risk.CLOSE[kind], now
+        inc.resolution = f"{reason or 'Closed on the AI proposal'} (AI proposal accepted by {who})"[:1000]
+        text = f"Status: {before} → {inc.status}. {inc.resolution}"
+    else:   # escalate
+        inc.status, inc.assignee, inc.handled_auto, inc.handled_reason = "investigating", who, False, None
+        text = f"Status: {before} → investigating, assigned to {who} (AI proposal to escalate accepted). {reason}"
+    db.add(IncidentNote(incident_id=iid, author=who, kind="status", ts=now, text=text[:4000]))
+    inc.ai_proposal_state, inc.ai_proposal_by, inc.ai_proposal_at, inc.updated_at = "accepted", who, now, now
+    _audit(db, request, p, "incident.ai_proposal_accept", iid,
+           {"proposal": kind, "reason": reason[:300], "status": [before, inc.status], "ai_score": inc.ai_score,
+            "ai_model": inc.ai_model})
+    db.commit()
+    db.refresh(inc)
+    return _out(inc)
+
+
+@router.post("/{iid}/ai-proposal/reject", response_model=IncidentOut)
+def reject_ai_proposal(iid: int, request: Request, p: Principal = Depends(require("incidents.write")),
+                       db: Session = Depends(get_db)):
+    """A person rejects the proposal: nothing changes, and the AI does not propose that again for this incident."""
+    inc = _pending(db, iid)
+    now = datetime.now(UTC)
+    kind = inc.ai_proposal
+    inc.ai_proposal_rejected = sorted({*(inc.ai_proposal_rejected or []), kind})
+    inc.ai_proposal_state, inc.ai_proposal_by = "rejected", p.user.username
+    inc.ai_proposal_at, inc.updated_at = now, now
+    db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="system", ts=now,
+                        text=f"Rejected the AI proposal to {PROPOSAL_LABEL.get(kind, kind)}."))
+    _audit(db, request, p, "incident.ai_proposal_reject", iid,
+           {"proposal": kind, "reason": (inc.ai_proposal_reason or "")[:300], "ai_score": inc.ai_score})
+    db.commit()
+    db.refresh(inc)
+    return _out(inc)
 
 
 @router.post("/{iid}/needs-action", response_model=IncidentOut)

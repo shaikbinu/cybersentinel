@@ -159,7 +159,42 @@ def ai_admin(p: Principal = Depends(require("ai.providers.manage")), db: Session
         "knowledge": knowledge.stats(db),
         "usage_24h": [{"purpose": pu, "trigger": t, "status": st, "count": n,
                        "avg_seconds": round(float(avg) / 1000, 1) if avg else None} for pu, t, st, n, avg in usage],
+        "coverage": _coverage(db),
+        "proposals_30d": _proposals(db),
+        "errors": [{"id": r.id, "created_at": r.created_at, "purpose": r.purpose, "object_id": r.object_id,
+                    "error": r.error, "completion_tokens": r.completion_tokens,
+                    "seconds": round(r.duration_ms / 1000, 1) if r.duration_ms else None}
+                   for r in db.execute(select(AiRequest).where(AiRequest.status == "error")
+                                       .order_by(AiRequest.id.desc()).limit(10)).scalars()],
     }
+
+
+def _coverage(db: Session) -> dict:
+    """How much of the open work the AI has read: scored on the current evidence, summarised, proposals waiting."""
+    from .. import ai_risk, incidents
+    open_rows = db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN))).scalars().all()
+    summarised = set(db.execute(select(AiRequest.object_id).where(
+        AiRequest.object_type == "incident", AiRequest.purpose == ai.PURPOSE_INCIDENT_SUMMARY,
+        AiRequest.status == "ok", AiRequest.object_id.in_([str(i.id) for i in open_rows] or ["-"]))).scalars())
+    return {"open": len(open_rows),
+            "judged": sum(1 for i in open_rows if i.verdict),
+            "scored_current": sum(1 for i in open_rows if i.verdict and i.ai_basis == ai_risk.basis(i)),
+            "scored_ever": sum(1 for i in open_rows if i.ai_score is not None),
+            "summarised": sum(1 for i in open_rows if str(i.id) in summarised),
+            "proposals_pending": sum(1 for i in open_rows if i.ai_proposal_state == "pending"),
+            "raised_by_ai": sum(1 for i in open_rows if ai_risk.held_by_ai(i))}
+
+
+def _proposals(db: Session) -> dict:
+    """What people did with the AI's proposals in the last 30 days (from the audit log)."""
+    from ..models import AuditLog
+    since = func.now() - text("interval '30 days'")
+    rows = db.execute(select(AuditLog.action, func.count()).where(
+        AuditLog.ts >= since, AuditLog.action.in_(("incident.ai_proposal", "incident.ai_proposal_accept",
+                                                   "incident.ai_proposal_reject")))
+        .group_by(AuditLog.action)).all()
+    n = {a.removeprefix("incident.ai_proposal").lstrip("_") or "made": c for a, c in rows}
+    return {"made": n.get("made", 0), "accepted": n.get("accept", 0), "rejected": n.get("reject", 0)}
 
 
 RUNBOOK_PERMS = ("ai.providers.manage", "detections.manage")   # AI administrators and SOC leads

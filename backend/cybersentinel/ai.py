@@ -275,6 +275,19 @@ PURPOSES = {
 }
 
 
+def unusable(r: dict, max_tokens: int) -> str:
+    """Why an answer could not be used, as precisely as the gateway's figures allow (shown in the AI usage page)."""
+    used = r.get("completion_tokens") or 0
+    raw = str(r.get("content") or "").strip()
+    if used and used >= max_tokens * 0.95:
+        why = f"the answer was cut off at the {max_tokens}-token limit"
+    elif not raw:
+        why = "the answer was empty"
+    else:
+        why = f"the answer was not in the requested format ({len(raw)} characters)"
+    return f"The model did not return a usable summary: {why}; try again"
+
+
 def run(request_id: int, system: str | None = None, schema: dict | None = None) -> None:
     """Send a recorded request to the gateway and store the answer. Runs after the HTTP response (background)."""
     from .db import _sessionmaker
@@ -299,7 +312,7 @@ def run(request_id: int, system: str | None = None, schema: dict | None = None) 
             row.prompt_tokens, row.completion_tokens = r.get("prompt_tokens"), r.get("completion_tokens")
             row.duration_ms = r.get("duration_ms")
             if not row.response.strip():
-                row.status, row.error = "error", "The model did not return a usable summary; try again"
+                row.status, row.error = "error", unusable(r, max_tokens)
         except AiUnavailable as e:
             row.status, row.error = "error", str(e)[:500]
         except Exception as e:  # never leave a request "running"
