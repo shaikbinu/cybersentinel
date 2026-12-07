@@ -113,6 +113,7 @@ export function Overview() {
         </div>
         <div className="soc-head-right">
           <HealthStrip components={data.health} />
+          {can(me, "incidents.read") && <a className="btn-link ghost" href="/report/posture">Security posture report</a>}
           <button className="ghost wall-btn" onClick={toggleWall} aria-pressed={wall}>
             <Icon name="overview" /> {wall ? "Exit wall display" : "Wall display"}
           </button>

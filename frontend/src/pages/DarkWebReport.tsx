@@ -45,10 +45,10 @@ function firstStep(r: Infection): string {
   return "Confirm the account is disabled or its password changed since the infection";
 }
 
-function Page({ title, sub, org, children, n }: { title: string; sub?: string; org: string; children: React.ReactNode; n: string }) {
+export function Page({ title, sub, org, children, n, kind = "DARK WEB EXPOSURE" }: { title: string; sub?: string; org: string; children: React.ReactNode; n: string; kind?: string }) {
   return (
     <section className="rp-page">
-      <header className="rp-head"><img src="/brand/customer-logo.png" alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} /><span>DARK WEB EXPOSURE · {new Date().toLocaleDateString([], { month: "long", year: "numeric" }).toUpperCase()}</span></header>
+      <header className="rp-head"><img src="/brand/customer-logo.png" alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} /><span>{kind} · {new Date().toLocaleDateString([], { month: "long", year: "numeric" }).toUpperCase()}</span></header>
       <h2>{title}</h2>
       {sub && <p className="rp-sub">{sub}</p>}
       {children}
@@ -205,7 +205,7 @@ export function DarkWebReport() {
   );
 }
 
-const CSS = `
+export const CSS = `
 .report { background:#e9edf3; padding:16px 0; color:#1c2533; }
 .report .rp-tools { max-width:210mm; margin:0 auto 12px; display:flex; gap:12px; align-items:center; }
 .rp-page { background:#fff; width:210mm; min-height:297mm; margin:0 auto 16px; padding:16mm 16mm 22mm; box-sizing:border-box; position:relative; font-family:Inter,system-ui,sans-serif; font-size:10.5pt; }

@@ -401,6 +401,27 @@ describe("console", () => {
     expect(screen.getByRole("button", { name: "Print / save as PDF" })).toBeInTheDocument();
   });
 
+  it("renders the security posture report with areas and priorities", async () => {
+    const t = new Date(now).toISOString();
+    const item = { kind: "finding", code: "VU-01", severity: "critical", title: "Actively exploited CVE-2024-3094 on 2 host(s)", subject: "CVE-2024-3094", steps: "Patch the package. Isolate the service.", seen: t, impact: "Exploited today.", area: "vulns", area_title: "Vulnerabilities and patching" };
+    const area = (key: string, title: string, monitored: boolean, items: unknown[]) => ({ key, title, weight: 15, monitored, sources: monitored ? ["wazuh_vulns"] : [], score: monitored ? 67 : null, grade: monitored ? "C" : null,
+      counts: { critical: items.length, high: 0, medium: 0, low: 0 }, incidents: 0, impact: `${title} impact`, items, more: 0 });
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/reports/posture": () => ({ status: 200, body: {
+        generated_at: t, organisation: ["corp.example"], overall: { score: 53, grade: "D", label: "Weak" }, totals: { critical: 1, high: 0, medium: 0, low: 0 }, open_incidents: 0,
+        areas: [area("vulns", "Vulnerabilities and patching", true, [item]), area("network", "Network and firewall", false, [])], priorities: [item],
+        monitoring: { alerts_30d: 1200, incidents_opened_30d: 3, incidents_closed_30d: 2, mean_hours_to_close: 5.5, agents: { wazuh: 25 }, areas_monitored: 1, areas: 2 },
+        method: { text: "Each open finding counts." }, soc: ["Attacks happen at night."] } }),
+    };
+    window.history.pushState({}, "", "/report/posture");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "What to fix first" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Rating by area" })).toHaveTextContent("not monitored");
+    expect(screen.getAllByText("Actively exploited CVE-2024-3094 on 2 host(s)").length).toBe(2);
+    expect(screen.getByText("Why regular SOC monitoring matters")).toBeInTheDocument();
+  });
+
   it("lists exposed accounts on Dark Web Monitoring", async () => {
     const t = new Date(now).toISOString();
     routes = {
