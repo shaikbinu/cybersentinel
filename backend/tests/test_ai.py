@@ -268,3 +268,133 @@ def test_worker_scores_risk_before_summaries_and_records_it(db, gateway):
     assert row.purpose == "incident_risk" and row.trigger == "auto" and "rule_verdict" in row.prompt
     assert db.query(AuditLog).filter(AuditLog.action == "ai.request").count() == 1
     assert ai_worker.run_once().startswith("summarised")       # scored on this basis: summaries go next
+
+
+# --- One triage request: score, summary and a proposal a person accepts or rejects --------------------------------
+
+TRIAGE = {"score": 15, "agreement": "agree", "needs_human": False, "reasons": ["Both attempts were blocked."],
+          "what_happened": "Two blocked SSH attempts on web-01.", "hosts": ["web-01"], "why_it_matters": "Low risk.",
+          "could_be_benign": "Internet scanning.", "next_checks": ["Confirm the block"],
+          "proposal": "close_benign", "proposal_reason": "Both attempts were blocked."}
+
+
+def _judged(db, verdict="check", score=40):
+    inc = _incident(db, scored=False)
+    inc.verdict, inc.verdict_score, inc.handled_auto = verdict, score, False
+    db.commit()
+    return inc
+
+
+def _answer(db, inc, d):
+    from cybersentinel import ai_risk
+    row = AiRequest(username="system", purpose=ai_risk.PURPOSE, object_type="incident", object_id=str(inc.id),
+                    status="ok", model="local", prompt="p", prompt_sha256="0" * 64, response=json.dumps(d),
+                    trigger="auto")
+    db.add(row)
+    db.flush()
+    r = ai_risk.apply(db, inc, row)
+    db.commit()
+    return r
+
+
+def test_one_triage_request_scores_summarises_and_proposes(db, gateway):
+    from cybersentinel import ai_risk, ai_worker
+    fake, _ = gateway
+    inc = _judged(db)
+    fake.answer = json.dumps(TRIAGE)
+    assert ai_worker.run_once() == f"scored incident {inc.id}: 15 +summary +proposal close_benign"
+    assert fake.calls[0]["options"]["num_predict"] == ai_risk.MAX_TOKENS
+    assert "proposal" in fake.calls[0]["format"]["required"]
+    db.refresh(inc)
+    assert inc.ai_score == 15 and inc.ai_proposal == "close_benign" and inc.ai_proposal_state == "pending"
+    assert inc.status == "new"                                  # proposed, not done
+    summary = db.query(AiRequest).filter(AiRequest.purpose == "incident_summary").one()
+    assert summary.status == "ok" and summary.response.startswith("What happened\nTwo blocked SSH attempts")
+    assert "triage request" in summary.prompt and summary.trigger == "auto"
+    assert ai_worker.run_once() == "idle"                       # the summary came with the triage: no second call
+    assert len(fake.calls) == 1
+    assert db.query(AuditLog).filter(AuditLog.action == "incident.ai_proposal").count() == 1
+
+
+def test_proposal_guardrails():
+    from cybersentinel import ai_risk
+    from cybersentinel.models import Incident
+
+    def inc(**kw):
+        base = {"status": "new", "verdict": "check", "handled_override": False, "ai_proposal_rejected": []}
+        return Incident(**(base | kw))
+    close = {"score": 20, "needs_human": False, "proposal": "close_benign"}
+    assert ai_risk.allowed(inc(), close) == "close_benign"
+    assert ai_risk.allowed(inc(verdict="likely"), close) is None              # never close a likely attack
+    assert ai_risk.allowed(inc(verdict="confirmed"), close) is None
+    assert ai_risk.allowed(inc(), close | {"score": 55}) is None
+    assert ai_risk.allowed(inc(), close | {"needs_human": True}) is None
+    assert ai_risk.allowed(inc(handled_override=True), close) is None         # a person said: look at it
+    assert ai_risk.allowed(inc(ai_proposal_rejected=["close_benign"]), close) is None
+    assert ai_risk.allowed(inc(status="resolved"), close) is None
+    esc = {"score": 80, "needs_human": False, "proposal": "escalate"}
+    assert ai_risk.allowed(inc(), esc) == "escalate"
+    assert ai_risk.allowed(inc(), esc | {"score": 30}) is None
+    assert ai_risk.allowed(inc(status="investigating"), esc) is None
+    assert "proposal" not in ai_risk.parse(json.dumps(TRIAGE | {"proposal": "delete_host"}))
+    assert ai_risk.parse(json.dumps(TRIAGE | {"proposal": "none"})).get("proposal") is None
+    stored = ai_risk.render(json.dumps(TRIAGE))                  # what the audit trail keeps parses the same
+    assert ai_risk.parse(stored) == ai_risk.parse(json.dumps(TRIAGE))
+
+
+def test_analyst_rejects_then_accepts_an_escalation(client, login_as, db, gateway):
+    from cybersentinel import ai_worker
+    from cybersentinel.models import Incident
+    fake, _ = gateway
+    inc = _judged(db)
+    fake.answer = json.dumps(TRIAGE)
+    ai_worker.run_once()
+    login_as(["customer_viewer"])
+    assert client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).status_code == 403
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_analyst"], username="ana")
+    assert client.get("/api/v1/incidents/queue").json()["proposals"] == 1
+    assert [i["id"] for i in client.get("/api/v1/incidents?state=open&queue=proposals").json()] == [inc.id]
+    r = client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/reject", headers=H)
+    assert r.status_code == 200 and r.json()["ai_proposal_state"] == "rejected" and r.json()["status"] == "new"
+    assert client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).status_code == 409
+    db.expire_all()
+    inc = db.get(Incident, inc.id)
+    _answer(db, inc, TRIAGE)                                    # the same proposal again: not made again
+    assert inc.ai_proposal_state == "rejected" and inc.ai_proposal_rejected == ["close_benign"]
+    _answer(db, inc, TRIAGE | {"score": 82, "needs_human": True, "proposal": "escalate",
+                               "proposal_reason": "A login succeeded after the failures."})
+    assert inc.ai_proposal == "escalate" and inc.ai_proposal_state == "pending"
+    r = client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).json()
+    assert r["status"] == "investigating" and r["assignee"] == "ana" and r["ai_proposal_state"] == "accepted"
+    assert r["ai_proposal_by"] == "ana"
+    actions = {a for (a,) in db.query(AuditLog.action)}
+    assert {"incident.ai_proposal", "incident.ai_proposal_reject", "incident.ai_proposal_accept"} <= actions
+
+
+def test_accepting_a_close_proposal_closes_in_the_analysts_name(client, login_as, db, gateway):
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    inc = _judged(db)
+    fake.answer = json.dumps(TRIAGE)
+    ai_worker.run_once()
+    login_as(["soc_analyst"], username="ana")
+    r = client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).json()
+    assert r["status"] == "resolved" and r["closed_at"]
+    assert r["resolution"] == "Both attempts were blocked. (AI proposal accepted by ana)"
+    assert client.get("/api/v1/incidents/queue").json()["proposals"] == 0
+    notes = client.get(f"/api/v1/incidents/{inc.id}").json()["notes"]
+    assert any("AI proposal accepted by ana" in n["text"] and n["author"] == "ana" for n in notes)
+
+
+def test_ai_admin_shows_coverage_and_failures(client, login_as, db, gateway):
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    _judged(db)
+    fake.answer = '{"score": 40, "agreement": "agree", "needs_human": false, "reasons": ["cut'
+    ai_worker.run_once()
+    login_as(["ai_admin"])
+    d = client.get("/api/v1/ai/admin").json()
+    assert d["coverage"]["open"] == 1 and d["coverage"]["scored_current"] == 0 and d["coverage"]["summarised"] == 0
+    assert d["errors"][0]["purpose"] == "incident_risk" and "not in the requested format" in d["errors"][0]["error"]
+    assert d["proposals_30d"] == {"made": 0, "accepted": 0, "rejected": 0}

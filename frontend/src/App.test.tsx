@@ -246,6 +246,34 @@ describe("console", () => {
     expect(await screen.findByRole("table", { name: "Incidents" })).toBeInTheDocument();
   });
 
+  it("shows an AI triage proposal and applies it only when the analyst accepts", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 9, title: "Blocked scan from 203.0.113.5", severity: "medium", status: "new", rule: "known_bad_ip",
+      summary: "x", agent_name: null, src_ip: "203.0.113.5", mitre_ids: [], alert_count: 3, first_seen: t, last_seen: t,
+      assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null,
+      verdict: "expected", verdict_score: 10, ai_score: 12, ai_agreement: "agree", ai_reasons: ["Every connection was blocked."],
+      ai_proposal: "close_benign", ai_proposal_reason: "All 3 connections were blocked by the firewall.", ai_proposal_state: "pending", ai_proposal_at: t };
+    const posts: string[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 0, handled: 1, proposals: 1 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/9": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [], playbooks: [] } }),
+      "POST /api/v1/incidents/9/ai-proposal/accept": () => { posts.push("accept"); return { status: 200, body: inc }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByRole("tab", { name: "AI proposals (1)" })).toBeInTheDocument();
+    expect(await screen.findByText("AI proposes: Close")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "#9 Blocked scan from 203.0.113.5" }));
+    const panel = await screen.findByRole("region", { name: "AI proposal" });
+    expect(panel).toHaveTextContent("All 3 connections were blocked by the firewall.");
+    expect(posts).toEqual([]);                                     // nothing happens on its own
+    await userEvent.click(within(panel).getByRole("button", { name: "Accept: close as resolved" }));
+    expect(posts).toEqual(["accept"]);
+  });
+
   it("shows FortiGate and Clear NDR activity on the Network Security page", async () => {
     const t = new Date(now).toISOString();
     routes = {
@@ -697,7 +725,11 @@ describe("console", () => {
         status: { enabled: true, available: true, models: ["qwen3:30b"], embed_model: "qwen3-embedding:0.6b", detail: null },
         settings: { chat_model: "qwen3:30b", embed_model: "qwen3-embedding:0.6b", auto_summary: true, timeout_seconds: 300, external_providers: "off" },
         knowledge: { incident: { label: "Past incident", documents: 4, chunks: 4, updated: null }, kev: { label: "Known exploited vulnerability", documents: 900, chunks: 900, updated: null }, runbook: { label: "Runbook", documents: 0, chunks: 0, updated: null } },
-        usage_24h: [{ purpose: "incident_summary", trigger: "auto", status: "ok", count: 7, avg_seconds: 41.2 }] } }),
+        usage_24h: [{ purpose: "incident_summary", trigger: "auto", status: "ok", count: 7, avg_seconds: 41.2 }],
+        coverage: { open: 33, judged: 33, scored_current: 30, scored_ever: 33, summarised: 33, proposals_pending: 4, raised_by_ai: 2 },
+        proposals_30d: { made: 10, accepted: 6, rejected: 2 },
+        errors: [{ id: 5, created_at: new Date(now).toISOString(), purpose: "incident_risk", object_id: "12",
+          error: "The model did not return a usable summary: the answer was cut off at the 400-token limit; try again", completion_tokens: 400, seconds: 70 }] } }),
       "GET /api/v1/ai/knowledge/docs": () => ({ status: 200, body: { drafting: 0, docs: [{ id: 4, title: "Rootkit on web servers (AI draft)", body: "When to use\nRootkit alerts.",
         created_by: "system", updated_at: new Date(now).toISOString(), status: "draft", origin: "ai", source_incidents: [3, 5, 9], approved_by: null, approved_at: null }] } }),
       "POST /api/v1/ai/knowledge/docs/4/approve": () => { approved.push(4); return { status: 200, body: {} }; },
@@ -707,6 +739,9 @@ describe("console", () => {
     expect(await screen.findByRole("region", { name: "External providers" })).toHaveTextContent("No data leaves this deployment");
     expect(await screen.findByRole("table", { name: "Knowledge sources" })).toHaveTextContent("Known exploited vulnerability");
     expect(screen.getByRole("table", { name: "AI usage" })).toHaveTextContent("41.2 s");
+    expect(screen.getByRole("table", { name: "AI coverage of open incidents" })).toHaveTextContent("30 of 33 judged (91%)");
+    expect(screen.getByRole("region", { name: "AI coverage" })).toHaveTextContent("people accepted 6 and rejected 2 (75% accepted)");
+    expect(screen.getByText(/cut off at the 400-token limit/)).toBeInTheDocument();
     const list = screen.getByRole("list", { name: "Runbook list" });
     expect(list).toHaveTextContent("AI-generated, unverified");
     expect(list).toHaveTextContent("From incidents #3, #5, #9");

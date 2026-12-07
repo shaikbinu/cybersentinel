@@ -417,6 +417,13 @@ class Incident(Base):
     ai_basis: Mapped[str | None] = mapped_column(String(64))                # verdict and alert count it scored
     ai_model: Mapped[str | None] = mapped_column(String(64))
     ai_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # AI triage proposal (ai_risk.py): a suggestion a person accepts or rejects; never carried out on its own
+    ai_proposal: Mapped[str | None] = mapped_column(String(32))   # close_benign / close_false_positive / escalate
+    ai_proposal_reason: Mapped[str | None] = mapped_column(String(1000))
+    ai_proposal_state: Mapped[str | None] = mapped_column(String(16))      # pending / accepted / rejected
+    ai_proposal_by: Mapped[str | None] = mapped_column(String(64))         # who accepted or rejected it
+    ai_proposal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_proposal_rejected: Mapped[list] = mapped_column(JSONB, default=list)  # kinds a person rejected: not again
 
 
 class IncidentAlert(Base):
