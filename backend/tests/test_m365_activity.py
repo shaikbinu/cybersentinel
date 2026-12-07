@@ -108,4 +108,21 @@ def test_one_content_type_failing_does_not_stop_the_other(monkeypatch):
         return 200, b"[]", {}
     monkeypatch.setattr(act, "http_with_headers", fake)
     rows, info = act.poll("tok", "tid", {}, OWN)
-    assert info["events"] == {"Audit.SharePoint": 0} and "503" in info["problems"]["Audit.Exchange"]
+    assert info["events"] == {"Audit.Exchange": 0, "Audit.SharePoint": 0} and "503" in info["problems"]["Audit.Exchange"]
+
+
+def test_slices_keep_progress_when_microsoft_times_out(monkeypatch):
+    now = datetime(2026, 12, 6, 12, tzinfo=UTC)
+    seen = []
+
+    def fake(method, url, headers=None, body=None, max_bytes=0):
+        if url.endswith("subscriptions/list"):
+            return 200, json.dumps([{"contentType": "Audit.Exchange", "status": "enabled"}]).encode(), {}
+        if "subscriptions/start" in url:
+            return 200, b"{}", {}
+        seen.append(url)
+        return (504, b"", {}) if len(seen) == 3 else (200, b"[]", {})
+    monkeypatch.setattr(act, "http_with_headers", fake)
+    cur = {"Audit.Exchange": (now - timedelta(hours=5)).isoformat()}
+    rows, info = act.poll("tok", "tid", cur, OWN, now)
+    assert "504" in info["problems"]["Audit.Exchange"] and cur["Audit.Exchange"] == (now - timedelta(hours=3)).isoformat()

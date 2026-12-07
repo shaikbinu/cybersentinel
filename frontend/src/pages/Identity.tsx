@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Bars, type DayPoint, SigninTrend } from "../components/Bars";
-import { ago, fmtDate, fmtDateTime, fmtTime } from "../time";
+import { ago, fmtDay, fmtDateTime, fmtTime } from "../time";
 
 // M365 Security: Microsoft 365 / Entra ID posture and sign-in activity from the read-only Graph connector.
 
@@ -119,7 +119,7 @@ export function Identity() {
                   <thead><tr><th>Account</th><th>Severity</th><th>Newest infection</th><th>Computers</th><th>Active in M365</th><th>Failed sign-ins 30 d</th></tr></thead>
                   <tbody>{d.infostealer!.map((a) => (
                     <tr key={a.account}><td className="mono small">{a.account}</td><td><span className={`sev sev-${a.severity}`}>{a.severity}</span></td>
-                      <td>{a.latest ? `${fmtDate(a.latest)} (${ago(a.latest)})` : "unknown"}</td><td className="small">{a.machines.join(", ")}</td>
+                      <td>{a.latest ? `${fmtDay(a.latest)} (${ago(a.latest)})` : "unknown"}</td><td className="small">{a.machines.join(", ")}</td>
                       <td>{a.m365_active ? "yes" : "no"}</td><td>{a.failed_signins_30d || ""}</td></tr>))}</tbody>
                 </table>
               </div>

@@ -87,7 +87,6 @@ STEALER_STEPS = ("Reset the password now and revoke the account's sign-in sessio
 def _darkweb_findings(db: Session) -> list[dict]:
     """DW-03 credentials stolen by infostealer malware (per account for Microsoft 365, own sites and remote access;
     other websites grouped), DW-04 access offered for sale, DW-06 employee computers infected (domain summary)."""
-    from datetime import UTC, datetime
 
     from .. import darkweb
     from ..models import DarkwebRecord
@@ -117,19 +116,17 @@ def _darkweb_findings(db: Session) -> list[dict]:
                     "steps": "Treat the related accounts as compromised: reset passwords, revoke sessions, check the "
                              "infected computer and recent sign-ins.", "seen": r.infected_at or r.found_at,
                     "link": "/darkweb"})
-    now = datetime.now(UTC)
-    for s in darkweb.domain_summaries(db):
-        sev = s.get("severity")
-        if not s.get("employees") or sev not in ("high", "medium"):
-            continue
-        out.append({"code": "DW-06", "severity": sev, "category": "Identity", "source": "Dark web monitoring",
-                    "subject": s.get("domain"),
-                    "title": f"{s['employees']} employee credential(s) of {s.get('domain')} "
-                    f"captured from computers infected by infostealer malware"
-                    + (f" (newest {str(s.get('last_employee'))[:10]})" if s.get("last_employee") else ""),
-                    "steps": "Get the per-account detail (an infostealer report imported on Dark Web Monitoring, or a "
-                             "paid feed), then reset those passwords and check the computers.",
-                    "seen": s.get("last_employee") or now, "link": "/darkweb"})
+    for e in darkweb.domain_events(db):
+        if e["who"] != "employee" or e["likely_account"]:
+            continue        # a named staff infection on the same day is already a DW-03 finding
+        out.append({"code": "DW-06", "severity": e["severity"], "category": "Identity", "source": "Dark web monitoring",
+                    "subject": e["domain"],
+                    "title": f"Employee login of {e['domain']} captured by infostealer malware on "
+                             f"{e['infected_at']:%d %b %Y} ({', '.join(e['urls'][:2]) or 'site not given'}); the free "
+                             "service does not name the account",
+                    "steps": "Get the account from a full infostealer report (import it on Dark Web Monitoring) or "
+                             "the paid service; until then, check sign-ins to the listed site around that date.",
+                    "seen": e["infected_at"], "link": "/darkweb"})
     return out
 
 

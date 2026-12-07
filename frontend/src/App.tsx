@@ -11,6 +11,7 @@ import { Integrations } from "./pages/Integrations";
 import { Identity } from "./pages/Identity";
 import { Intel } from "./pages/Intel";
 import { DarkWeb } from "./pages/DarkWeb";
+import { DarkWebReport } from "./pages/DarkWebReport";
 import { Endpoints } from "./pages/Endpoints";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
@@ -52,6 +53,7 @@ function Console() {
   const adminFirst = items.find((i) => i.path.startsWith("/admin/"));
   return (
     <Routes>
+      {items.some((i) => i.path === "/darkweb") && <Route path="/darkweb/report" element={<DarkWebReport />} />}
       <Route element={<Layout />}>
         <Route path="/admin" element={<Navigate to={adminFirst?.path ?? "/"} replace />} />
         {items.map((i) => {

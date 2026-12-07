@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import { can, useAuth } from "../auth";
-import { ago, fmtDate, fmtDateTime } from "../time";
+import { ago, fmtDateTime, fmtDay } from "../time";
 
 // Stolen logins (infostealer malware), access for sale, leaks and mentions: from an imported report and the free
 // infostealer domain summary. Passwords in a report are never stored.
@@ -18,10 +18,11 @@ interface DomainSummary { domain: string; employees: number; users: number; thir
 interface Strength { total: number; too_weak: number; weak: number; medium: number; strong: number }
 interface Infection extends Rec { age_days: number | null; os: string | null; malware_path: string | null; antivirus: string[]; corporate_logins: number | null; personal_logins: number | null;
   top_logins: string[]; top_passwords: string[]; m365_last_signin: string | null; m365_active: boolean; failed_signins_30d: number }
+interface DomainEvent { domain: string; who: string; infected_at: string; age_days: number; urls: string[]; likely_account: string[]; severity: string; total: number }
 interface Progress { name: string; domains: string[]; addresses: number; checked: number; waiting: number; checked_24h: number; per_day: number; days_to_finish: number; failed_signin_accounts: number; last_check: string | null; enabled: boolean }
 interface Detail {
   tiles: { stolen_credentials: number; accounts: number; important: number; for_sale: number; leaks: number; mentions: number; latest_infection: string | null; machines: number };
-  accounts: Acct[]; domains: DomainSummary[]; own_domains: string[]; emails_checked?: number; infections?: Infection[]; progress?: Progress[];
+  accounts: Acct[]; domains: DomainSummary[]; own_domains: string[]; emails_checked?: number; infections?: Infection[]; progress?: Progress[]; domain_events?: DomainEvent[];
   imports: { id: number; filename: string; label: string | null; by: string; at: string; rows: number; accepted: number; skipped: number }[];
 }
 const CAT: Record<string, string> = { own: "your site", m365: "Microsoft 365", remote: "remote access / SSO", other: "other website" };
@@ -36,7 +37,7 @@ function AccountRecords({ account }: { account: string }) {
       <tbody>
         {rows.map((r) => (
           <tr key={r.id}><td className="mono small">{r.site || r.site_host || "logins on the infected computer"}</td><td>{CAT[r.category] ?? r.category}</td>
-            <td>{r.infected_at ? fmtDate(r.infected_at) : "unknown"}</td><td>{r.machine ?? ""}</td><td className="mono small">{r.ip ?? ""}</td>
+            <td>{r.infected_at ? fmtDay(r.infected_at) : "unknown"}</td><td>{r.machine ?? ""}</td><td className="mono small">{r.ip ?? ""}</td>
             <td className="small">{r.details?.os ? `${r.details.os}; ${r.details.corporate_logins ?? 0} work and ${r.details.personal_logins ?? 0} personal logins on it; malware ${r.details.malware_path || "path unknown"}; antivirus ${(r.details.antivirus ?? []).join(", ") || "none found"}` : r.password_included ? "password in report (not stored here)" : ""}</td></tr>
         ))}
       </tbody>
@@ -80,8 +81,8 @@ function DomainPanel({ s }: { s: DomainSummary }) {
     <section aria-label={`Domain ${s.domain}`}>
       <h3>{s.domain} <span className="muted small">checked {ago(s.checked_at)}</span></h3>
       <div className="kpis" aria-label={`Infostealer summary ${s.domain}`}>
-        <div className={`kpi${s.employees ? "" : " kpi-off"}`}><span className="kpi-label">Employee logins stolen</span><span className="kpi-value">{s.employees}</span><span className="kpi-sub">{s.last_employee ? `newest ${fmtDate(s.last_employee)} (${ago(s.last_employee)})` : "none"}</span></div>
-        <div className={`kpi${s.users ? "" : " kpi-off"}`}><span className="kpi-label">User / customer logins</span><span className="kpi-value">{s.users}</span><span className="kpi-sub">{s.last_user ? `newest ${fmtDate(s.last_user)} (${ago(s.last_user)})` : "people who log in to your sites"}</span></div>
+        <div className={`kpi${s.employees ? "" : " kpi-off"}`}><span className="kpi-label">Employee logins stolen</span><span className="kpi-value">{s.employees}</span><span className="kpi-sub">{s.last_employee ? `newest ${fmtDay(s.last_employee)} (${ago(s.last_employee)})` : "none"}</span></div>
+        <div className={`kpi${s.users ? "" : " kpi-off"}`}><span className="kpi-label">User / customer logins</span><span className="kpi-value">{s.users}</span><span className="kpi-sub">{s.last_user ? `newest ${fmtDay(s.last_user)} (${ago(s.last_user)})` : "people who log in to your sites"}</span></div>
         <div className="kpi"><span className="kpi-label">Third parties</span><span className="kpi-value">{s.third_parties}</span><span className="kpi-sub">your addresses used on other sites</span></div>
         <div className="kpi"><span className="kpi-label">Total</span><span className="kpi-value">{s.total ?? s.employees + s.users + s.third_parties}</span><span className="kpi-sub">{s.total_urls ?? 0} affected URLs</span></div>
       </div>
@@ -147,13 +148,13 @@ function Compromised({ rows }: { rows: Infection[] }) {
           <tbody>
             {view.slice(0, 2000).map((r) => (
               <tr key={r.id}>
-                <td className="mono small">{r.account}</td><td><span className={`sev sev-${r.severity}`}>{r.severity}</span></td>
-                <td>{r.infected_at ? fmtDate(r.infected_at) : "unknown"}</td><td>{r.age_days !== null ? `${r.age_days} d` : ""}</td>
+                <td className="mono small"><a href={`/darkweb/report?account=${encodeURIComponent(r.account)}`} title="Open the report for this account">{r.account}</a></td><td><span className={`sev sev-${r.severity}`}>{r.severity}</span></td>
+                <td>{r.infected_at ? fmtDay(r.infected_at) : "unknown"}</td><td>{r.age_days !== null ? `${r.age_days} d` : ""}</td>
                 <td>{r.machine ?? ""}</td><td className="small">{r.os ?? ""}</td><td className="mono small">{r.malware_path ?? ""}</td>
                 <td className="small">{r.antivirus.join(", ") || (r.os ? "none found" : "")}</td><td className="mono small">{r.ip ?? ""}</td>
                 <td>{r.corporate_logins ?? ""}{r.personal_logins !== null ? ` / ${r.personal_logins}` : ""}</td>
                 <td className="mono small">{r.top_logins.join(" ")}</td><td className="mono small">{r.top_passwords.join(" ")}</td>
-                <td>{r.m365_active ? <span className="pill">active</span> : r.m365_last_signin ? `last ${fmtDate(r.m365_last_signin)}` : "not seen"}</td>
+                <td>{r.m365_active ? <span className="pill">active</span> : r.m365_last_signin ? `last ${fmtDay(r.m365_last_signin)}` : "not seen"}</td>
                 <td>{r.failed_signins_30d || ""}</td>
               </tr>
             ))}
@@ -187,6 +188,20 @@ export function Infostealer() {
       {(d.progress ?? []).map((p) => (
         <p key={p.name} className="small" aria-label="Lookup progress">Staff addresses: <strong>checked {p.checked} of {p.addresses}</strong>{p.waiting ? `, ${p.waiting} waiting (about ${p.days_to_finish} day(s) at ${p.per_day} a day, up to 120 an hour)` : ", all checked"}; accounts with failed sign-ins ({p.failed_signin_accounts}) first, then administrators, then every Microsoft 365 user. Each re-checked every 30 days.{p.last_check ? ` Last lookup ${ago(p.last_check)}.` : ""}</p>
       ))}
+      <p><a className="btn-link" href="/darkweb/report">Open the full report (print or save as PDF)</a></p>
+      {(d.domain_events?.length ?? 0) > 0 && (
+        <>
+          <h3>Newest infections seen for the domain</h3>
+          <p className="muted small">From the daily domain summary. The free service does not say whose login it was; a staff infection found on the same day is shown as the likely match.</p>
+          <table className="compact" aria-label="Domain infections">
+            <thead><tr><th>Domain</th><th>Whose login</th><th>Newest infection</th><th>Age</th><th>Site</th><th>Likely account</th><th>Severity</th></tr></thead>
+            <tbody>{d.domain_events!.map((x) => (
+              <tr key={`${x.domain}:${x.who}`}><td>{x.domain}</td><td>{x.who === "employee" ? "employee" : "user / customer"} ({x.total})</td><td>{fmtDay(x.infected_at)}</td><td>{x.age_days} d</td>
+                <td className="mono small">{x.urls.join(", ") || "not given"}</td><td className="mono small">{x.likely_account.join(", ") || "not named"}</td>
+                <td><span className={`sev sev-${x.severity}`}>{x.severity}</span></td></tr>))}</tbody>
+          </table>
+        </>
+      )}
       {(d.infections?.length ?? 0) > 0 && (<><h3>Compromised accounts ({d.infections!.length} infections)</h3><Compromised rows={d.infections!} /></>)}
       {(d.progress?.length ?? 0) > 0 && (d.infections?.length ?? 0) === 0 && <p className="muted">No staff address found on an infected computer so far.</p>}
       {d.domains.map((s) => <DomainPanel key={s.domain} s={s} />)}
@@ -195,7 +210,7 @@ export function Infostealer() {
       {(t.stolen_credentials > 0 || t.for_sale > 0 || t.leaks > 0) && (
         <div className="kpis" aria-label="Imported dark web detail">
           <div className={`kpi${t.important ? "" : " kpi-off"}`}><span className="kpi-label">Work logins stolen</span><span className="kpi-value">{t.important}</span><span className="kpi-sub">accounts with Microsoft 365, your own sites or remote access</span></div>
-          <div className="kpi"><span className="kpi-label">Stolen logins</span><span className="kpi-value">{t.stolen_credentials}</span><span className="kpi-sub">{t.accounts} accounts, {t.machines} computers{t.latest_infection ? `, newest ${fmtDate(t.latest_infection)}` : ""}</span></div>
+          <div className="kpi"><span className="kpi-label">Stolen logins</span><span className="kpi-value">{t.stolen_credentials}</span><span className="kpi-sub">{t.accounts} accounts, {t.machines} computers{t.latest_infection ? `, newest ${fmtDay(t.latest_infection)}` : ""}</span></div>
           <div className={`kpi${t.for_sale ? "" : " kpi-off"}`}><span className="kpi-label">For sale</span><span className="kpi-value">{t.for_sale}</span><span className="kpi-sub">access offered on markets</span></div>
           <div className="kpi"><span className="kpi-label">Leaks and mentions</span><span className="kpi-value">{t.leaks + t.mentions}</span><span className="kpi-sub">from imported reports</span></div>
         </div>
@@ -212,8 +227,8 @@ export function Infostealer() {
                   <Fragment key={a.subject}>
                     <tr className="clickable" onClick={() => setOpen(open === a.subject ? null : a.subject)}>
                       <td className="mono small">{a.subject}</td><td><span className={`sev sev-${a.severity}`}>{a.severity}</span></td>
-                      <td className="small">{a.count}: {a.sites.slice(0, 3).join(", ")}{a.sites.length > 3 ? " …" : ""}</td>
-                      <td>{a.latest ? fmtDate(a.latest) : "unknown"}</td><td className="small">{a.machines.join(", ")}</td>
+                      <td className="small">{a.sites.length ? `${a.count}: ${a.sites.slice(0, 3).join(", ")}${a.sites.length > 3 ? " …" : ""}` : `${a.count} infected computer(s); site not given by the free service`}</td>
+                      <td>{a.latest ? fmtDay(a.latest) : "unknown"}</td><td className="small">{a.machines.join(", ")}</td>
                     </tr>
                     {open === a.subject && (
                       <tr><td colSpan={5}>

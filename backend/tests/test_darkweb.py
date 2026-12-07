@@ -105,7 +105,9 @@ def test_free_domain_summary_and_finding(db, client, login_as, monkeypatch):
     assert s["employees"] == 3 and s["employee_urls"][0]["url"] == "https://portal.corp.example/login"
     assert s["employee_urls"][1]["url"].endswith("/reset/…") and s["families"][0] == {"name": "Lumma", "count": 2}
     f = [x for x in client.get("/api/v1/alerts/queue").json()["findings"] if x["code"] == "DW-06"]
-    assert len(f) == 1 and f[0]["severity"] == "high" and f[0]["subject"] == "corp.example"
+    assert len(f) == 1 and f[0]["severity"] == "critical" and f[0]["subject"] == "corp.example" and "does not name" in f[0]["title"]
+    ev = client.get("/api/v1/darkweb/detail").json()["domain_events"]
+    assert {e["who"] for e in ev} == {"employee", "user"} and ev[0]["likely_account"] == []
 
 
 EMAIL_HIT = {"message": "This email address is associated with a computer that was infected by an info-stealer",

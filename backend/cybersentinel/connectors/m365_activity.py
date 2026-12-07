@@ -31,6 +31,7 @@ MANAGE_HOST = "manage.office.com"
 MANAGE = f"https://{MANAGE_HOST}/api/v1.0"
 SCOPE = f"https://{MANAGE_HOST}/.default"
 CONTENT_TYPES = ("Audit.Exchange", "Audit.SharePoint")
+CHUNK = timedelta(hours=1)
 WINDOW = timedelta(hours=24)       # the API lists at most 24 hours per request, up to 7 days back
 MASS = 200                          # files per account per hour
 MAX_BLOBS = 300
@@ -306,17 +307,25 @@ def poll(token: str, tenant: str, cursors: dict, own: set[str], now: datetime | 
     counts = {}
     for ct in enabled:
         start = max(_ts(cursors.get(ct)) or now - WINDOW, now - WINDOW)
+        # Read in one-hour slices: a long window can time out at Microsoft (504) when the tenant is busy. A slice
+        # that fails stops this content type for now; the cursor keeps the slices already read.
+        events: list[dict] = []
+        t = start
         try:
-            events = read_events(token, tenant, ct, start, now)
+            while t < now:
+                end = min(t + CHUNK, now)
+                events += read_events(token, tenant, ct, t, end)
+                t = end
         except ServiceError as e:
             raise Unavailable(str(e)) from None
         except Unavailable as e:
-            problems[ct] = str(e)        # one content type failing (often the first hours) does not stop the other
-            continue
+            problems[ct] = str(e)
+        events = list({str(e.get("Id") or id(e)): e for e in events}.values())
         counts[ct] = len(events)
         if ct == "Audit.Exchange":
             rows += [r for r in (normalise_exchange(e, own) for e in events) if r]
         else:
             rows += normalise_sharepoint(events)
-        cursors[ct] = now.isoformat()
+        if t > start:
+            cursors[ct] = t.isoformat()
     return rows, {"enabled": enabled, "events": counts, "problems": problems}

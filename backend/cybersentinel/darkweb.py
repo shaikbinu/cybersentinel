@@ -519,6 +519,30 @@ def infections(db: Session, now: datetime | None = None) -> list[dict]:
     return out
 
 
+def domain_events(db: Session, now: datetime | None = None) -> list[dict]:
+    """The newest employee and user infections from the domain summary. The free service does not name the account:
+    a staff infection found on the same day is shown as the likely match, otherwise the row stays unattributed."""
+    now = now or datetime.now(UTC)
+    by_day: dict[str, list[str]] = {}
+    for r in db.execute(select(DarkwebRecord.account, DarkwebRecord.infected_at).where(
+            DarkwebRecord.kind == "stealer_log", DarkwebRecord.account != "", DarkwebRecord.infected_at.is_not(None))):
+        by_day.setdefault(r.infected_at.date().isoformat(), []).append(r.account)
+    out = []
+    for s in domain_summaries(db):
+        for who, key, urls in (("employee", "last_employee", "employee_urls"), ("user", "last_user", "user_urls")):
+            when = parse_date(s.get(key))
+            if not when or not s.get("employees" if who == "employee" else "users"):
+                continue
+            match = sorted(set(by_day.get(when.date().isoformat(), []))) if who == "employee" else []
+            age = (now - when).days
+            sev = ("critical" if age <= 30 else "high" if age <= 365 else "medium") if who == "employee" else \
+                ("high" if age <= 30 else "medium" if age <= 365 else "low")
+            out.append({"domain": s.get("domain"), "who": who, "infected_at": when, "age_days": age,
+                        "urls": [u.get("url") for u in (s.get(urls) or [])[:5]], "likely_account": match,
+                        "severity": sev, "total": s.get("employees" if who == "employee" else "users")})
+    return out
+
+
 def compromised_accounts(db: Session) -> dict[str, dict]:
     """account -> {infections, latest, severity} (for flags on M365 Security)."""
     out: dict[str, dict] = {}
@@ -544,5 +568,6 @@ def overview(db: Session) -> dict:
                       "mentions": counts.get("mention", 0), "latest_infection": latest,
                       "machines": len({m for a in accts for m in a["machines"]})},
             "accounts": accts[:2000], "domains": domain_summaries(db), "infections": infections(db),
+            "domain_events": domain_events(db),
             "emails_checked": db.execute(select(func.count(func.distinct(DarkwebRecord.account))).where(
                 DarkwebRecord.status == EMAIL_CHECK)).scalar_one()}

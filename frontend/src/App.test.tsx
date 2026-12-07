@@ -382,6 +382,25 @@ describe("console", () => {
     expect(screen.getByLabelText("Vulnerability summary")).toHaveTextContent("used by ransomware");
   });
 
+  it("renders the printable dark web report for one account", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/identity/exposure": () => ({ status: 200, body: { checked: 1, exposed: 0, accounts: [] } }),
+      "GET /api/v1/darkweb/detail": () => ({ status: 200, body: { tiles: { for_sale: 0, leaks: 0 }, own_domains: ["corp.example"], domains: [], domain_events: [],
+        infections: [{ id: 1, account: "itsupport@corp.example", severity: "medium", infected_at: "2024-10-29T19:25:47Z", age_days: 770, machine: "DELL", os: "Windows 11 Pro",
+          malware_path: "C:\\Temp\\AB1.exe", antivirus: [], ip: null, corporate_logins: 0, personal_logins: 7, top_logins: [], m365_active: true, m365_last_signin: t, failed_signins_30d: 2, site: "", site_host: "" },
+          { id: 2, account: "other@corp.example", severity: "high", infected_at: t, age_days: 1, machine: "PC", os: null, malware_path: null, antivirus: [], ip: null,
+            corporate_logins: 1, personal_logins: 1, top_logins: [], m365_active: false, m365_last_signin: null, failed_signins_30d: 0, site: "", site_host: "" }] } }),
+    };
+    window.history.pushState({}, "", "/darkweb/report?account=itsupport%40corp.example");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Detailed findings" })).toBeInTheDocument();
+    expect(screen.getAllByText("itsupport@corp.example").length).toBeGreaterThan(0);
+    expect(screen.queryByText("other@corp.example")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print / save as PDF" })).toBeInTheDocument();
+  });
+
   it("lists exposed accounts on Dark Web Monitoring", async () => {
     const t = new Date(now).toISOString();
     routes = {
