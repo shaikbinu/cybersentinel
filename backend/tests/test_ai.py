@@ -68,11 +68,16 @@ def gateway(monkeypatch, tmp_path):
     return fake, gw
 
 
-def _incident(db):
+def _incident(db, scored=True):
     wazuh.store_alerts(db, [hit("100", 12, "web-01", m) for m in (3, 2)])
     incidents.run(db)
+    from cybersentinel import ai_risk
     from cybersentinel.models import Incident
-    return db.query(Incident).one()
+    inc = db.query(Incident).one()
+    if scored:      # these tests are about summaries: the AI risk score is already current
+        inc.ai_basis = ai_risk.basis(inc)
+        db.commit()
+    return inc
 
 
 def test_gateway_requires_its_token_and_allowlists_models(gateway, monkeypatch):
@@ -210,7 +215,9 @@ def test_worker_summarises_new_incidents_once_then_on_growth(db, gateway, monkey
     log = db.query(AuditLog).filter(AuditLog.action == "ai.request").one()
     assert log.actor == "system" and log.details["trigger"] == "auto"
     assert ai_worker.run_once() == "idle"                     # summarised, nothing new
+    from cybersentinel import ai_risk
     inc.alert_count = 40
+    inc.ai_basis = ai_risk.basis(inc)                         # (growth also asks for a new risk score)
     db.commit()
     assert ai_worker.run_once() == "idle"                     # grown, but inside the 1 h cooldown
     db.query(AiRequest).update({AiRequest.created_at: datetime.now(UTC) - timedelta(hours=2)})
@@ -244,3 +251,20 @@ def test_worker_retries_failed_summary_after_a_pause(db, gateway):
     db.query(AiRequest).update({AiRequest.created_at: datetime.now(UTC) - timedelta(minutes=20)})
     db.commit()
     assert ai_worker.run_once().startswith("summarised")
+
+
+def test_worker_scores_risk_before_summaries_and_records_it(db, gateway):
+    import json
+
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    inc = _incident(db, scored=False)
+    assert inc.verdict and inc.verdict_score is not None
+    fake.answer = json.dumps({"score": 64, "agreement": "higher", "needs_human": False, "reasons": ["2 alerts."]})
+    assert ai_worker.run_once() == f"scored incident {inc.id}: 64"
+    db.refresh(inc)
+    assert inc.ai_score == 64 and inc.ai_agreement == "higher" and inc.ai_reasons == ["2 alerts."] and inc.ai_basis
+    row = db.query(AiRequest).one()
+    assert row.purpose == "incident_risk" and row.trigger == "auto" and "rule_verdict" in row.prompt
+    assert db.query(AuditLog).filter(AuditLog.action == "ai.request").count() == 1
+    assert ai_worker.run_once().startswith("summarised")       # scored on this basis: summaries go next

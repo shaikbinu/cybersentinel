@@ -472,3 +472,12 @@ td.num-bar .bar-fill { height: 100%; background: var(--accent); border-radius: 0
 .verdict-evidence { list-style: none; padding: 0; margin: 0.4rem 0; display: grid; gap: 0.25rem; font-size: 0.85rem; }
 .verdict-evidence .w-against span { color: var(--bad); }
 .verdict-evidence .w-for span { color: var(--good, #3fb68b); }
+.risk-cell { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; }
+.risk-num { font-weight: 700; font-variant-numeric: tabular-nums; }
+.risk-num.bad { color: var(--bad); }
+.risk-num.warn { color: var(--warn); }
+.risk-num.good { color: var(--good, #3fb68b); }
+.ai-chip { font-size: 0.72rem; border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4rem; color: var(--muted); }
+.ai-opinion { border: 1px dashed var(--line); border-radius: var(--radius); padding: 0.6rem 1rem; margin: 0 0 1rem; }
+.ai-opinion h3 { margin: 0.2rem 0; }
+.ai-reasons { margin: 0.3rem 0 0.4rem 1.1rem; padding: 0; font-size: 0.88rem; }

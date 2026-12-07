@@ -408,6 +408,15 @@ class Incident(Base):
     handled_auto: Mapped[bool] = mapped_column(Boolean, default=False)       # off the "Needs action" queue
     handled_reason: Mapped[str | None] = mapped_column(String(500))
     handled_override: Mapped[bool] = mapped_column(Boolean, default=False)   # a person moved it back: never auto again
+    verdict_score: Mapped[int | None] = mapped_column(Integer)               # the rule verdict's risk, 0-100
+    # Local AI risk score (ai_risk.py): advisory; it may raise attention, never close or hide an incident
+    ai_score: Mapped[int | None] = mapped_column(Integer)
+    ai_agreement: Mapped[str | None] = mapped_column(String(16))            # agree / higher / lower than the rule
+    ai_reasons: Mapped[list] = mapped_column(JSONB, default=list)
+    ai_needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_basis: Mapped[str | None] = mapped_column(String(64))                # verdict and alert count it scored
+    ai_model: Mapped[str | None] = mapped_column(String(64))
+    ai_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class IncidentAlert(Base):

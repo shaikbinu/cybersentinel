@@ -144,3 +144,106 @@ def test_sensor_incident_split_keeps_the_lateral_movement_signal(db, monkeypatch
     assert lat.agent_name == "172.16.11.210" and lat.code == "NET-17" and lat.alert_count == 2 and lat.severity == "high"
     assert lat.verdict == "check" and not lat.handled_auto and "172.16.30.51" in lat.title
     assert db.query(AuditLog).filter(AuditLog.action == "incident.split").count() == 1
+
+
+def _wazuh(host, desc, level=10, groups=("vulnerability-detector",), minutes=5):
+    row = ndr("172.16.30.99", "8.8.8.8", "x", "Execution", minutes=minutes)
+    row.update(source="wazuh", agent_name=host, agent_ip=None, src_ip=None, level=level,
+               severity="high" if level >= 10 else "low", rule_id=f"w{next(_n)}", rule_description=desc,
+               rule_groups=list(groups), external_id=f"wz-{next(_n)}")
+    return row
+
+
+def _incident(db, title, code, rule="spread", subject=None):
+    now = datetime.now(UTC)
+    inc = Incident(title=title, severity="high", status="new", rule=rule, dedup_key=f"{rule}:{title}", code=code,
+                   subject=subject, summary="", mitre_ids=[], alert_count=0, first_seen=now, last_seen=now,
+                   created_by="system", created_at=now, updated_at=now)
+    db.add(inc)
+    db.flush()
+    from cybersentinel.models import Alert
+    for a in db.query(Alert).all():
+        db.add(IncidentAlert(incident_id=inc.id, alert_id=a.id))
+        inc.alert_count += 1
+    db.commit()
+    return inc
+
+
+def test_vulnerability_is_patch_needed_and_routine_alerts_never_make_it_malicious(db):
+    from cybersentinel.models import AdComputer, Kev
+    hosts = ("SRV-APP1", "SRV-APP2", "SRV-DB1")
+    lan.store_alerts(db, [_wazuh(h, "CVE-2026-112756 affects Windows Server 2019") for h in hosts]
+                     + [_wazuh(h, "Logon failure - Unknown user or bad password", level=8, groups=("windows", "authentication_failed"))
+                        for h in hosts for _ in range(3)]
+                     + [_wazuh("SRV-APP1", "Windows application error event", level=9, groups=("windows",))])
+    db.commit()
+    inc = _incident(db, "CVE-2026-112756 affects Windows Server 2019 on 3 hosts", "EP-04")
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "patch" and not inc.handled_auto and inc.verdict_score == 35 + 10    # servers, not exploited
+    assert not any(e.get("strong") for e in inc.verdict_evidence)
+    # exploited in the wild (CISA KEV) and on a domain controller: higher priority, still "Patch needed"
+    db.add(Kev(cve="CVE-2026-112756", ransomware=True))
+    db.add(AdComputer(dn="CN=SRV-DB1", name="srv-db1", os="Windows Server 2019", is_dc=True, updated_at=datetime.now(UTC)))
+    db.commit()
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "patch" and inc.verdict_score == 90
+    assert any(e["source"] == "CISA KEV" and "ransomware" in e["text"] for e in inc.verdict_evidence)
+
+
+def test_routine_endpoint_alerts_do_not_raise_but_serious_ones_do(db):
+    lan.store_alerts(db, [web("172.16.11.38", h) for h in ("a.bad", "b.bad", "c.bad")])
+    db.add(Endpoint(source="wazuh", external_id="7", name="PC-38", ip="172.16.11.38", status="active",
+                    updated_at=datetime.now(UTC), details={}))
+    lan.store_alerts(db, [_wazuh("PC-38", "Logon failure - Unknown user or bad password", level=8,
+                                 groups=("windows", "authentication_failed")) for _ in range(7)])
+    db.commit()
+    _run(db)
+    inc = db.query(Incident).filter(Incident.subject == "172.16.11.38").one()
+    assert inc.verdict == "expected" and inc.handled_auto                    # logon failures are not evidence
+    lan.store_alerts(db, [_wazuh("PC-38", "Ransomware behaviour detected", level=13, groups=("windows",))])
+    db.commit()
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "likely" and not inc.handled_auto
+
+
+def test_ai_score_can_raise_attention_but_never_hide(db, client, login_as):
+    import json
+
+    from cybersentinel import ai_risk
+    from cybersentinel.models import AiRequest, IncidentNote
+    assert ai_risk.parse('thinking... {"score": 140, "agreement": "HIGHER", "needs_human": 1, "reasons": ["a", " ", "b"]}') \
+        == {"score": 100, "agreement": "higher", "needs_human": True, "reasons": ["a", "b"]}
+    assert ai_risk.parse("no json") is None and ai_risk.parse('{"score": "x"}') is None
+    lan.store_alerts(db, [web("172.16.11.38", h) for h in ("a.bad", "b.bad", "c.bad")]
+                     + [web("172.16.11.39", h) for h in ("a.bad", "b.bad", "c.bad")])
+    db.commit()
+    _run(db)
+    a = db.query(Incident).filter(Incident.subject == "172.16.11.38").one()
+    b = db.query(Incident).filter(Incident.subject == "172.16.11.39").one()
+    assert a.handled_auto and b.handled_auto
+    assert ai_risk.pick(db) is not None and "rule_verdict" in ai_risk.prompt(db, a)[0]
+
+    def answer(inc, d):
+        row = AiRequest(username="system", purpose=ai_risk.PURPOSE, object_type="incident", object_id=str(inc.id),
+                        status="ok", model="local", prompt="p", prompt_sha256="0" * 64, response=json.dumps(d), trigger="auto")
+        db.add(row)
+        db.flush()
+        return ai_risk.apply(db, inc, row)
+
+    r = answer(a, {"score": 82, "agreement": "higher", "needs_human": False, "reasons": ["Same host contacted 3 sites."]})
+    assert r["raised"] and not a.handled_auto and a.ai_score == 82
+    assert answer(b, {"score": 5, "agreement": "lower", "needs_human": False, "reasons": []})["raised"] is False
+    db.commit()
+    assert b.handled_auto and b.status == "new"                                 # a low score never closes anything
+    assert db.query(IncidentNote).filter(IncidentNote.incident_id == a.id, IncidentNote.text.like("Back on Needs action%")).count() == 1
+    assert db.query(AuditLog).filter(AuditLog.action == "incident.ai_raised").count() == 1
+    verdict.refresh(db, force=True)
+    db.refresh(a)
+    assert not a.handled_auto and ai_risk.held_by_ai(a)                         # the rules do not hide it again
+    assert ai_risk.pick(db) is None                                             # both scored on the current basis
+    login_as(["soc_lead"])
+    rows = client.get("/api/v1/incidents?queue=needs_action").json()
+    assert rows[0]["id"] == a.id and rows[0]["risk"] == 82 and rows[0]["ai_agreement"] == "higher"

@@ -11,6 +11,7 @@ reason; a person can move it back, after which it is never handled automatically
 
 import ipaddress
 import logging
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -24,7 +25,12 @@ from .models import Alert, ConnectorStatus, Incident, IncidentAlert, IncidentNot
 
 log = logging.getLogger("cybersentinel.verdict")
 LABELS = {"confirmed": "Confirmed malicious", "likely": "Likely malicious", "check": "Needs check",
-          "expected": "Expected / handled", "false_positive": "False positive"}
+          "patch": "Patch needed", "expected": "Expected / handled", "false_positive": "False positive"}
+# Risk 0-100 behind each verdict, used with the AI score to sort the Needs action queue
+SCORE = {"confirmed": 95, "likely": 80, "check": 55, "patch": 40, "expected": 10, "false_positive": 0}
+# Wazuh groups that mean an attack tool or malware, not routine noise (logon failures, application errors)
+STRONG_WAZUH = {"malware", "virus", "rootkit", "trojan", "ransomware", "exploit", "attack", "web_attack",
+                "sql_injection", "virustotal", "yara", "rootcheck"}
 HANDLED = ("expected", "false_positive")
 EVERY = 300          # seconds between full passes when nothing new arrived
 _last = 0.0
@@ -37,6 +43,10 @@ class Verdict:
     reason: str
     action: str
     evidence: list[dict] = field(default_factory=list)
+    score: int | None = None
+
+    def risk(self) -> int:
+        return self.score if self.score is not None else SCORE.get(self.verdict, 50)
 
     @property
     def handled(self) -> bool:
@@ -119,14 +129,21 @@ class Context:
         if ips:
             conds.append(Alert.agent_ip.in_(sorted(ips)))
         if conds:
-            rows = self.db.execute(select(Alert.source, Alert.rule_description, Alert.level).where(
+            rows = self.db.execute(select(Alert.source, Alert.rule_description, Alert.level, Alert.rule_groups).where(
                 Alert.ts >= since, Alert.source.in_(("sentinelone", "wazuh")), or_(*conds),
-                Alert.level >= 8).limit(200)).all()
-            for src, n in Counter(r[0] for r in rows).items():
-                top = Counter(r[1] for r in rows if r[0] == src).most_common(2)
-                out.append({"source": "SentinelOne" if src == "sentinelone" else "Wazuh", "weight": "against",
-                            "text": f"{n} endpoint alert(s) on this computer in 24 h: "
-                                    + "; ".join(f"{t} ({c})" for t, c in top)})
+                Alert.level >= 8).limit(300)).all()
+
+            def strong(r) -> bool:   # a SentinelOne detection, or Wazuh at its top levels or in a malware group
+                return r[0] == "sentinelone" or r[2] >= 12 or bool(STRONG_WAZUH & set(r[3] or []))
+            for is_strong in (True, False):
+                part = [r for r in rows if strong(r) == is_strong]
+                for src, n in Counter(r[0] for r in part).items():
+                    top = Counter(r[1] for r in part if r[0] == src).most_common(2)
+                    label = "SentinelOne" if src == "sentinelone" else "Wazuh"
+                    out.append({"source": label, "weight": "against" if is_strong else "neutral", "strong": is_strong,
+                                "text": (f"{n} serious endpoint alert(s) on this computer in 24 h: " if is_strong else
+                                         f"{n} routine endpoint alert(s) in 24 h (context only, not evidence of an "
+                                         "attack): ") + "; ".join(f"{t} ({c})" for t, c in top)})
         if ips:
             from .ndr_findings import KINDS, kind_of
             sigs = self.db.execute(select(Alert.rule_description).where(
@@ -193,13 +210,19 @@ def judge(inc: Incident, alerts: list[Alert], ctx: Context) -> Verdict:
     steps = THREATS.get(inc.code or "", (None, None, []))[2]
     default_action = " ".join(steps) or "Read the alerts and decide."
     v = _rule_verdict(inc, alerts, ctx, against, evidence, default_action)
-    # Endpoint or network evidence on the same computer always outweighs a benign reading
-    if against and v.verdict in ("expected", "check"):
-        strong = any(e["source"] in ("SentinelOne", "Wazuh") for e in against)
-        v = Verdict("likely" if strong else "check", 75 if strong else 60,
-                    v.reason + " However, the same computer shows other suspicious activity (see evidence).",
-                    "Check this computer now with SentinelOne (Deep Visibility, threats) and isolate it if the "
-                    "activity is not explained. " + v.action if strong else v.action, v.evidence)
+    # Serious endpoint evidence on the same computer outweighs a benign or open reading; weaker signs (network
+    # findings, routine endpoint alerts) can only stop an automatic handling. Patching and superseded records keep
+    # their verdict.
+    strong = [e for e in host_ev if e.get("strong")]
+    if v.verdict in ("patch", "false_positive"):
+        return v
+    if strong and v.verdict in ("expected", "check"):
+        return Verdict("likely", 75, v.reason + " However, SentinelOne or Wazuh reports a serious detection on the "
+                       "same computer (see evidence).", "Check this computer now with SentinelOne (Deep Visibility, "
+                       "threats) and isolate it if the activity is not explained. " + v.action, v.evidence)
+    if against and v.verdict == "expected":
+        return Verdict("check", 60, v.reason + " Not handled automatically: the same computer shows other "
+                       "activity worth a look (see evidence).", v.action, v.evidence)
     return v
 
 
@@ -208,6 +231,43 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
     from .incidents import blocked
     rule, title = inc.rule, inc.title or ""
     sources = {a.source for a in alerts}
+
+    # A vulnerability is a patching job, not an attack: its own verdict, priority from CISA KEV
+    blob = title + " " + " ".join((a.rule_description or "") for a in alerts[:50])
+    cves = sorted(set(re.findall(r"CVE-\d{4}-\d{4,}", blob)))
+    if cves and (title.startswith("CVE-") or (inc.code or "").startswith("VU-") or any(
+            "vulnerability" in g for a in alerts[:50] for g in (a.rule_groups or []))):
+        from .models import AdComputer, Kev
+        kev = [k for c in cves[:20] if (k := ctx.db.get(Kev, c))]
+        hosts = sorted({a.agent_name for a in alerts if a.agent_name})
+        ev = [{"source": "Wazuh", "weight": "neutral", "text": f"{', '.join(cves[:5])} on {len(hosts)} host(s): "
+               f"{', '.join(hosts[:6])}"}]
+        # host criticality from the latest AD assessment: a domain controller or a server weighs more
+        short = {h.split(".")[0].lower() for h in hosts}
+        ad = ctx.db.execute(select(AdComputer.name, AdComputer.is_dc, AdComputer.os)
+                            .where(AdComputer.name.in_(sorted(short)))).all() if short else []
+        dcs = sorted(n for n, dc, _ in ad if dc)
+        servers = sorted(n for n, dc, os_ in ad if not dc and "server" in (os_ or "").lower())
+        if not ad and "server" in title.lower():
+            servers = hosts
+        bump = 15 if dcs else 10 if servers else 0
+        if dcs or servers:
+            ev.append({"source": "Active Directory", "weight": "neutral", "text":
+                       (f"Domain controller(s): {', '.join(dcs[:4])}. " if dcs else "")
+                       + (f"Server(s): {', '.join(servers[:4])}." if servers else "")})
+        if kev:
+            ransom = any(k.ransomware for k in kev)
+            ev.append({"source": "CISA KEV", "weight": "against",
+                       "text": f"{', '.join(k.cve for k in kev)} is exploited in real attacks"
+                       + (", used by ransomware" if ransom else "")
+                       + (f"; CISA fix-by {kev[0].due_date}" if kev[0].due_date else "")})
+            return Verdict("patch", 80, "A vulnerability that attackers are exploiting today is present on these "
+                           "hosts. This is not an attack in progress, but it is one of the first ways in.",
+                           "Patch the listed hosts first (Vulnerabilities page, by host); if a patch is not possible "
+                           "yet, restrict access to the service.", ev, score=min(90, (75 if ransom else 65) + bump))
+        return Verdict("patch", 80, "A vulnerability to patch on these hosts. Not an attack in progress, and not "
+                       "known to be exploited in the wild.", "Install the vendor update in the next patch cycle "
+                       "(Vulnerabilities page, by host).", ev, score=35 + bump)
 
     # Network alerts grouped under the sensor's own name (before per-host correlation): superseded
     if rule in ("attack_chain", "spread", "high_level") and sources == {"clear_ndr"} and inc.agent_name \
@@ -299,6 +359,7 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
 
 def refresh(db: Session, now: datetime | None = None, force: bool = False) -> dict:
     """Judge every open incident. Throttled to once every 5 minutes unless new alerts arrived. Commits."""
+    from . import ai_risk
     from .incidents import OPEN
     global _last
     if not force and time.monotonic() - _last < EVERY:
@@ -313,8 +374,8 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
         v = judge(inc, alerts, ctx)
         inc.verdict, inc.verdict_confidence = v.verdict, v.confidence
         inc.verdict_reason, inc.verdict_action = v.reason[:1000], v.action[:1000]
-        inc.verdict_evidence, inc.verdict_at = v.evidence[:20], now
-        if v.handled and not inc.handled_auto and not inc.handled_override:
+        inc.verdict_evidence, inc.verdict_at, inc.verdict_score = v.evidence[:20], now, v.risk()
+        if v.handled and not inc.handled_auto and not inc.handled_override and not ai_risk.held_by_ai(inc):
             inc.handled_auto, inc.handled_reason = True, v.reason[:500]
             handled += 1
             db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now,

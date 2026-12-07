@@ -24,7 +24,7 @@ from pathlib import Path
 from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
-from . import ai, audit, incidents
+from . import ai, ai_risk, audit, incidents
 from .config import get_settings
 from .db import _sessionmaker
 from .models import AiRequest, Incident
@@ -77,9 +77,11 @@ def pick(db: Session, now: datetime | None = None) -> Incident | None:
 
 
 def run_once() -> str:
-    """One round: summarise at most one incident. Returns what happened, for logs and tests."""
+    """One round: score or summarise at most one incident. Returns what happened, for logs and tests.
+
+    The AI risk score comes first (it is part of alerting); summaries only run when no incident waits for a score."""
     s = get_settings()
-    if not (s.ai_enabled and s.ai_auto_summary):
+    if not s.ai_enabled:
         return "off"
     db = _sessionmaker()()
     try:
@@ -90,23 +92,29 @@ def run_once() -> str:
             return "busy"
         if db.execute(select(func.count()).select_from(AiRequest).where(AiRequest.status == "running")).scalar_one():
             return "busy"   # an analyst's request is running: the model answers one at a time
-        inc = pick(db)
+        scoring = ai_risk.pick(db)
+        inc = scoring or (pick(db) if s.ai_auto_summary else None)
         if inc is None:
             return "idle"
         if not ai.status()["available"]:
             return "unavailable"
-        prompt, refs = ai.incident_prompt(db, inc)
-        row = ai.start(db, user_id=None, username="system", purpose=ai.PURPOSE_INCIDENT_SUMMARY,
-                       object_type="incident", object_id=str(inc.id), prompt=prompt, refs=refs,
-                       trigger="auto", alert_count=inc.alert_count)
-        audit.record(db, "ai.request", actor="system", object_type="incident", object_id=str(inc.id),
-                     details={"ai_request_id": row.id, "purpose": row.purpose, "trigger": "auto",
-                              "prompt_sha256": row.prompt_sha256, "prompt_chars": len(row.prompt),
-                              "alert_count": inc.alert_count})
+        if scoring is not None:
+            row = ai_risk.start(db, inc)
+        else:
+            prompt, refs = ai.incident_prompt(db, inc)
+            row = ai.start(db, user_id=None, username="system", purpose=ai.PURPOSE_INCIDENT_SUMMARY,
+                           object_type="incident", object_id=str(inc.id), prompt=prompt, refs=refs,
+                           trigger="auto", alert_count=inc.alert_count)
+            audit.record(db, "ai.request", actor="system", object_type="incident", object_id=str(inc.id),
+                         details={"ai_request_id": row.id, "purpose": row.purpose, "trigger": "auto",
+                                  "prompt_sha256": row.prompt_sha256, "prompt_chars": len(row.prompt),
+                                  "alert_count": inc.alert_count})
         db.commit()
         rid, iid = row.id, inc.id
     finally:
         db.close()   # rolls back (and releases the lock) on every early return
+    if scoring is not None:
+        return ai_risk.finish(_sessionmaker(), rid, iid)
     ai.run(rid)
     return f"summarised incident {iid}"
 
@@ -182,7 +190,7 @@ def main(argv: list[str]) -> int:
         HEARTBEAT.touch()
         try:
             result = run_once()
-            if result.startswith("summarised"):
+            if result.startswith(("summarised", "scored")):
                 log.info(result)
             elif result == "idle":
                 knowledge_round()

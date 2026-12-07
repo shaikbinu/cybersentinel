@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from .. import audit, incidents, playbooks, rulebook
@@ -18,10 +18,19 @@ from ..schemas import IncidentNoteIn, IncidentOut, IncidentPatch
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
 _SEV_ORDER = case(incidents.SEVERITY_RANK, value=Incident.severity, else_=0)
+# combined risk: the higher of the rule risk and the AI score (GREATEST skips NULLs; neither known sorts last)
+_RISK = func.coalesce(func.greatest(Incident.verdict_score, Incident.ai_score), -1)
+
+
+def risk(i: Incident) -> int | None:
+    known = [v for v in (i.verdict_score, i.ai_score) if v is not None]
+    return max(known) if known else None
 
 
 def _out(i: Incident) -> IncidentOut:
-    return IncidentOut.model_validate(i, from_attributes=True)
+    o = IncidentOut.model_validate(i, from_attributes=True)
+    o.risk = risk(i)
+    return o
 
 
 def _get(db: Session, iid: int) -> Incident:
@@ -51,8 +60,10 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
         q = q.where(Incident.status.in_(incidents.CLOSED))
     if severity:
         q = q.where(Incident.severity == severity)
-    q = q.order_by(_SEV_ORDER.desc(), Incident.last_seen.desc()) if state == "open" \
-        else q.order_by(Incident.last_seen.desc())
+    if state == "open":
+        q = q.order_by(_RISK.desc(), _SEV_ORDER.desc(), Incident.last_seen.desc())
+    else:
+        q = q.order_by(Incident.last_seen.desc())
     return [_out(i) for i in db.execute(q.limit(limit)).scalars()]
 
 

@@ -17,13 +17,56 @@ const RULE: Record<string, string> = {
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
 export const VERDICT: Record<Verdict, { label: string; cls: string }> = {
   confirmed: { label: "Confirmed malicious", cls: "bad" }, likely: { label: "Likely malicious", cls: "bad" },
-  check: { label: "Needs check", cls: "warn" }, expected: { label: "Expected / handled", cls: "good" },
+  check: { label: "Needs check", cls: "warn" }, patch: { label: "Patch needed", cls: "warn" }, expected: { label: "Expected / handled", cls: "good" },
   false_positive: { label: "False positive", cls: "muted" },
 };
 
 function VerdictPill({ v }: { v?: Verdict | null }) {
   if (!v) return <span className="pill muted">Not judged yet</span>;
   return <span className={`pill verdict ${VERDICT[v].cls}`}>{VERDICT[v].label}</span>;
+}
+
+const AGREE = { agree: "agrees with the rules", higher: "thinks it is more serious than the rules", lower: "thinks it is less serious than the rules" };
+
+function riskCls(n?: number | null) {
+  return n == null ? "muted" : n >= 70 ? "bad" : n >= 50 ? "warn" : "good";
+}
+
+// Combined risk in the list: the higher of the rule risk and the AI score, with the AI score beside it
+function RiskCell({ i }: { i: Incident }) {
+  if (i.risk == null) return <span className="muted">–</span>;
+  const arrow = i.ai_agreement === "higher" ? "↑" : i.ai_agreement === "lower" ? "↓" : "";
+  return (
+    <span className="risk-cell">
+      <span className={`risk-num ${riskCls(i.risk)}`}>{i.risk}</span>
+      {i.ai_score != null && (
+        <span className="ai-chip" title={`AI score ${i.ai_score}/100: the local AI ${AGREE[i.ai_agreement ?? "agree"]}`}>
+          AI {i.ai_score}{arrow}{i.ai_needs_human ? " ⚑" : ""}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// The AI's second opinion: a score with reasons. It can only raise attention, never hide or close anything.
+function AiOpinion({ i }: { i: Incident }) {
+  if (!i.verdict) return null;
+  return (
+    <section className="ai-opinion" aria-label="AI risk score">
+      <div className="row-between">
+        <h3>AI risk score: {i.ai_score != null
+          ? <><span className={`risk-num ${riskCls(i.ai_score)}`}>{i.ai_score}</span><small className="muted"> / 100</small></>
+          : <small className="muted">not scored yet</small>}</h3>
+        <span className="small muted">Rule risk {i.verdict_score ?? "–"} · queue uses the higher: {i.risk ?? "–"}</span>
+      </div>
+      {i.ai_score != null && <>
+        <p>The local AI {AGREE[i.ai_agreement ?? "agree"]}{i.ai_needs_human ? " and asks for a person to look at it" : ""}.</p>
+        {i.ai_reasons && i.ai_reasons.length > 0 && <ul className="ai-reasons">{i.ai_reasons.map((r, n) => <li key={n}>{r}</li>)}</ul>}
+        <p className="muted small">Scored {i.ai_at ? ago(i.ai_at) : ""}{i.ai_model ? ` by ${i.ai_model}` : ""}, from the same alerts and the verdict evidence. Every request is in the AI audit trail.</p>
+      </>}
+      <p className="muted small">What the AI does here: it reads every incident and gives a second opinion. A score of 70 or more, or a request for a person, brings an automatically handled incident back to Needs action. It never closes, hides or lowers anything, and when AI is off the rules work on their own.</p>
+    </section>
+  );
 }
 
 // The verdict: decided by fixed rules from the evidence of every source (never by the AI), with what to do.
@@ -56,7 +99,7 @@ function VerdictPanel({ i, write, onMoved }: { i: Incident; write: boolean; onMo
           ))}
         </ul>
       )}
-      <p className="muted small">▲ points to an attack, ▽ points away from one. Decided by fixed rules from the evidence of every connected source; the AI summary below only explains.</p>
+      <p className="muted small">▲ points to an attack, ▽ points away from one. Decided by fixed rules from the evidence of every connected source; the AI score below is a second opinion that can only raise attention.</p>
     </section>
   );
 }
@@ -180,6 +223,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         {error && <p role="alert" className="error">{error}</p>}
         {(i.code || i.subject) && <p className="muted">{[i.code, i.subject].filter(Boolean).join(" · ")}</p>}
         <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
+        <AiOpinion i={i} />
         <Evidence d={d} />
         {d.about && (
           <section className="about-rule" aria-label="About this rule">
@@ -384,11 +428,12 @@ export function Incidents() {
       ) : (
         <div className="table-wrap">
           <table aria-label="Incidents">
-            <thead><tr><th>Severity</th><th>Verdict</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
+            <thead><tr><th>Severity</th><th title="The higher of the rule risk and the AI score, 0-100">Risk</th><th>Verdict</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
             <tbody>
               {rows?.map((i) => (
                 <tr key={i.id}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
+                  <td><RiskCell i={i} /></td>
                   <td><VerdictPill v={i.verdict} /></td>
                   <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button>
                     {i.handled_auto && i.handled_reason ? <div className="small muted">{i.handled_reason}</div> : null}</td>

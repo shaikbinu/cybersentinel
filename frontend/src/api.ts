@@ -142,8 +142,11 @@ export interface Incident {
   verdict?: Verdict | null; verdict_confidence?: number | null; verdict_reason?: string | null; verdict_action?: string | null;
   verdict_evidence?: { source: string; weight: "for" | "against" | "neutral"; text: string }[];
   handled_auto?: boolean; handled_reason?: string | null;
+  verdict_score?: number | null; risk?: number | null;
+  ai_score?: number | null; ai_agreement?: "agree" | "higher" | "lower" | null; ai_reasons?: string[] | null;
+  ai_needs_human?: boolean | null; ai_model?: string | null; ai_at?: string | null;
 }
-export type Verdict = "confirmed" | "likely" | "check" | "expected" | "false_positive";
+export type Verdict = "confirmed" | "likely" | "check" | "patch" | "expected" | "false_positive";
 export interface IncidentDetail {
   incident: Incident;
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;

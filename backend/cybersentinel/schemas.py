@@ -239,6 +239,14 @@ class IncidentOut(BaseModel):
     verdict_evidence: list = []
     handled_auto: bool = False
     handled_reason: str | None = None
+    verdict_score: int | None = None
+    ai_score: int | None = None
+    ai_agreement: str | None = None
+    ai_reasons: list = []
+    ai_needs_human: bool = False
+    ai_model: str | None = None
+    ai_at: datetime | None = None
+    risk: int | None = None
 
 
 class AiQuestionIn(In):
