@@ -131,23 +131,37 @@ def test_clear_ndr_poll_pages_and_cursor(db, monkeypatch):
     docs = [{"_id": f"d{i}", "@timestamp": (now - timedelta(seconds=300 - i)).isoformat(), "event_type": "alert",
              "src_ip": "10.0.0.5", "dest_ip": "203.0.113.5", "alert": {"signature": f"sig {i}", "signature_id": i, "severity": 1 + i % 3}}
             for i in range(150)]
+    old = [{"_id": "old", "@timestamp": (now - timedelta(hours=20)).isoformat(), "event_type": "alert",
+            "alert": {"signature": "yesterday", "signature_id": 9, "severity": 1}}]
+    ms = lambda d: int(datetime.fromisoformat(d["@timestamp"]).timestamp() * 1000)  # noqa: E731
 
     def route(path):
         q = dict(x.split("=", 1) for x in path.split("?", 1)[1].split("&"))
-        assert q["ordering"] == "%40timestamp"
+        if "ordering" in q:
+            assert q["ordering"] == "%40timestamp"
+        lo, hi = int(q["from_date"]), int(q["to_date"])
+        sel = [d for d in old + docs if lo <= ms(d) <= hi][::-1]           # newest first: order must not matter
         page, size = int(q["page"]), int(q["page_size"])
-        chunk = docs[(page - 1) * size: page * size]
-        return 200, {"count": len(docs), "next": "x" if page * size < len(docs) else None, "results": chunk}
+        chunk = sel[(page - 1) * size: page * size]
+        return 200, {"count": len(sel), "next": "x" if page * size < len(sel) else None, "results": chunk}
     dev = FakeDevice({"/rest/rules/es/alerts_tail/": route})
     monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: dev)
     d = clear_ndr.poll(db, {"api_token": "tok"})
-    assert d["alerts_read"] == 150 and d["new_alerts"] == 100                 # severity 1 and 2 kept, 3 left in Clear NDR
+    assert d["alerts_read"] == 1 and d["new_alerts"] == 1                    # 40 slices = the first 10 h of the day
+    assert d["catching_up"] and d["backfilled"]
     assert all(h["Authorization"] == "Token tok" for _, h in dev.calls)
-    assert d["cursor"] == int(datetime.fromisoformat(docs[-1]["@timestamp"]).timestamp() * 1000)
-    db.add(ConnectorStatus(name="clear_ndr", detail=d, last_success=now))
+    assert d["day_total"] == 151
+    for _ in range(5):
+        if not d["catching_up"]:
+            break
+        db.merge(ConnectorStatus(name="clear_ndr", detail=d, last_success=now))
+        db.commit()
+        d = clear_ndr.poll(db, {"api_token": "tok"})
+    assert not d["catching_up"] and db.query(Alert).filter(Alert.source == "clear_ndr").count() == 101
+    db.merge(ConnectorStatus(name="clear_ndr", detail=d, last_success=now))
     db.commit()
-    clear_ndr.poll(db, {"api_token": "tok"})
-    assert f"from_date={d['cursor']}" in dev.calls[-1][0]
+    d2 = clear_ndr.poll(db, {"api_token": "tok"})
+    assert d2["new_alerts"] == 0 and d2["alerts_read"] > 0                    # overlap re-read, nothing stored twice
 
 
 def test_cards_address_mfa_and_firewall(client, login_as, db, monkeypatch):
@@ -391,3 +405,26 @@ def test_fortigate_snapshot_and_admin_events(db, client, login_as, monkeypatch):
     r = client.get("/api/v1/network/summary").json()
     assert r["devices"][0]["snapshot"]["health"]["memory"] == 41
     assert {a["rule_id"] for a in r["admin"]} == {"fgt-admin-login-ok", "fgt-config-change"}
+
+
+def test_summary_dashboard_ndr_panel(client, login_as, db):
+    now = datetime.now(UTC)
+    docs = [{"_id": f"n{i}", "@timestamp": (now - timedelta(minutes=i)).isoformat(), "event_type": "alert",
+             "src_ip": "172.16.9.95" if i % 2 else "203.0.113.7", "dest_ip": "198.51.100.4", "app_proto": "smb",
+             "alert": {"signature": "ET INFO SMB2 NT Create AndX Request For a .bat File" if i % 2 else "ET DNS Query for .to TLD",
+                       "signature_id": 2025707 + i % 2, "severity": 2, "category": "Potentially Bad Traffic"}}
+            for i in range(6)]
+    lan.store_alerts(db, [clear_ndr.normalise(d) for d in docs])
+    db.add(ConnectorStatus(name="clear_ndr", last_success=now, detail={"day_total": 10000, "severity_copied": 2,
+                                                                         "catching_up": True, "cursor": 1}))
+    db.commit()
+    login_as(["soc_analyst"])
+    r = client.get("/api/v1/network/summary").json()
+    n = r["ndr"]
+    assert n["categories"] == [{"value": "Potentially Bad Traffic", "count": 6}]
+    assert n["protocols"][0] == {"value": "smb", "count": 6} and n["destinations"][0]["value"] == "198.51.100.4"
+    assert [h["ip"] for h in n["hosts"]] == ["172.16.9.95"] and n["hosts"][0]["count"] == 3     # internal hosts only
+    assert n["coverage"]["day_total"] == 10000 and n["coverage"]["catching_up"]
+    assert sum(p["value"] for p in r["trend"]["clear_ndr"]["points"]) == 6 and len(r["trend"]["clear_ndr"]["points"]) == 24
+    assert set(r["kpis"]) >= {"vpn_failed", "web_blocked", "ips", "bad_sources"}
+    assert len(client.get("/api/v1/network/summary?hours=168").json()["trend"]["fortigate"]["points"]) == 28

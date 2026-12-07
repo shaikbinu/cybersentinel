@@ -29,7 +29,11 @@ NAME = "clear_ndr"
 PAGE = 100
 MAX_PAGES = 20            # per pass (2,000 alerts a minute); the next pass continues from the last one
 MAX_RAW = 16 * 1024
-BACKFILL = timedelta(hours=1)
+BACKFILL = timedelta(hours=24)  # first run reads the last day
+SLICE_MS = 15 * 60 * 1000       # windows small enough to stay under the API's 10,000-result paging limit
+OVERLAP_MS = 5 * 60 * 1000      # re-read the last 5 minutes each pass (late-indexed alerts); duplicates are ignored
+MAX_SLICES = 40                 # per pass; a backlog continues on the next pass
+MAX_DOCS = 20000
 API = "/rest/"
 ALERTS = "rules/es/alerts_tail/"
 
@@ -162,18 +166,24 @@ def _probe_root(c: PinnedClient, token: str, base: str = API) -> str:
     return f" Check of the API root {base}: HTTP {status}, JSON ({keys})."
 
 
-def read_alerts(c: PinnedClient, token: str, since_ms: int, base: str = API) -> tuple[list[dict], int]:
-    """Alerts from since_ms, oldest first. Returns (documents, total in the window)."""
+def read_alerts(c: PinnedClient, token: str, since_ms: int, base: str = API, until_ms: int | None = None,
+                max_pages: int = MAX_PAGES) -> tuple[list[dict], int, bool]:
+    """Alerts from since_ms to until_ms. Returns (documents, total in the window, whether the read stopped short)."""
     out: list[dict] = []
     total = 0
-    for page in range(1, MAX_PAGES + 1):
-        body = _get(c, token, {"from_date": since_ms, "page_size": PAGE, "page": page, "ordering": "@timestamp"}, base)
+    params: dict[str, Any] = {"from_date": since_ms, "page_size": PAGE, "ordering": "@timestamp"}
+    if until_ms is not None:
+        params["to_date"] = until_ms
+    for page in range(1, max_pages + 1):
+        body = _get(c, token, {**params, "page": page}, base)
         total = int(body.get("count") or 0)
         rows = [r for r in body.get("results") or [] if isinstance(r, dict)]
         out += rows
-        if not body.get("next") or len(rows) < PAGE or page * PAGE >= 10000:
+        if not body.get("next") or len(rows) < PAGE:
+            return out, total, False
+        if page * PAGE >= 10000:
             break
-    return out, total
+    return out, total, True
 
 
 def _base(db: Session) -> str:
@@ -188,6 +198,8 @@ def _max_severity(db: Session) -> int:
 
 
 def poll(db: Session, creds: dict) -> dict:
+    """Read Clear NDR in 15-minute slices from the cursor to now (24 hours back on the first run), whatever order the
+    API returns them in; each pass re-reads the last minutes so alerts indexed late are not missed (stored once)."""
     targets = [x for x in lan.wanted(db, NAME) if x in lan.applied(db, NAME)]
     if not targets:
         raise RuntimeError("the firewall does not allow the Clear NDR address yet")
@@ -196,20 +208,42 @@ def poll(db: Session, creds: dict) -> dict:
         raise PermissionError("API token missing")
     ip, port = targets[0]
     c = lan.client(ip, port, creds)
+    base = _base(db)
     prev = db.get(ConnectorStatus, NAME)
-    cursor = ((prev.detail or {}).get("cursor") if prev else None) or \
-        int((datetime.now(UTC) - BACKFILL).timestamp() * 1000)
-    docs, total = read_alerts(c, token, int(cursor), _base(db))
+    pd = (prev.detail or {}) if prev else {}
+    now = datetime.now(UTC)
+    now_ms = int(now.timestamp() * 1000)
+    start = now_ms - int(BACKFILL.total_seconds() * 1000)
+    cursor = int(pd.get("cursor") or start)
+    if not pd.get("backfilled"):
+        cursor = min(cursor, start)                      # once: the full day, also for installs that began with 1 hour
     sev = _max_severity(db)
-    rows = [r for r in (normalise(d, sev) for d in docs) if r]
-    new = lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
-    db.commit()
-    stamps = [t for t in (_ts(d) for d in docs) if t]
-    if stamps:
-        cursor = int(max(stamps).timestamp() * 1000)   # alerts at that very millisecond are read again, then ignored
+    read = new = slices = 0
+    short = int(pd.get("short_slices") or 0)
+    pos = max(start - int(timedelta(days=6).total_seconds() * 1000), cursor - OVERLAP_MS)
+    while pos < now_ms and slices < MAX_SLICES and read < MAX_DOCS:
+        end = min(now_ms, pos + SLICE_MS)
+        docs, _, stopped = read_alerts(c, token, pos, base, end, max_pages=100)
+        short += 1 if stopped else 0
+        rows = [r for r in (normalise(d, sev) for d in docs) if r]
+        new += lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
+        db.commit()
+        read += len(docs)
+        slices += 1
+        pos = end
+    cursor = max(cursor, pos)
+    detail = {"new_alerts": new, "alerts_read": read, "cursor": cursor, "address": f"{ip}:{port}",
+              "backfilled": True, "short_slices": short,
+              "catching_up": cursor < now_ms - SLICE_MS, "severity_copied": sev,
+              "day_total": pd.get("day_total"), "day_total_at": pd.get("day_total_at")}
+    if not pd.get("day_total_at") or now_ms - int(pd["day_total_at"]) > 3600_000:
+        try:                                             # hourly: how many alerts Clear NDR itself holds for the day
+            body = _get(c, token, {"from_date": now_ms - 86400_000, "to_date": now_ms, "page_size": 1, "page": 1}, base)
+            detail.update(day_total=int(body.get("count") or 0), day_total_at=now_ms)
+        except (OSError, RuntimeError, ValueError) as e:
+            log.info("clear_ndr: day count failed: %s", e)
     lan.incidents_after(db, new)
-    return {"new_alerts": new, "alerts_read": len(docs), "alerts_in_window": total, "cursor": cursor,
-            "address": f"{ip}:{port}"}
+    return detail
 
 
 def connection_test(db: Session) -> tuple[bool, str, dict]:

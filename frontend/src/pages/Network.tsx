@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
-import { api } from "../api";
+import { api, type Series } from "../api";
+import { Bars } from "../components/Bars";
+import { HourlyBars } from "../components/Charts";
 import { ago, fmtDateTime } from "../time";
 
 // Network Security: what the FortiGate and Clear NDR connectors collected (read-only polling of the devices).
@@ -30,7 +32,11 @@ interface Recent {
   id: number; ts: string; source: string; severity: string; level: number; rule_id: string; rule: string;
   device: string | null; src_ip: string | null; flow: string | null; blocked: boolean;
 }
-interface Summary { hours: number; devices: Device[]; totals: Record<string, Totals>; rules: Rule[]; talkers: Talker[]; recent: Recent[]; admin?: Admin[] }
+interface Kpis { vpn_failed: number; vpn_ok_after_fail: number; web_blocked: number; ips: number; bad_sources: number }
+interface Summary {
+  hours: number; devices: Device[]; totals: Record<string, Totals>; rules: Rule[]; talkers: Talker[]; recent: Recent[]; admin?: Admin[];
+  trend?: Record<string, Series>; kpis?: Kpis; ndr?: Ndr;
+}
 
 const LABEL: Record<string, string> = { fortigate: "FortiGate", clear_ndr: "Clear NDR" };
 
@@ -99,12 +105,50 @@ const bytes = (n: number | null | undefined) => {
 };
 const pct = (n: number | null | undefined) => (n === null || n === undefined ? "n/a" : `${n}%`);
 
-function TopList({ label, rows }: { label: string; rows: Top[] }) {
-  if (!rows.length) return null;
+interface Ndr {
+  categories: Top[]; destinations: Top[]; protocols: Top[]; severity: Record<string, number>;
+  hosts: { ip: string; count: number; signatures: string[]; more: number }[];
+  coverage: { day_total: number | null; severity_copied: number | null; catching_up: boolean; cursor: number | null };
+}
+
+function Panel({ title, children, className }: { title: string; children: React.ReactNode; className?: string }) {
   return (
-    <div>
-      <h4>{label}</h4>
-      <ol className="mono small">{rows.map((r) => <li key={r.value}>{r.value} <span className="muted">({r.count})</span></li>)}</ol>
+    <section className={`panel ${className ?? ""}`} aria-label={title}>
+      <div className="panel-head"><h2>{title}</h2></div>
+      <div className="panel-body">{children}</div>
+    </section>
+  );
+}
+
+function Detections({ rules, hours }: { rules: Rule[]; hours: number }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (rules.length === 0) return <p className="muted">Nothing in the window.</p>;
+  const max = Math.max(1, ...rules.map((r) => r.count));
+  return (
+    <div className="table-wrap">
+      <table className="compact" aria-label="Top detections">
+        <thead><tr><th>Detection (click for events)</th><th>Level</th><th>Events</th><th>Blocked</th></tr></thead>
+        <tbody>
+          {rules.map((r) => {
+            const key = `${r.source}-${r.rule_id}`;
+            return (
+              <Fragment key={key}>
+                <tr>
+                  <td>
+                    <button className="linklike" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
+                      {open === key ? "▾" : "▸"} {r.description}
+                    </button> <small className="muted">#{r.rule_id}</small>
+                  </td>
+                  <td>{r.level}</td>
+                  <td className="num-bar"><span className="bar-track" aria-hidden="true"><span className="bar-fill" style={{ display: "block", width: `${(100 * r.count) / max}%` }} /></span>{r.count.toLocaleString()}</td>
+                  <td>{r.blocked === r.count && r.count ? "all" : r.blocked.toLocaleString()}</td>
+                </tr>
+                {open === key && <tr><td colSpan={4}><DetectionEvents source={r.source} ruleId={r.rule_id} hours={hours} /></td></tr>}
+              </Fragment>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -113,69 +157,57 @@ function FirewallDetail({ d }: { d: Device }) {
   const s = d.snapshot;
   if (!s) return null;
   return (
-    <section aria-label={`${d.device?.hostname ?? d.label} detail`}>
-      <h2>{d.device?.hostname ?? d.label} <small className="muted">device state, {ago(s.at)}</small></h2>
+    <>
       {s.health && (
-        <div className="tiles" aria-label="Device health">
-          <div className="tile"><div><strong>{pct(s.health.cpu)}</strong><small>CPU</small></div></div>
-          <div className="tile"><div><strong>{pct(s.health.memory)}</strong><small>Memory</small></div></div>
-          <div className="tile"><div><strong>{s.health.sessions ?? "n/a"}</strong><small>Sessions</small></div></div>
-          {s.health.disk !== null && <div className="tile"><div><strong>{pct(s.health.disk)}</strong><small>Disk</small></div></div>}
-          {s.ha && <div className="tile"><div><strong>{s.ha.length}</strong><small>HA peers{s.ha.length ? `: ${s.ha.map((h) => h.hostname).join(", ")}` : ""}</small></div></div>}
+        <div className="kpis" aria-label="Device health">
+          <div className="kpi"><span className="kpi-label">CPU</span><span className="kpi-value">{pct(s.health.cpu)}</span><span className="kpi-sub">device state {ago(s.at)}</span></div>
+          <div className="kpi"><span className="kpi-label">Memory</span><span className="kpi-value">{pct(s.health.memory)}</span></div>
+          <div className="kpi"><span className="kpi-label">Sessions</span><span className="kpi-value">{s.health.sessions?.toLocaleString() ?? "n/a"}</span></div>
+          {s.health.disk !== null && <div className="kpi"><span className="kpi-label">Disk</span><span className="kpi-value">{pct(s.health.disk)}</span></div>}
+          {s.ha && <div className="kpi"><span className="kpi-label">HA peers</span><span className="kpi-value">{s.ha.length}</span><span className="kpi-sub">{s.ha.map((h) => h.hostname).join(", ")}</span></div>}
+          {s.ssl_vpn && <div className="kpi"><span className="kpi-label">SSL VPN users now</span><span className="kpi-value">{s.ssl_vpn.length}</span></div>}
         </div>
       )}
 
       {s.denied && (
-        <>
-          <h3>Blocked traffic (last hour, {s.denied.sessions} denied sessions read)</h3>
-          <div className="top-lists">
-            <TopList label="Sources" rows={s.denied.sources} />
-            <TopList label="Source countries" rows={s.denied.source_countries} />
-            <TopList label="Destinations" rows={s.denied.destinations} />
-            <TopList label="Services" rows={s.denied.services} />
-            <TopList label="Policies" rows={s.denied.policies} />
+        <Panel title={`Blocked traffic, last hour (${s.denied.sessions.toLocaleString()} denied sessions read)`}>
+          <div className="three-col">
+            <Bars label="Sources" rows={s.denied.sources} />
+            <Bars label="Destinations" rows={s.denied.destinations} />
+            <Bars label="Services" rows={s.denied.services} />
+            <Bars label="Source countries" rows={s.denied.source_countries} />
+            <Bars label="Policies" rows={s.denied.policies.map((p) => ({ ...p, value: `#${p.value}` }))} />
           </div>
-        </>
+        </Panel>
       )}
 
       {s.policies && s.policies.length > 0 && (
-        <>
-          <h3>Traffic by policy</h3>
+        <Panel title="Traffic by policy (since the counters were reset)">
+          <div className="grid-2">
+            <Bars label="Traffic" fmt={bytes} rows={s.policies.slice(0, 10).map((p) => ({ value: `#${p.id}${p.name ? ` ${p.name}` : ""}`, count: p.bytes }))} />
+            <Bars label="Active sessions" rows={[...s.policies].sort((a, b) => b.sessions - a.sessions).slice(0, 10).map((p) => ({ value: `#${p.id}${p.name ? ` ${p.name}` : ""}`, count: p.sessions }))} />
+          </div>
+        </Panel>
+      )}
+
+      {s.ssl_vpn && s.ssl_vpn.length > 0 && (
+        <Panel title={`SSL VPN users connected now (${s.ssl_vpn.length})`}>
           <div className="table-wrap">
-            <table className="compact" aria-label="Traffic by policy">
-              <thead><tr><th>Policy</th><th>Action</th><th>Traffic</th><th>Hits</th><th>Active sessions</th></tr></thead>
+            <table className="compact" aria-label="SSL VPN sessions">
+              <thead><tr><th>User</th><th>From</th><th>Tunnel address</th><th>Connected for</th></tr></thead>
               <tbody>
-                {s.policies.map((p) => (
-                  <tr key={p.id}><td>#{p.id}{p.name ? ` ${p.name}` : ""}</td><td>{p.action ?? ""}</td><td>{bytes(p.bytes)}</td><td>{p.hits}</td><td>{p.sessions}</td></tr>
+                {s.ssl_vpn.map((v, n) => (
+                  <tr key={n}><td className="mono small">{v.user}</td><td className="mono small">{v.from}</td><td className="mono small">{v.tunnel_ip}</td>
+                    <td>{v.duration ? `${Math.round(v.duration / 60)} min` : ""}</td></tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </>
-      )}
-
-      {s.ssl_vpn && (
-        <>
-          <h3>SSL VPN users connected now ({s.ssl_vpn.length})</h3>
-          {s.ssl_vpn.length === 0 ? <p className="muted">Nobody connected.</p> : (
-            <div className="table-wrap">
-              <table className="compact" aria-label="SSL VPN sessions">
-                <thead><tr><th>User</th><th>From</th><th>Tunnel address</th><th>Connected for</th></tr></thead>
-                <tbody>
-                  {s.ssl_vpn.map((v, n) => (
-                    <tr key={n}><td className="mono small">{v.user}</td><td className="mono small">{v.from}</td><td className="mono small">{v.tunnel_ip}</td>
-                      <td>{v.duration ? `${Math.round(v.duration / 60)} min` : ""}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
+        </Panel>
       )}
 
       {s.ipsec && s.ipsec.length > 0 && (
-        <>
-          <h3>IPsec tunnels</h3>
+        <Panel title="IPsec tunnels">
           <div className="table-wrap">
             <table className="compact" aria-label="IPsec tunnels">
               <thead><tr><th>Tunnel</th><th>Peer</th><th>Status</th><th>In</th><th>Out</th></tr></thead>
@@ -188,9 +220,22 @@ function FirewallDetail({ d }: { d: Device }) {
               </tbody>
             </table>
           </div>
-        </>
+        </Panel>
       )}
-    </section>
+    </>
+  );
+}
+
+function NdrCoverage({ n, copied }: { n: Ndr; copied: number }) {
+  const c = n.coverage;
+  if (c.day_total === null || c.day_total === undefined) return null;
+  const sev = c.severity_copied ?? 2;
+  return (
+    <p className="muted small">
+      Clear NDR holds {c.day_total >= 10000 ? "more than 10,000" : c.day_total.toLocaleString()} alerts of all severities for the last 24 hours.
+      This console copies severity {sev === 1 ? "1 (high)" : sev === 2 ? "1 and 2 (high and medium)" : "1 to 3"} only ({copied.toLocaleString()} in this window);
+      lower-severity informational alerts stay in Clear NDR.{c.catching_up ? " Still reading the last day: totals grow over the next minutes." : ""}
+    </p>
   );
 }
 
@@ -205,12 +250,18 @@ export function Network() {
   const [hours, setHours] = useState(24);
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
 
   useEffect(() => {
     api<Summary>(`/network/summary?hours=${hours}`).then((d) => { setData(d); setError(""); })
       .catch((e: Error) => setError(e.message));
   }, [hours]);
+
+  const sum = (k: keyof Totals) => Object.values(data?.totals ?? {}).reduce((a, t) => a + t[k], 0);
+  const fgt = data?.devices.find((d) => d.source === "fortigate");
+  const ndrDev = data?.devices.find((d) => d.source === "clear_ndr");
+  const k = data?.kpis;
+  const ndrTotal = data?.totals.clear_ndr;
+  const on = (d?: Device) => !!d && d.configured && d.enabled;
 
   return (
     <>
@@ -232,7 +283,6 @@ export function Network() {
           <div className="tiles" aria-label="Network sensors">
             {data.devices.map((d) => {
               const st = deviceState(d);
-              const t = data.totals[d.source];
               return (
                 <div key={d.source} className={`tile ${st.cls}`}>
                   <span className="dot" aria-hidden="true" />
@@ -240,7 +290,6 @@ export function Network() {
                     <strong>{d.label}{d.device?.hostname ? `: ${d.device.hostname}` : ""}</strong>
                     <small>{st.text}</small>
                     {d.device?.version && <small>{[d.device.model, d.device.version].filter(Boolean).join(", ")}</small>}
-                    {t && <small>{t.alerts} events, {t.blocked} blocked, {t.critical + t.high} high or critical</small>}
                     {d.unavailable.length > 0 && <small>Not in its log source: {d.unavailable.join(", ")}</small>}
                   </div>
                 </div>
@@ -248,41 +297,70 @@ export function Network() {
             })}
           </div>
 
-          <h2>Top detections</h2>
-          {data.rules.length === 0 ? <p className="muted">Nothing in the window.</p> : (
-            <div className="table-wrap">
-              <table aria-label="Top detections">
-                <thead><tr><th>Sensor</th><th>Detection</th><th>Level</th><th>Events</th><th>Blocked</th></tr></thead>
-                <tbody>
-                  {data.rules.map((r) => {
-                    const key = `${r.source}-${r.rule_id}`;
-                    return (
-                      <Fragment key={key}>
-                        <tr>
-                          <td>{LABEL[r.source] ?? r.source}</td>
-                          <td>
-                            <button className="linklike" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
-                              {open === key ? "▾" : "▸"} {r.description}
-                            </button> <small className="muted">#{r.rule_id}</small>
-                          </td>
-                          <td>{r.level}</td><td>{r.count}</td><td>{r.blocked}</td>
-                        </tr>
-                        {open === key && (
-                          <tr><td colSpan={5}><DetectionEvents source={r.source} ruleId={r.rule_id} hours={hours} /></td></tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+          <div className="kpis" aria-label="Network summary">
+            <div className="kpi"><span className="kpi-label">Network events</span><span className="kpi-value">{sum("alerts").toLocaleString()}</span><span className="kpi-sub">{data.devices.map((d) => `${d.label} ${(data.totals[d.source]?.alerts ?? 0).toLocaleString()}`).join(", ")}</span></div>
+            <div className={`kpi${sum("critical") + sum("high") ? "" : " kpi-off"}`}><span className="kpi-label">High or critical</span><span className="kpi-value">{(sum("critical") + sum("high")).toLocaleString()}</span><span className="kpi-sub">{sum("critical")} critical</span></div>
+            <div className="kpi"><span className="kpi-label">Blocked by the sensors</span><span className="kpi-value">{sum("blocked").toLocaleString()}</span><span className="kpi-sub">stopped before they got through</span></div>
+            {k && <div className={`kpi${k.bad_sources ? "" : " kpi-off"}`}><span className="kpi-label">Known-bad addresses</span><span className="kpi-value">{k.bad_sources}</span><span className="kpi-sub">sources on a threat intelligence list</span></div>}
+            {k && on(fgt) && <div className={`kpi${k.vpn_ok_after_fail ? "" : " kpi-off"}`}><span className="kpi-label">VPN logins after failures</span><span className="kpi-value">{k.vpn_ok_after_fail}</span><span className="kpi-sub">{k.vpn_failed.toLocaleString()} failed VPN logins</span></div>}
+          </div>
+
+          {on(fgt) && (
+            <>
+              <h2 className="section-title">Firewall (FortiGate)</h2>
+              <div className="grid-2">
+                <Panel title="Events over time">
+                  <HourlyBars series={data.trend?.fortigate ?? null} empty="No FortiGate events in the window." />
+                  {k && <p className="small muted">{k.web_blocked.toLocaleString()} malicious or phishing sites blocked, {k.ips.toLocaleString()} IPS detections, {k.vpn_failed.toLocaleString()} failed VPN logins.</p>}
+                </Panel>
+                <Panel title="Top detections">
+                  <Detections rules={data.rules.filter((r) => r.source === "fortigate").slice(0, 10)} hours={hours} />
+                </Panel>
+              </div>
+              {fgt && <FirewallDetail d={fgt} />}
+            </>
           )}
 
-          {data.devices.filter((d) => d.snapshot).map((d) => <FirewallDetail key={d.source} d={d} />)}
+          {on(ndrDev) && data.ndr && (
+            <>
+              <h2 className="section-title">Network detection (Clear NDR)</h2>
+              <NdrCoverage n={data.ndr} copied={ndrTotal?.alerts ?? 0} />
+              <div className="grid-2">
+                <Panel title="Events over time">
+                  <HourlyBars series={data.trend?.clear_ndr ?? null} empty="No Clear NDR alerts in the window." />
+                  <p className="small muted">{(data.ndr.severity.high ?? 0).toLocaleString()} high (Suricata severity 1), {(data.ndr.severity.medium ?? 0).toLocaleString()} medium (severity 2).</p>
+                </Panel>
+                <Panel title="Top signatures">
+                  <Detections rules={data.rules.filter((r) => r.source === "clear_ndr").slice(0, 10)} hours={hours} />
+                </Panel>
+              </div>
+              <Panel title="What it saw">
+                <div className="three-col">
+                  <Bars label="Categories" rows={data.ndr.categories} />
+                  <Bars label="Protocols" rows={data.ndr.protocols} />
+                  <Bars label="Destinations" rows={data.ndr.destinations} />
+                </div>
+              </Panel>
+              <Panel title="Internal hosts and what they triggered">
+                {data.ndr.hosts.length === 0 ? <p className="muted">No internal hosts in the window.</p> : (
+                  <div className="table-wrap">
+                    <table className="compact" aria-label="Internal hosts seen by Clear NDR">
+                      <thead><tr><th>Host</th><th>Alerts</th><th>Signatures</th></tr></thead>
+                      <tbody>
+                        {data.ndr.hosts.map((h) => (
+                          <tr key={h.ip}><td className="mono">{h.ip}</td><td>{h.count.toLocaleString()}</td>
+                            <td className="small">{h.signatures.join("; ")}{h.more ? <span className="muted"> and {h.more} more</span> : null}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Panel>
+            </>
+          )}
 
           {data.admin && data.admin.length > 0 && (
-            <>
-              <h2>Administrator activity</h2>
+            <Panel title="Administrator activity">
               <div className="table-wrap">
                 <table className="compact" aria-label="Administrator activity">
                   <thead><tr><th>Time</th><th>Event</th><th>Administrator</th><th>From</th><th>Via</th><th>Change</th></tr></thead>
@@ -298,50 +376,52 @@ export function Network() {
                   </tbody>
                 </table>
               </div>
-            </>
+            </Panel>
           )}
 
-          <h2>Busiest source addresses</h2>
-          {data.talkers.length === 0 ? <p className="muted">No network events in the window.</p> : (
-            <div className="table-wrap">
-              <table aria-label="Source addresses">
-                <thead><tr><th>Address</th><th>Known-bad list</th><th>Events</th><th>Blocked</th><th>Seen by</th><th>Last seen</th></tr></thead>
-                <tbody>
-                  {data.talkers.map((t) => (
-                    <tr key={t.ip}>
-                      <td className="mono">{t.ip}</td>
-                      <td>{t.listed_by ? <span className="pill bad">{t.listed_by}</span> : <span className="muted">no</span>}</td>
-                      <td>{t.count}</td>
-                      <td>{t.blocked === t.count ? "all" : t.blocked}</td>
-                      <td>{t.sources.map((s) => LABEL[s] ?? s).join(", ")}</td>
-                      <td title={fmtDateTime(t.last)}>{ago(t.last)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <Panel title="Busiest source addresses">
+            {data.talkers.length === 0 ? <p className="muted">No network events in the window.</p> : (
+              <div className="table-wrap">
+                <table aria-label="Source addresses">
+                  <thead><tr><th>Address</th><th>Known-bad list</th><th>Events</th><th>Blocked</th><th>Seen by</th><th>Last seen</th></tr></thead>
+                  <tbody>
+                    {data.talkers.map((t) => (
+                      <tr key={t.ip}>
+                        <td className="mono">{t.ip}</td>
+                        <td>{t.listed_by ? <span className="pill bad">{t.listed_by}</span> : <span className="muted">no</span>}</td>
+                        <td>{t.count.toLocaleString()}</td>
+                        <td>{t.blocked === t.count ? "all" : t.blocked}</td>
+                        <td>{t.sources.map((s) => LABEL[s] ?? s).join(", ")}</td>
+                        <td title={fmtDateTime(t.last)}>{ago(t.last)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
 
-          <h2>Latest events</h2>
-          {data.recent.length === 0 ? <p className="muted">Nothing in the window.</p> : (
-            <div className="table-wrap">
-              <table className="compact" aria-label="Latest network events">
-                <thead><tr><th>Time</th><th>Severity</th><th>Detection</th><th>Sensor</th><th>Flow</th><th>Action</th></tr></thead>
-                <tbody>
-                  {data.recent.map((a) => (
-                    <tr key={a.id}>
-                      <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
-                      <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
-                      <td>{a.rule}</td>
-                      <td>{a.device ?? LABEL[a.source] ?? a.source}</td>
-                      <td className="mono small">{a.flow ?? a.src_ip ?? ""}</td>
-                      <td>{a.blocked ? <span className="pill good">Blocked</span> : <span className="pill warn">Allowed</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <Panel title="Latest events">
+            {data.recent.length === 0 ? <p className="muted">Nothing in the window.</p> : (
+              <div className="table-wrap">
+                <table className="compact" aria-label="Latest network events">
+                  <thead><tr><th>Time</th><th>Severity</th><th>Detection</th><th>Sensor</th><th>Flow</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {data.recent.map((a) => (
+                      <tr key={a.id}>
+                        <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
+                        <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
+                        <td>{a.rule}</td>
+                        <td>{a.device ?? LABEL[a.source] ?? a.source}</td>
+                        <td className="mono small">{a.flow ?? a.src_ip ?? ""}</td>
+                        <td>{a.blocked ? <span className="pill good">Blocked</span> : <span className="pill warn">Allowed</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
         </>
       )}
     </>

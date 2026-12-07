@@ -43,11 +43,14 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
                func.count().filter(Alert.severity == "critical"), func.count().filter(Alert.severity == "high"))
         .where(*base).group_by(Alert.source)).all()}
 
-    rules = [{"source": r[0], "rule_id": r[1], "description": r[2], "level": r[3], "count": r[4], "blocked": r[5]}
-             for r in db.execute(
-                 select(Alert.source, Alert.rule_id, func.max(Alert.rule_description), func.max(Alert.level),
-                        func.count(), func.count().filter(blocked))
-                 .where(*base).group_by(Alert.source, Alert.rule_id).order_by(func.count().desc()).limit(15)).all()]
+    rules = []
+    for name in SOURCES:
+        rules += [{"source": r[0], "rule_id": r[1], "description": r[2], "level": r[3], "count": r[4], "blocked": r[5]}
+                  for r in db.execute(
+                      select(Alert.source, Alert.rule_id, func.max(Alert.rule_description), func.max(Alert.level),
+                             func.count(), func.count().filter(blocked))
+                      .where(*base, Alert.source == name).group_by(Alert.source, Alert.rule_id)
+                      .order_by(func.count().desc()).limit(15)).all()]
 
     m = intel.Matcher.load(db)
     names = intel.source_names(db)
@@ -72,8 +75,64 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
              for a in db.execute(select(Alert).where(Alert.source == "fortigate", Alert.ts >= since,
                                                      Alert.rule_groups.any("admin"))
                                  .order_by(Alert.ts.desc()).limit(50)).scalars()]
+    bad_sources = sum(1 for (ip,) in db.execute(select(Alert.src_ip).where(*base, Alert.src_ip.is_not(None))
+                                                 .group_by(Alert.src_ip).limit(5000)).all() if m.match(ip))
     return {"hours": hours, "devices": devices, "totals": totals, "rules": rules, "talkers": talkers,
-            "recent": recent, "admin": admin}
+            "recent": recent, "admin": admin, "trend": _trend(db, base, hours),
+            "kpis": {**_fgt_kpis(db, base), "bad_sources": bad_sources}, "ndr": _ndr(db, base)}
+
+
+def _trend(db: Session, base: tuple, hours: int) -> dict[str, dict]:
+    """Events per time bucket and sensor: hourly for a day, 3-hourly for 3 days, 6-hourly for a week."""
+    step = 3600 * (1 if hours <= 24 else 3 if hours <= 72 else 6)
+    bucket = func.floor(func.extract("epoch", Alert.ts) / step) * step
+    counts: dict[tuple[str, int], int] = {(r[0], int(r[1])): r[2] for r in db.execute(
+        select(Alert.source, bucket, func.count()).where(*base).group_by(Alert.source, bucket)).all()}
+    end = int(datetime.now(UTC).timestamp()) // step * step
+    starts = [end - i * step for i in range(hours * 3600 // step - 1, -1, -1)]
+    return {name: {"key": name, "label": f"{label} events per {step // 3600} h", "points": [
+        {"ts": datetime.fromtimestamp(t, UTC).isoformat(), "value": counts.get((name, t), 0)} for t in starts]}
+        for name, label in SOURCES.items()}
+
+
+def _fgt_kpis(db: Session, base: tuple) -> dict:
+    def n(*where) -> int:
+        return db.execute(select(func.count()).select_from(Alert).where(*base, Alert.source == "fortigate", *where)
+                          ).scalar_one()
+    return {"vpn_failed": n(Alert.rule_id == "fgt-vpn-login-fail"),
+            "vpn_ok_after_fail": n(Alert.rule_id == "fgt-vpn-login-ok"),
+            "web_blocked": n(Alert.rule_id.like("fgt-web-%")), "ips": n(Alert.rule_id.like("fgt-ips-%"))}
+
+
+def _ndr(db: Session, base: tuple) -> dict:
+    """Clear NDR in more depth: categories, internal hosts and what they triggered, destinations, protocols, and how
+    much of what Clear NDR holds is copied here."""
+    from ..incidents import _private
+    b = (*base, Alert.source == "clear_ndr")
+    r = Alert.raw
+
+    def top(col, n: int = 10) -> list[dict]:
+        return [{"value": str(v), "count": c} for v, c in db.execute(
+            select(col, func.count()).where(*b, col.is_not(None), col != "").group_by(col)
+            .order_by(func.count().desc()).limit(n)).all()]
+    cat = r["alert"]["category"].astext
+    dst = r["dest_ip"].astext
+    proto = func.coalesce(func.nullif(r["app_proto"].astext, "failed"), r["proto"].astext)
+    hosts = []
+    for ip, c, sigs in db.execute(select(Alert.src_ip, func.count(), func.array_agg(func.distinct(
+            Alert.rule_description))).where(*b, Alert.src_ip.is_not(None)).group_by(Alert.src_ip)
+            .order_by(func.count().desc()).limit(40)).all():
+        if _private(ip):
+            sigs = sorted(sigs or [])
+            hosts.append({"ip": ip, "count": c, "signatures": sigs[:5], "more": max(0, len(sigs) - 5)})
+        if len(hosts) >= 12:
+            break
+    sev = dict(db.execute(select(Alert.severity, func.count()).where(*b).group_by(Alert.severity)).all())
+    st = db.get(ConnectorStatus, "clear_ndr")
+    d = (st.detail or {}) if st else {}
+    return {"categories": top(cat), "destinations": top(dst), "protocols": top(proto, 8), "hosts": hosts,
+            "severity": sev, "coverage": {"day_total": d.get("day_total"), "severity_copied": d.get("severity_copied"),
+                                          "catching_up": bool(d.get("catching_up")), "cursor": d.get("cursor")}}
 
 
 def _direction(src: str | None, dst: str | None) -> str | None:

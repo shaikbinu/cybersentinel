@@ -275,7 +275,9 @@ describe("console", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Network Security" })).toBeInTheDocument();
     expect(await screen.findByText("FortiGate: ATH-FW-01")).toBeInTheDocument();
-    expect(screen.getByText("12 events, 11 blocked, 1 high or critical")).toBeInTheDocument();
+    expect(screen.getByLabelText("Network summary")).toHaveTextContent("Network events12FortiGate 12, Clear NDR 0");
+    expect(screen.getByRole("heading", { name: "Firewall (FortiGate)" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Network detection (Clear NDR)" })).not.toBeInTheDocument();
     expect(screen.getByText("Not configured (Integrations page)")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Source addresses" })).toHaveTextContent("Spamhaus DROP");
     expect(screen.getByRole("table", { name: "Latest network events" })).toHaveTextContent("Blocked");
@@ -290,7 +292,7 @@ describe("console", () => {
     const det = await screen.findByLabelText("Detection details");
     expect(det).toHaveTextContent("11 from 4 source address(es)");
     expect(det).toHaveTextContent("Netherlands (11)");
-    expect(screen.getByRole("table", { name: "Traffic by policy" })).toHaveTextContent("#3 LAN-to-WAN");
+    expect(screen.getByRole("list", { name: "Traffic" })).toHaveTextContent("#3 LAN-to-WAN4.9 KB");
     expect(screen.getByRole("table", { name: "SSL VPN sessions" })).toHaveTextContent("j.doe");
     expect(screen.getByRole("table", { name: "IPsec tunnels" })).toHaveTextContent("1 of 2 up");
     expect(screen.getByRole("table", { name: "Administrator activity" })).toHaveTextContent("action[accept->deny]");
