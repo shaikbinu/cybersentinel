@@ -219,7 +219,10 @@ CATALOGUE: tuple[Kind, ...] = (
                      "can only view events."),
           Field("min_severity", "Lowest alert severity copied", kind="select", required=False, default="2 (medium)",
                 options=("1 (high)", "2 (medium)", "3 (low)"),
-                help="Suricata severity: 1 is the most serious. Lower-severity alerts stay in Clear NDR.")),
+                help="Suricata severity: 1 is the most serious. Lower-severity alerts stay in Clear NDR."),
+          Field("api_path", "API path", required=False, default="/rest/",
+                help="Leave /rest/ unless Clear NDR sits behind single sign-on (for example Authentik) and its web "
+                     "server has a separate path for this server, such as /cs-rest/.")),
          worker="cs-ndr",
          notes=("Read-only: the connector only reads alerts; it never changes rules or settings in Clear NDR.",
                 "The certificate is pinned: a test shows the certificate Clear NDR presents, and an administrator trusts it.",
@@ -235,6 +238,10 @@ CATALOGUE: tuple[Kind, ...] = (
                 help="System, Administrators, Create New, REST API Admin, with a read-only administrator profile and "
                      "this server's address as the only trusted host. The token is shown once on the FortiGate."),
           Field("vdom", "VDOM", required=False, default="root"),
+          Field("trusted_ranges", "Trusted site ranges", required=False,
+                help="Public address ranges of your own offices and partner sites, comma-separated (for example "
+                     "94.57.99.0/24, 2.50.6.4/32). A VPN login after failures from these is treated as expected; from "
+                     "anywhere else it needs a check."),
           Field("log_source", "Read logs from", kind="select", required=False, default="disk",
                 options=("disk", "memory", "fortianalyzer"),
                 help="Where the FortiGate keeps its logs (Log & Report, Log Settings). fortianalyzer = the FortiGate "
@@ -470,7 +477,7 @@ def take_test(db: Session, name: str) -> Integration | None:
 
 
 def report_test(db: Session, r: Integration, ok: bool, message: str, **extra) -> None:
-    r.test_result = {"ok": ok, "message": message[:500], "at": datetime.now(UTC).isoformat(),
+    r.test_result = {"ok": ok, "message": message[:1000], "at": datetime.now(UTC).isoformat(),
                      "requested_at": r.test_requested_at.isoformat() if r.test_requested_at else None, **extra}
     db.commit()
 

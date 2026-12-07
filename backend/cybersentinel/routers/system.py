@@ -1,5 +1,6 @@
 """Health endpoints. /api/v1/health is public liveness; /dashboard/health is the signed-in view."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
@@ -9,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.types import Text
 
-from .. import __version__, ai, incidents, noise
+from .. import __version__, ai, attack_map, incidents, noise
 from ..config import get_settings
 from ..connectors.wazuh import severity_for
 from ..db import get_db
@@ -17,6 +18,7 @@ from ..deps import Principal, require
 from ..models import Alert, AuditLog, ConnectorStatus, Endpoint, FeedItem, FeedStatus, Incident, SessionRow
 from ..schemas import ComponentHealth, DataSource, HealthOut, Kpi, OverviewOut, Series, TrendPoint
 
+log = logging.getLogger("cybersentinel.system")
 router = APIRouter(tags=["system"])
 
 # Components that are planned but not deployed yet are reported as such, so the dashboard is honest.
@@ -220,14 +222,15 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         incident_rows = [{"id": str(i.id), "title": i.title, "severity": i.severity, "status": i.status,
                           "created_at": i.created_at, "last_seen": i.last_seen, "asset": i.agent_name or i.src_ip,
                           "alert_count": i.alert_count}
-                         for i in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN))
+                         for i in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
+                                                                    Incident.handled_auto.is_(False))
                                              .order_by(case(incidents.SEVERITY_RANK, value=Incident.severity,
                                                             else_=0).desc(), Incident.last_seen.desc())
                                              .limit(8)).scalars()]
 
     kpis = [
-        Kpi(key="open_incidents", label="Open incidents", value=open_incidents,
-            hint="Level 12+ alerts and correlation rules" if open_incidents is not None else None),
+        Kpi(key="open_incidents", label="Incidents needing action", value=open_incidents,
+            hint="Open, not handled automatically" if open_incidents is not None else None),
         Kpi(key="alerts_24h", label="Alerts (24 h)", value=alerts_24h,
             hint="Wazuh alerts at or above the configured rule level" if alerts_24h is not None else None),
         Kpi(key="critical", label="Critical alerts (24 h)", value=critical_24h,
@@ -240,6 +243,14 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
             hint="Wrong passwords, codes and denied actions on this console"),
         Kpi(key="sessions", label="Active analyst sessions", value=sessions),
     ]
+    origins, map_meta = [], None
+    if "incidents.read" in p.permissions:
+        try:
+            with db.begin_nested():
+                m = attack_map.build(db, now)
+            origins, map_meta = m.pop("countries"), m
+        except SQLAlchemyError:
+            log.exception("attack map not built")
     ok = _db_ok(db)
     health = [ComponentHealth(name="API", status="ok"), ComponentHealth(name="Database", status="ok" if ok else "down")]
     health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
@@ -263,7 +274,7 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         incidents_visible="incidents.read" in p.permissions,
         incidents=incident_rows, severity=severity, alert_trend=trend, top_assets=top_assets, recent_alerts=recent,
         suppressed_24h=suppressed_24h,
-        threat_origins=[], sites=site_marker(),
+        threat_origins=origins, attack_map=map_meta, sites=site_marker(),
         threat_feed=[{"title": f.title, "source": "CISA KEV" if f.source == "cisa_kev" else "NVD",
                       "severity": f.severity, "exploited": f.exploited, "published_at": f.published_at,
                       "url": f.url, "id": f.external_id} for f in feed_rows],

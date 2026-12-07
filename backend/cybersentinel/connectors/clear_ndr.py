@@ -11,6 +11,7 @@ Run:  python -m cybersentinel.connectors.clear_ndr            (loop)
 
 import json
 import logging
+import re
 import sys
 import urllib.parse
 from datetime import UTC, datetime, timedelta
@@ -21,15 +22,27 @@ from sqlalchemy.orm import Session
 from ..feeds import clean
 from ..models import ConnectorStatus
 from . import lan
-from .wazuh import PinError, PinnedClient
+from .wazuh import NotJson, PinError, PinnedClient
 
 log = logging.getLogger("cybersentinel.connectors.clear_ndr")
 NAME = "clear_ndr"
 PAGE = 100
 MAX_PAGES = 20            # per pass (2,000 alerts a minute); the next pass continues from the last one
 MAX_RAW = 16 * 1024
-BACKFILL = timedelta(hours=1)
-PATH = "/rest/rules/es/alerts_tail/"
+BACKFILL = timedelta(hours=24)  # first run reads the last day
+SLICE_MS = 15 * 60 * 1000       # windows small enough to stay under the API's 10,000-result paging limit
+OVERLAP_MS = 5 * 60 * 1000      # re-read the last 5 minutes each pass (late-indexed alerts); duplicates are ignored
+MAX_SLICES = 40                 # per pass; a backlog continues on the next pass
+MAX_DOCS = 20000
+API = "/rest/"
+ALERTS = "rules/es/alerts_tail/"
+
+
+def api_base(value: Any) -> str:
+    """The API path prefix: /rest/ by default; another path only when a proxy in front (SSO) needs one."""
+    v = str(value or "").strip()
+    v = "/" + v.strip("/") + "/" if v.strip("/") else API
+    return v if re.fullmatch(r"(/[A-Za-z0-9_.-]+)+/", v) and ".." not in v else API
 
 
 def _ts(doc: dict) -> datetime | None:
@@ -99,30 +112,83 @@ def normalise(doc: dict, max_severity: int = 2) -> dict | None:
     }
 
 
-def _get(c: PinnedClient, token: str, params: dict) -> dict:
-    status, body = c.request("GET", f"{PATH}?{urllib.parse.urlencode(params)}", {"Authorization": f"Token {token}"})
+HEADERS = {"Accept": "application/json", "Content-Type": "application/json"}   # Content-Type: the API asks for it
+
+
+def _explain(e: NotJson, path: str) -> str:
+    """What a non-JSON answer from Clear NDR most likely means, with the answer itself so it can be checked."""
+    loc = e.location.lower()
+    if 300 <= e.status < 400 and ("login" in loc or "accounts" in loc):
+        why = ("Clear NDR sent the request to its login page, so the API token was not accepted: create the token "
+               "again (account settings, Edit Token, Regenerate) and paste the whole value")
+    elif e.status in (401, 403):
+        why = "Clear NDR refused the API token: check the token and that its user may view events"
+    elif e.html and e.status == 200 and "login" in (e.title + e.snippet).lower():
+        why = "Clear NDR answered with its login page, so the API token was not accepted"
+    elif e.html and e.status == 200:
+        why = (f"Clear NDR answered {path} with a web page instead of the API: this address may serve the web "
+               "interface but not the REST API, or a proxy in front of it rewrites the path")
+    elif e.status >= 500:
+        why = f"Clear NDR had an internal error on {path} (its Elasticsearch may be down or still starting)"
+    else:
+        why = f"Clear NDR did not answer {path} with data"
+    return f"{why}. Answer: {e}"
+
+
+def _get(c: PinnedClient, token: str, params: dict, base: str = API) -> dict:
+    path = base + ALERTS
+    try:
+        status, body = c.request("GET", f"{path}?{urllib.parse.urlencode(params)}",
+                                 {**HEADERS, "Authorization": f"Token {token}"})
+    except NotJson as e:
+        raise RuntimeError(_explain(e, path)) from None
     if status in (401, 403):
         raise PermissionError(f"Clear NDR refused the API token ({status}): check the token and that its user may "
                               "view events")
     if status == 404:
-        raise RuntimeError("this Clear NDR has no alert API at /rest/rules/es/alerts_tail/")
+        raise RuntimeError(f"this Clear NDR has no alert API at {path}")
     if status != 200 or not isinstance(body, dict):
-        raise RuntimeError(f"Clear NDR answered {status}")
+        what = type(body).__name__ if body is not None else "an empty body"
+        raise RuntimeError(f"Clear NDR answered HTTP {status} with {what}"
+                           f"{': ' + clean(json.dumps(body), 200) if body else ''}")
     return body
 
 
-def read_alerts(c: PinnedClient, token: str, since_ms: int) -> tuple[list[dict], int]:
-    """Alerts from since_ms, oldest first. Returns (documents, total in the window)."""
+def _probe_root(c: PinnedClient, token: str, base: str = API) -> str:
+    """After a failed alert read: does the API root answer with JSON? Tells a wrong path from a wrong token."""
+    try:
+        status, body = c.request("GET", base, {**HEADERS, "Authorization": f"Token {token}"})
+    except NotJson as e:
+        return f" Check of the API root {base}: {e}"
+    except (OSError, ValueError) as e:
+        return f" Check of the API root {base} failed: {str(e)[:150]}"
+    keys = ", ".join(list(body)[:8]) if isinstance(body, dict) else type(body).__name__
+    return f" Check of the API root {base}: HTTP {status}, JSON ({keys})."
+
+
+def read_alerts(c: PinnedClient, token: str, since_ms: int, base: str = API, until_ms: int | None = None,
+                max_pages: int = MAX_PAGES) -> tuple[list[dict], int, bool]:
+    """Alerts from since_ms to until_ms. Returns (documents, total in the window, whether the read stopped short)."""
     out: list[dict] = []
     total = 0
-    for page in range(1, MAX_PAGES + 1):
-        body = _get(c, token, {"from_date": since_ms, "page_size": PAGE, "page": page, "ordering": "@timestamp"})
+    params: dict[str, Any] = {"from_date": since_ms, "page_size": PAGE, "ordering": "@timestamp"}
+    if until_ms is not None:
+        params["to_date"] = until_ms
+    for page in range(1, max_pages + 1):
+        body = _get(c, token, {**params, "page": page}, base)
         total = int(body.get("count") or 0)
         rows = [r for r in body.get("results") or [] if isinstance(r, dict)]
         out += rows
-        if not body.get("next") or len(rows) < PAGE or page * PAGE >= 10000:
+        if not body.get("next") or len(rows) < PAGE:
+            return out, total, False
+        if page * PAGE >= 10000:
             break
-    return out, total
+    return out, total, True
+
+
+def _base(db: Session) -> str:
+    from .. import integrations
+    return api_base(integrations.settings(db, NAME).get("api_path"))
 
 
 def _max_severity(db: Session) -> int:
@@ -132,6 +198,8 @@ def _max_severity(db: Session) -> int:
 
 
 def poll(db: Session, creds: dict) -> dict:
+    """Read Clear NDR in 15-minute slices from the cursor to now (24 hours back on the first run), whatever order the
+    API returns them in; each pass re-reads the last minutes so alerts indexed late are not missed (stored once)."""
     targets = [x for x in lan.wanted(db, NAME) if x in lan.applied(db, NAME)]
     if not targets:
         raise RuntimeError("the firewall does not allow the Clear NDR address yet")
@@ -140,20 +208,42 @@ def poll(db: Session, creds: dict) -> dict:
         raise PermissionError("API token missing")
     ip, port = targets[0]
     c = lan.client(ip, port, creds)
+    base = _base(db)
     prev = db.get(ConnectorStatus, NAME)
-    cursor = ((prev.detail or {}).get("cursor") if prev else None) or \
-        int((datetime.now(UTC) - BACKFILL).timestamp() * 1000)
-    docs, total = read_alerts(c, token, int(cursor))
+    pd = (prev.detail or {}) if prev else {}
+    now = datetime.now(UTC)
+    now_ms = int(now.timestamp() * 1000)
+    start = now_ms - int(BACKFILL.total_seconds() * 1000)
+    cursor = int(pd.get("cursor") or start)
+    if not pd.get("backfilled"):
+        cursor = min(cursor, start)                      # once: the full day, also for installs that began with 1 hour
     sev = _max_severity(db)
-    rows = [r for r in (normalise(d, sev) for d in docs) if r]
-    new = lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
-    db.commit()
-    stamps = [t for t in (_ts(d) for d in docs) if t]
-    if stamps:
-        cursor = int(max(stamps).timestamp() * 1000)   # alerts at that very millisecond are read again, then ignored
+    read = new = slices = 0
+    short = int(pd.get("short_slices") or 0)
+    pos = max(start - int(timedelta(days=6).total_seconds() * 1000), cursor - OVERLAP_MS)
+    while pos < now_ms and slices < MAX_SLICES and read < MAX_DOCS:
+        end = min(now_ms, pos + SLICE_MS)
+        docs, _, stopped = read_alerts(c, token, pos, base, end, max_pages=100)
+        short += 1 if stopped else 0
+        rows = [r for r in (normalise(d, sev) for d in docs) if r]
+        new += lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))
+        db.commit()
+        read += len(docs)
+        slices += 1
+        pos = end
+    cursor = max(cursor, pos)
+    detail = {"new_alerts": new, "alerts_read": read, "cursor": cursor, "address": f"{ip}:{port}",
+              "backfilled": True, "short_slices": short,
+              "catching_up": cursor < now_ms - SLICE_MS, "severity_copied": sev,
+              "day_total": pd.get("day_total"), "day_total_at": pd.get("day_total_at")}
+    if not pd.get("day_total_at") or now_ms - int(pd["day_total_at"]) > 3600_000:
+        try:                                             # hourly: how many alerts Clear NDR itself holds for the day
+            body = _get(c, token, {"from_date": now_ms - 86400_000, "to_date": now_ms, "page_size": 1, "page": 1}, base)
+            detail.update(day_total=int(body.get("count") or 0), day_total_at=now_ms)
+        except (OSError, RuntimeError, ValueError) as e:
+            log.info("clear_ndr: day count failed: %s", e)
     lan.incidents_after(db, new)
-    return {"new_alerts": new, "alerts_read": len(docs), "alerts_in_window": total, "cursor": cursor,
-            "address": f"{ip}:{port}"}
+    return detail
 
 
 def connection_test(db: Session) -> tuple[bool, str, dict]:
@@ -170,10 +260,13 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     ip, port = targets[0]
     c = lan.client(ip, port, creds, timeout=15)
     since = int((datetime.now(UTC) - timedelta(hours=24)).timestamp() * 1000)
+    base = _base(db)
     try:
-        body = _get(c, creds["api_token"], {"from_date": since, "page_size": 1, "page": 1})
-    except (OSError, PinError, PermissionError, RuntimeError, ValueError) as e:
+        body = _get(c, creds["api_token"], {"from_date": since, "page_size": 1, "page": 1}, base)
+    except PinError as e:
         return False, str(e)[:480], extra
+    except (OSError, PermissionError, RuntimeError, ValueError) as e:
+        return False, (str(e)[:700] + _probe_root(c, creds["api_token"], base))[:1000], extra
     return True, (f"Connected to Clear NDR at {ip}:{port} read-only; {int(body.get('count') or 0):,} alerts in the "
                   "last 24 hours (all severities)."), extra
 

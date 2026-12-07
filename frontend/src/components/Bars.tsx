@@ -1,7 +1,7 @@
 // Horizontal bar list: one hue (magnitude only), the count is always printed as text.
 export interface Top { value: string; count: number }
 
-export function Bars({ label, rows, onPick }: { label: string; rows: Top[]; onPick?: (value: string) => void }) {
+export function Bars({ label, rows, onPick, fmt }: { label: string; rows: Top[]; onPick?: (value: string) => void; fmt?: (n: number) => string }) {
   const max = Math.max(1, ...rows.map((r) => r.count));
   return (
     <div>
@@ -11,7 +11,7 @@ export function Bars({ label, rows, onPick }: { label: string; rows: Top[]; onPi
           {rows.map((r) => (
             <li key={r.value} className={onPick ? "clickable" : undefined} onClick={onPick ? () => onPick(r.value) : undefined}>
               <span className="bar-label" title={r.value}>{r.value}</span>
-              <span className="bar-count">{r.count}</span>
+              <span className="bar-count">{fmt ? fmt(r.count) : r.count}</span>
               <span className="bar-track" aria-hidden="true"><span className="bar-fill" style={{ display: "block", width: `${(100 * r.count) / max}%` }} /></span>
             </li>
           ))}

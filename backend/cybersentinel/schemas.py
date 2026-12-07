@@ -172,7 +172,8 @@ class OverviewOut(BaseModel):
     top_assets: list[dict]             # most affected assets by alert count (24 h)
     recent_alerts: list[dict] = []     # latest Wazuh alerts, medium and above (module 2)
     suppressed_24h: int | None = None  # alerts hidden by suppressions in the last 24 h (still stored)
-    threat_origins: list[dict]         # {lat, lon, label, count} (module 3)
+    threat_origins: list[dict]         # by country: {code, n3, label, lat, lon, count, addresses, by} (attack_map.py)
+    attack_map: dict | None = None     # {hours, total, unknown} for the map legend
     sites: list[dict]                  # monitored sites {lat, lon, label} (configured with connectors)
     threat_feed: list[dict]            # latest intelligence items (module 4)
     console_activity: Series           # real: sign-ins per hour over 24 h from the audit log
@@ -232,6 +233,21 @@ class IncidentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     closed_at: datetime | None
+    verdict: str | None = None
+    verdict_confidence: int | None = None
+    verdict_reason: str | None = None
+    verdict_action: str | None = None
+    verdict_evidence: list = []
+    handled_auto: bool = False
+    handled_reason: str | None = None
+    verdict_score: int | None = None
+    ai_score: int | None = None
+    ai_agreement: str | None = None
+    ai_reasons: list = []
+    ai_needs_human: bool = False
+    ai_model: str | None = None
+    ai_at: datetime | None = None
+    risk: int | None = None
 
 
 class AiQuestionIn(In):

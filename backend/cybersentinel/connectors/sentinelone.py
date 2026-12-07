@@ -189,7 +189,10 @@ def agent_details(a: dict) -> dict:
             "pending_uninstall": bool(a.get("isPendingUninstall")), "uninstalled": bool(a.get("isUninstalled")),
             "infected": bool(a.get("infected")), "up_to_date": a.get("isUpToDate"),
             "network": clean(a.get("networkStatus"), 16).lower() or None,
-            "decommissioned": bool(a.get("isDecommissioned"))}
+            "decommissioned": bool(a.get("isDecommissioned")),
+            "last_user": clean(a.get("lastLoggedInUserName"), 128) or None,
+            "ips": sorted({clean(ip, 64) for n in (a.get("networkInterfaces") or []) if isinstance(n, dict)
+                           for ip in (n.get("inet") or []) if ip and ":" not in str(ip)})[:8]}
 
 
 def pull_agents(db: Session, base: str, token: str) -> int:

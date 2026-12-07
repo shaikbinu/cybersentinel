@@ -8,6 +8,7 @@ import pytest
 
 from cybersentinel import egress, incidents
 from cybersentinel.connectors import clear_ndr, fortigate, lan
+from cybersentinel.connectors.wazuh import NotJson
 from cybersentinel.models import Alert, AlertSuppression, AuditLog, ConnectorStatus, Integration
 
 from .test_ad import _next_code
@@ -130,23 +131,37 @@ def test_clear_ndr_poll_pages_and_cursor(db, monkeypatch):
     docs = [{"_id": f"d{i}", "@timestamp": (now - timedelta(seconds=300 - i)).isoformat(), "event_type": "alert",
              "src_ip": "10.0.0.5", "dest_ip": "203.0.113.5", "alert": {"signature": f"sig {i}", "signature_id": i, "severity": 1 + i % 3}}
             for i in range(150)]
+    old = [{"_id": "old", "@timestamp": (now - timedelta(hours=20)).isoformat(), "event_type": "alert",
+            "alert": {"signature": "yesterday", "signature_id": 9, "severity": 1}}]
+    ms = lambda d: int(datetime.fromisoformat(d["@timestamp"]).timestamp() * 1000)  # noqa: E731
 
     def route(path):
         q = dict(x.split("=", 1) for x in path.split("?", 1)[1].split("&"))
-        assert q["ordering"] == "%40timestamp"
+        if "ordering" in q:
+            assert q["ordering"] == "%40timestamp"
+        lo, hi = int(q["from_date"]), int(q["to_date"])
+        sel = [d for d in old + docs if lo <= ms(d) <= hi][::-1]           # newest first: order must not matter
         page, size = int(q["page"]), int(q["page_size"])
-        chunk = docs[(page - 1) * size: page * size]
-        return 200, {"count": len(docs), "next": "x" if page * size < len(docs) else None, "results": chunk}
+        chunk = sel[(page - 1) * size: page * size]
+        return 200, {"count": len(sel), "next": "x" if page * size < len(sel) else None, "results": chunk}
     dev = FakeDevice({"/rest/rules/es/alerts_tail/": route})
     monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: dev)
     d = clear_ndr.poll(db, {"api_token": "tok"})
-    assert d["alerts_read"] == 150 and d["new_alerts"] == 100                 # severity 1 and 2 kept, 3 left in Clear NDR
+    assert d["alerts_read"] == 1 and d["new_alerts"] == 1                    # 40 slices = the first 10 h of the day
+    assert d["catching_up"] and d["backfilled"]
     assert all(h["Authorization"] == "Token tok" for _, h in dev.calls)
-    assert d["cursor"] == int(datetime.fromisoformat(docs[-1]["@timestamp"]).timestamp() * 1000)
-    db.add(ConnectorStatus(name="clear_ndr", detail=d, last_success=now))
+    assert d["day_total"] == 151
+    for _ in range(5):
+        if not d["catching_up"]:
+            break
+        db.merge(ConnectorStatus(name="clear_ndr", detail=d, last_success=now))
+        db.commit()
+        d = clear_ndr.poll(db, {"api_token": "tok"})
+    assert not d["catching_up"] and db.query(Alert).filter(Alert.source == "clear_ndr").count() == 101
+    db.merge(ConnectorStatus(name="clear_ndr", detail=d, last_success=now))
     db.commit()
-    clear_ndr.poll(db, {"api_token": "tok"})
-    assert f"from_date={d['cursor']}" in dev.calls[-1][0]
+    d2 = clear_ndr.poll(db, {"api_token": "tok"})
+    assert d2["new_alerts"] == 0 and d2["alerts_read"] > 0                    # overlap re-read, nothing stored twice
 
 
 def test_cards_address_mfa_and_firewall(client, login_as, db, monkeypatch):
@@ -193,6 +208,45 @@ def test_connection_test_waits_for_firewall_and_certificate(db, monkeypatch):
         {"/rest/rules/es/alerts_tail/": lambda p: (200, {"count": 1234, "results": []})}))
     ok, msg, _ = clear_ndr.connection_test(db)
     assert ok and "1,234 alerts" in msg
+
+    page = b"<!DOCTYPE html><html><head><title>Clear NDR</title></head><body><div id=root></div></body></html>"
+
+    def html(p):
+        raise NotJson(200, "text/html; charset=utf-8", "", page)
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: FakeDevice(
+        {"/rest/rules/es/alerts_tail/": html, "/rest/": lambda p: (200, {"rules": "x", "appliances": "y"})}))
+    ok, msg, _ = clear_ndr.connection_test(db)
+    assert not ok and "web page instead of the API" in msg and 'HTTP 200' in msg and '"Clear NDR"' in msg
+    assert "API root /rest/: HTTP 200, JSON (rules, appliances)" in msg
+
+    def login(p):
+        raise NotJson(302, "text/html", "/accounts/login/?next=/rest/", b"")
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: FakeDevice(
+        {"/rest/": login}))
+    ok, msg, _ = clear_ndr.connection_test(db)
+    assert not ok and "login page" in msg and "redirect to /accounts/login/" in msg
+
+
+def test_clear_ndr_api_path_behind_sso(db, monkeypatch):
+    _setup(db, "clear_ndr", "172.16.30.169")
+    r = db.get(Integration, "clear_ndr")
+    r.settings = {**r.settings, "api_path": "cs-rest"}
+    db.commit()
+    monkeypatch.setattr("cybersentinel.vault.read_kv", lambda path: {"cert_172_16_30_169_443": "ab" * 32, "api_token": "t"})
+    monkeypatch.setattr(lan, "presented_fingerprint", lambda url, timeout=8: "ab" * 32)
+    dev = FakeDevice({"/cs-rest/rules/es/alerts_tail/": lambda p: (200, {"count": 5, "results": []})})
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: dev)
+    ok, msg, _ = clear_ndr.connection_test(db)
+    assert ok and "5 alerts" in msg, msg
+    assert dev.calls[0][0].startswith("/cs-rest/rules/es/alerts_tail/?")
+    assert clear_ndr.api_base("") == "/rest/" and clear_ndr.api_base("/a/../b/") == "/rest/"
+    assert clear_ndr.api_base("x y") == "/rest/" and clear_ndr.api_base("/cs-rest/") == "/cs-rest/"
+
+
+def test_not_json_error_text():
+    e = NotJson(502, "text/html", "", b"<html><title>502 Bad Gateway</title><body><h1>502 Bad Gateway</h1> nginx</body></html>")
+    assert e.html and e.title == "502 Bad Gateway" and "HTTP 502" in str(e) and "nginx" in str(e)
+    assert "empty body" in str(NotJson(200, "", "", b""))
 
 
 def test_suppression_per_source_and_incident_text(client, login_as, db):
@@ -351,3 +405,58 @@ def test_fortigate_snapshot_and_admin_events(db, client, login_as, monkeypatch):
     r = client.get("/api/v1/network/summary").json()
     assert r["devices"][0]["snapshot"]["health"]["memory"] == 41
     assert {a["rule_id"] for a in r["admin"]} == {"fgt-admin-login-ok", "fgt-config-change"}
+
+
+def test_summary_dashboard_ndr_panel(client, login_as, db):
+    now = datetime.now(UTC)
+    docs = [{"_id": f"n{i}", "@timestamp": (now - timedelta(minutes=i)).isoformat(), "event_type": "alert",
+             "src_ip": "172.16.9.95" if i % 2 else "203.0.113.7", "dest_ip": "198.51.100.4", "app_proto": "smb",
+             "alert": {"signature": "ET INFO SMB2 NT Create AndX Request For a .bat File" if i % 2 else "ET DNS Query for .to TLD",
+                       "signature_id": 2025707 + i % 2, "severity": 2, "category": "Potentially Bad Traffic"}}
+            for i in range(6)]
+    lan.store_alerts(db, [clear_ndr.normalise(d) for d in docs])
+    db.add(ConnectorStatus(name="clear_ndr", last_success=now, detail={"day_total": 10000, "severity_copied": 2,
+                                                                         "catching_up": True, "cursor": 1}))
+    db.commit()
+    login_as(["soc_analyst"])
+    r = client.get("/api/v1/network/summary").json()
+    n = r["ndr"]
+    assert n["categories"] == [{"value": "Potentially Bad Traffic", "count": 6}]
+    assert n["protocols"][0] == {"value": "smb", "count": 6} and n["destinations"][0]["value"] == "198.51.100.4"
+    assert [h["ip"] for h in n["hosts"]] == ["172.16.9.95"] and n["hosts"][0]["count"] == 3     # internal hosts only
+    assert n["coverage"]["day_total"] == 10000 and n["coverage"]["catching_up"]
+    assert sum(p["value"] for p in r["trend"]["clear_ndr"]["points"]) == 6 and len(r["trend"]["clear_ndr"]["points"]) == 24
+    assert set(r["kpis"]) >= {"vpn_failed", "web_blocked", "ips", "bad_sources"}
+    assert len(client.get("/api/v1/network/summary?hours=168").json()["trend"]["fortigate"]["points"]) == 28
+
+
+def test_ndr_findings_grouped_per_host(db, monkeypatch):
+    from cybersentinel import ndr_findings
+    from cybersentinel.routers.alerts import _findings
+    monkeypatch.setattr(ndr_findings, "dns_servers", lambda db: {"172.16.30.20"})
+    now = datetime.now(UTC)
+
+    def doc(i, src, dst, sig, proto="dns"):
+        return {"_id": f"f{i}", "@timestamp": (now - timedelta(minutes=i)).isoformat(), "event_type": "alert",
+                "src_ip": src, "dest_ip": dst, "app_proto": proto, "alert": {"signature": sig, "signature_id": 1000 + i,
+                                                                             "severity": 2}}
+    docs = [doc(1, "172.16.111.224", "172.16.30.20", "ET DYN_DNS DNS Query to DynDNS Domain *.ddns .net"),
+            doc(2, "172.16.111.224", "172.16.30.20", "ET DYN_DNS DNS Query to DynDNS Domain *.ddns .net"),
+            doc(3, "172.16.30.20", "8.8.8.8", "ET INFO DNS Query for TOR Hidden Domain .onion Accessible Via TOR"),
+            doc(4, "172.16.11.153", "172.16.9.60", "ET INFO SMB2 NT Create AndX Request For an Executable File", "smb"),
+            doc(5, "172.16.9.39", "172.16.30.20", "ET INFO SMB2 NT Create AndX Request For a .bat File", "smb"),
+            doc(6, "172.16.11.7", "8.8.8.8", "ET INFO OpenAI API Domain in DNS Lookup (api .openai .com)"),
+            doc(7, "203.0.113.9", "172.16.30.20", "ET DYN_DNS DNS Query to DynDNS Domain *.ddns .net"),
+            doc(8, "172.16.11.7", "8.8.8.8", "ET POLICY something unrelated")]
+    lan.store_alerts(db, [clear_ndr.normalise(d) for d in docs])
+    db.commit()
+    f = {(x["code"], x["subject"]): x for x in ndr_findings.findings(db)}
+    assert set(f) == {("NET-12", "172.16.111.224"), ("NET-11", "172.16.30.20"), ("NET-13", "172.16.11.153"),
+                      ("NET-15", "172.16.11.7")}                    # .bat only to the DC = logon script; public src skipped
+    assert f[("NET-12", "172.16.111.224")]["severity"] == "medium" and "2 alert(s)" in f[("NET-12", "172.16.111.224")]["title"]
+    assert f[("NET-11", "172.16.30.20")]["severity"] == "medium" and "DNS server" in f[("NET-11", "172.16.30.20")]["title"]
+    assert f[("NET-13", "172.16.11.153")]["severity"] == "medium" and "172.16.9.60" in f[("NET-13", "172.16.11.153")]["title"]
+    assert f[("NET-15", "172.16.11.7")]["severity"] == "low"
+    assert {x["code"] for x in _findings(db)} >= {"NET-11", "NET-12", "NET-13", "NET-15"}
+    assert ndr_findings.kind_of("ET INFO External IP Lookup Domain in DNS Lookup (ipinfo .io)") == "NET-14"
+    assert ndr_findings.kind_of("ET DNS Query for .to TLD") == "NET-16"

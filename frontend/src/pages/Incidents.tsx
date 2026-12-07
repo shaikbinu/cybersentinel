@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus } from "../api";
+import { api, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
@@ -12,9 +12,97 @@ const STATUS: Record<IncidentStatus, string> = {
   new: "New", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive",
 };
 const RULE: Record<string, string> = {
-  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
+  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts", lateral_movement: "Lateral movement (Clear NDR)",
 };
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
+export const VERDICT: Record<Verdict, { label: string; cls: string }> = {
+  confirmed: { label: "Confirmed malicious", cls: "bad" }, likely: { label: "Likely malicious", cls: "bad" },
+  check: { label: "Needs check", cls: "warn" }, patch: { label: "Patch needed", cls: "warn" }, expected: { label: "Expected / handled", cls: "good" },
+  false_positive: { label: "False positive", cls: "muted" },
+};
+
+function VerdictPill({ v }: { v?: Verdict | null }) {
+  if (!v) return <span className="pill muted">Not judged yet</span>;
+  return <span className={`pill verdict ${VERDICT[v].cls}`}>{VERDICT[v].label}</span>;
+}
+
+const AGREE = { agree: "agrees with the rules", higher: "thinks it is more serious than the rules", lower: "thinks it is less serious than the rules" };
+
+function riskCls(n?: number | null) {
+  return n == null ? "muted" : n >= 70 ? "bad" : n >= 50 ? "warn" : "good";
+}
+
+// Combined risk in the list: the higher of the rule risk and the AI score, with the AI score beside it
+function RiskCell({ i }: { i: Incident }) {
+  if (i.risk == null) return <span className="muted">–</span>;
+  const arrow = i.ai_agreement === "higher" ? "↑" : i.ai_agreement === "lower" ? "↓" : "";
+  return (
+    <span className="risk-cell">
+      <span className={`risk-num ${riskCls(i.risk)}`}>{i.risk}</span>
+      {i.ai_score != null && (
+        <span className="ai-chip" title={`AI score ${i.ai_score}/100: the local AI ${AGREE[i.ai_agreement ?? "agree"]}`}>
+          AI {i.ai_score}{arrow}{i.ai_needs_human ? " ⚑" : ""}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// The AI's second opinion: a score with reasons. It can only raise attention, never hide or close anything.
+function AiOpinion({ i }: { i: Incident }) {
+  if (!i.verdict) return null;
+  return (
+    <section className="ai-opinion" aria-label="AI risk score">
+      <div className="row-between">
+        <h3>AI risk score: {i.ai_score != null
+          ? <><span className={`risk-num ${riskCls(i.ai_score)}`}>{i.ai_score}</span><small className="muted"> / 100</small></>
+          : <small className="muted">not scored yet</small>}</h3>
+        <span className="small muted">Rule risk {i.verdict_score ?? "–"} · queue uses the higher: {i.risk ?? "–"}</span>
+      </div>
+      {i.ai_score != null && <>
+        <p>The local AI {AGREE[i.ai_agreement ?? "agree"]}{i.ai_needs_human ? " and asks for a person to look at it" : ""}.</p>
+        {i.ai_reasons && i.ai_reasons.length > 0 && <ul className="ai-reasons">{i.ai_reasons.map((r, n) => <li key={n}>{r}</li>)}</ul>}
+        <p className="muted small">Scored {i.ai_at ? ago(i.ai_at) : ""}{i.ai_model ? ` by ${i.ai_model}` : ""}, from the same alerts and the verdict evidence. Every request is in the AI audit trail.</p>
+      </>}
+      <p className="muted small">What the AI does here: it reads every incident and gives a second opinion. A score of 70 or more, or a request for a person, brings an automatically handled incident back to Needs action. It never closes, hides or lowers anything, and when AI is off the rules work on their own.</p>
+    </section>
+  );
+}
+
+// The verdict: decided by fixed rules from the evidence of every source (never by the AI), with what to do.
+function VerdictPanel({ i, write, onMoved }: { i: Incident; write: boolean; onMoved: () => void }) {
+  const [error, setError] = useState("");
+  const back = async () => {
+    try {
+      await api(`/incidents/${i.id}/needs-action`, { method: "POST" });
+      onMoved();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  if (!i.verdict) return null;
+  const mark = { against: "▲", for: "▽", neutral: "•" };
+  return (
+    <section className={`verdict-panel v-${i.verdict}`} aria-label="Verdict">
+      <div className="row-between">
+        <h3>Verdict: <VerdictPill v={i.verdict} /> {i.verdict_confidence ? <small className="muted">{i.verdict_confidence}% confidence</small> : null}</h3>
+        {i.handled_auto && write && <button className="ghost" onClick={() => void back()}>Move back to Needs action</button>}
+      </div>
+      {error && <p role="alert" className="error">{error}</p>}
+      {i.handled_auto && <p className="small"><strong>Handled automatically.</strong> It stays off the Needs action list and comes back on its own if new evidence changes the verdict.</p>}
+      <p>{i.verdict_reason}</p>
+      {i.verdict_action && <p><strong>What to do:</strong> {i.verdict_action}</p>}
+      {i.verdict_evidence && i.verdict_evidence.length > 0 && (
+        <ul className="verdict-evidence" aria-label="Verdict evidence">
+          {i.verdict_evidence.map((e, n) => (
+            <li key={n} className={`w-${e.weight}`}><span aria-hidden="true">{mark[e.weight] ?? "•"}</span> <strong>{e.source}:</strong> {e.text}</li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">▲ points to an attack, ▽ points away from one. Decided by fixed rules from the evidence of every connected source; the AI score below is a second opinion that can only raise attention.</p>
+    </section>
+  );
+}
 
 interface Rules { min_level: number; correlation: Record<string, string> }
 
@@ -134,6 +222,8 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
       <div className="panel-body">
         {error && <p role="alert" className="error">{error}</p>}
         {(i.code || i.subject) && <p className="muted">{[i.code, i.subject].filter(Boolean).join(" · ")}</p>}
+        <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
+        <AiOpinion i={i} />
         <Evidence d={d} />
         {d.about && (
           <section className="about-rule" aria-label="About this rule">
@@ -284,14 +374,17 @@ function Evidence({ d }: { d: IncidentDetail }) {
 export function Incidents() {
   const [params, setParams] = useSearchParams();
   const selected = Number(params.get("id")) || null;
-  const [state, setState] = useState("open");
+  const [state, setState] = useState("needs_action");
   const [rows, setRows] = useState<Incident[] | null>(null);
+  const [counts, setCounts] = useState<{ needs_action: number; handled: number } | null>(null);
   const [rules, setRules] = useState<Rules | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
-      setRows(await api<Incident[]>(`/incidents?state=${state}`));
+      const q = state === "needs_action" ? "state=open&queue=needs_action" : state === "handled" ? "state=open&queue=handled" : `state=${state}`;
+      setRows(await api<Incident[]>(`/incidents?${q}`));
+      api<{ needs_action: number; handled: number }>("/incidents/queue").then(setCounts).catch(() => undefined);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -314,12 +407,15 @@ export function Incidents() {
     <>
       <div className="row-between">
         <h1>Incidents</h1>
-        <label className="small">Show
-          <select value={state} onChange={(e) => setState(e.target.value)}>
-            <option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option>
-          </select>
-        </label>
       </div>
+      <div className="tabs" role="tablist" aria-label="Incident queue">
+        {([["needs_action", `Needs action${counts ? ` (${counts.needs_action})` : ""}`], ["handled", `Handled automatically${counts ? ` (${counts.handled})` : ""}`],
+          ["open", "All open"], ["closed", "Closed"], ["all", "All"]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={state === k} onClick={() => setState(k)}>{label}</button>
+        ))}
+      </div>
+      {state === "handled" && <p className="muted small">Incidents the rules judged expected or a false positive, each with the reason: blocked by the firewall with no other sign on the computer, internet attacks that failed, logins from a known site. Open one to see the evidence or move it back to Needs action.</p>}
+      {state === "needs_action" && counts && counts.handled > 0 && <p className="muted small">{counts.handled} more open incident(s) were handled automatically (see that tab).</p>}
       {rules && (
         <p className="muted small">
           Opened automatically by a single alert at Wazuh level {rules.min_level} or above, or by a correlation rule:{" "}
@@ -328,16 +424,19 @@ export function Incidents() {
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {rows && rows.length === 0 ? (
-        <p className="muted">{state === "open" ? "No open incidents." : "No incidents."}</p>
+        <p className="muted">{state === "needs_action" ? "Nothing needs action." : state === "open" ? "No open incidents." : "No incidents."}</p>
       ) : (
         <div className="table-wrap">
           <table aria-label="Incidents">
-            <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
+            <thead><tr><th>Severity</th><th title="The higher of the rule risk and the AI score, 0-100">Risk</th><th>Verdict</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
             <tbody>
               {rows?.map((i) => (
                 <tr key={i.id}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
-                  <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button></td>
+                  <td><RiskCell i={i} /></td>
+                  <td><VerdictPill v={i.verdict} /></td>
+                  <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button>
+                    {i.handled_auto && i.handled_reason ? <div className="small muted">{i.handled_reason}</div> : null}</td>
                   <td>{i.agent_name ?? i.src_ip ?? (i.rule === "spread" ? "Several hosts" : "")}</td>
                   <td>{i.alert_count}</td>
                   <td>{STATUS[i.status]}</td>

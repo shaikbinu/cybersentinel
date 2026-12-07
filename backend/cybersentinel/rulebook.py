@@ -42,6 +42,28 @@ THREATS = {
                ["Open the events below; check the internal host involved."]),
     "NET-04": ("Network detection (Clear NDR)", "A serious Suricata detection on the network sensor.",
                ["Check the source and destination hosts in the events below."]),
+    "NET-11": ("TOR hidden-service lookups (Clear NDR)", "A computer looked up .onion names: TOR software or malware "
+               "hiding its control server behind TOR.", ["Find and remove the program; scan the host."]),
+    "NET-12": ("Dynamic DNS lookups (Clear NDR)", "A computer keeps looking up dynamic DNS names, a common way for "
+               "malware and remote-access tools to find their control server.",
+               ["Find the program making the lookups; allow it only if it is a known business service."]),
+    "NET-13": ("Programs copied over file sharing (Clear NDR)", "A computer opened executables, scripts or DLLs on "
+               "other computers over SMB: software deployment, or an attacker spreading tools.",
+               ["Confirm with IT; if unexplained, isolate the host and investigate.",
+                "Block SMB between workstations on the firewall."]),
+    "NET-14": ("External IP address lookups (Clear NDR)", "A computer asked a web service for its public IP "
+               "address; malware does this, so do many normal programs.", ["Check the host if other findings exist."]),
+    "NET-15": ("AI service use (Clear NDR)", "A computer contacts AI services (for example the OpenAI API).",
+               ["Confirm the use is approved and that no confidential data is sent."]),
+    "NET-16": ("Abused top-level domains (Clear NDR)", "Lookups of domains under top-level domains that are widely "
+               "abused (.cc, .to, .icu ...).", ["Check the names; block them if they are not business sites."]),
+    "NET-17": ("Possible lateral movement (Clear NDR)", "An internal computer sent remote commands (encoded "
+               "PowerShell, PsExec, service control) or program files to other internal computers over the network: "
+               "how attackers and ransomware spread after the first computer.",
+               ["Check the source computer with SentinelOne now: processes that started the connections, and who "
+                "was logged on.",
+                "Ask IT whether this computer runs admin tools or software deployment to the listed computers.",
+                "If not explained: isolate the source computer and check the destination computers."]),
     "EP-01": ("Endpoint alert (Wazuh level 12+)", "A Wazuh rule at its highest levels fired on this host.",
               ["Read the alerts below; check the host's recent logins, processes and changes."]),
     "EP-02": ("Password spraying across hosts", "Sign-in failures from one address on three or more hosts.",

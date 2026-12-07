@@ -50,7 +50,8 @@ class Finding:
     subject: str | None = None
 
 
-RULE_CODES = {"known_bad_ip": "NET-01", "web_threat": "NET-02", "password_spray": "EP-02", "attack_chain": "EP-03",
+RULE_CODES = {"known_bad_ip": "NET-01", "web_threat": "NET-02", "lateral_movement": "NET-17",
+              "password_spray": "EP-02", "attack_chain": "EP-03",
               "spread": "EP-04", "cloud_spray": "ID-04"}
 HIGH_LEVEL_CODES = {"wazuh": "EP-01", "sentinelone": "EP-05", "fortigate": "NET-03", "clear_ndr": "NET-04",
                     "m365": "ID-05"}
@@ -110,13 +111,79 @@ def _password_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                         "within 30 minutes (possible password spraying or brute force).", alerts=rows)
 
 
+# Suricata signatures that describe normal-but-notable traffic: findings per host (ndr_findings), never part of an
+# attack chain on their own.
+INFO_SIGNATURES = ("ET INFO", "ET DNS", "ET DYN_DNS", "ET POLICY", "GPL INFO", "ET USER_AGENTS", "ET HUNTING")
+RESOLVERS: set[str] = set()     # internal DNS servers (domain controllers): they look up names for every client
+
+
+def host_key(a: Alert) -> str | None:
+    """The computer an alert is about. Endpoint sources name their agent; a network sensor (Clear NDR) names itself,
+    so its alerts belong to the internal address involved, and never to a DNS server relaying a client's lookup."""
+    if a.source != "clear_ndr":
+        return a.agent_name
+    raw = a.raw or {}
+    src, dst = a.src_ip, str(raw.get("dest_ip") or "") or None
+    if src and src in RESOLVERS and str(raw.get("app_proto") or "").lower() == "dns":
+        return None
+    if src and _private(src):
+        return src
+    if dst and _private(dst):
+        return dst
+    return None
+
+
+def _informational(a: Alert) -> bool:
+    return a.source == "clear_ndr" and (a.rule_description or "").upper().startswith(INFO_SIGNATURES)
+
+
+# Signatures that point at an attacker moving between computers. Strong ones open an incident on their own; DLL or
+# executable reads over SMB only when they reach 3+ computers other than the domain controllers (Group Policy and
+# logon scripts read those from the DCs all day).
+LATERAL_STRONG = ("powershell", "psexec", "remcom", "paexec", "wmiexec", "smbexec", "svcctl", "atsvc",
+                  "remote service", "impacket", "mimikatz", "dcsync", "drsuapi")
+LATERAL_WEAK = ("lateral movement", "executable file", "dll file", ".bat file")
+
+
+def _lateral(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
+    """Clear NDR: an internal computer pushing tools or commands to other internal computers over SMB/RPC (24 h)."""
+    since = now - timedelta(hours=24)
+    by_src: dict[str, list[Alert]] = defaultdict(list)
+    for a in alerts:
+        if a.source != "clear_ndr" or a.ts < since:
+            continue
+        s = (a.rule_description or "").lower()
+        dst = str((a.raw or {}).get("dest_ip") or "")
+        if (any(k in s for k in LATERAL_STRONG) or any(k in s for k in LATERAL_WEAK)) and a.src_ip \
+                and _private(a.src_ip) and _private(dst) and a.src_ip not in RESOLVERS:
+            by_src[a.src_ip].append(a)
+    for src, rows in by_src.items():
+        dsts = sorted({str((a.raw or {}).get("dest_ip")) for a in rows})
+        strong = sorted({a.rule_description for a in rows if any(k in (a.rule_description or "").lower()
+                                                                 for k in LATERAL_STRONG)})
+        others = [d for d in dsts if d not in RESOLVERS]
+        if not strong and len(others) < 3:
+            continue
+        sigs = Counter(a.rule_description for a in rows).most_common(4)
+        yield Finding(
+            rule="lateral_movement", key=f"lateral_movement:{src}", severity="high", src_ip=src, agent_name=src,
+            code="NET-17", subject=src,
+            title=f"Possible lateral movement from {src} to {', '.join(dsts[:3])}{'…' if len(dsts) > 3 else ''}",
+            summary=f"Clear NDR saw {src} send tools or commands to {len(dsts)} internal computer(s) "
+                    f"({', '.join(dsts[:6])}) in 24 hours: " + "; ".join(f"{t} ({c})" for t, c in sigs)
+                    + (". Includes remote command execution (PowerShell, PsExec or service control)." if strong
+                       else ". Program files copied to several computers."),
+            alerts=rows)
+
+
 def _attack_chain(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
     """Three or more different MITRE ATT&CK tactics on one host within an hour."""
     since = now - timedelta(hours=1)
     by_host: dict[str, list[Alert]] = defaultdict(list)
     for a in alerts:
-        if a.agent_name and a.ts >= since and a.mitre_tactics:
-            by_host[a.agent_name].append(a)
+        host = host_key(a)
+        if host and a.ts >= since and a.mitre_tactics and not _informational(a):
+            by_host[host].append(a)
     for host, rows in by_host.items():
         tactics = sorted({t for a in rows for t in a.mitre_tactics})
         if len(tactics) >= 3:
@@ -136,7 +203,7 @@ def _spread(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
         if a.level >= 10 and a.ts >= since:
             by_rule[a.rule_id].append(a)
     for rule_id, rows in by_rule.items():
-        hosts = sorted({a.agent_name for a in rows if a.agent_name})
+        hosts = sorted({h for a in rows if (h := host_key(a))})
         if len(hosts) >= 3:
             yield Finding(
                 rule="spread", key=f"spread:{rule_id}", severity="high",
@@ -452,6 +519,9 @@ CORRELATION_RULES = {
                      "sign-in, or any use of an emergency account"),
     "web_threat": ("An internal host and malicious web sites within an hour: any visit let through, 3+ different "
                    "blocked sites, or 20+ blocked requests to one site"),
+    "lateral_movement": ("Clear NDR, one internal computer within 24 hours: remote commands to other computers "
+                         "(encoded PowerShell, PsExec, service control) or program files copied to 3+ computers other "
+                         "than the domain controllers"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",
@@ -465,6 +535,7 @@ def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     out += list(_high_level([a for a in alerts if a.source != "sentinelone"], s.incident_min_level))
     # Every SentinelOne threat or detection-rule alert is a genuine EDR detection: it opens an incident (high at least)
     out += list(_high_level(edr, EDR_MIN_LEVEL))
+    out += list(_lateral(alerts, now))           # before the attack chain, so these alerts stay together
     for rule in (_password_spray, _attack_chain, _spread, _web_threat, _cloud_spray):
         out += list(rule(alerts, now))
     return out
@@ -667,6 +738,38 @@ def _reclassify_m365(db: Session, now: datetime) -> int:
     return closed
 
 
+def _split_sensor_incidents(db: Session, now: datetime) -> list[Alert]:
+    """Incidents that grouped Clear NDR alerts under the sensor's own name (before per-host correlation) mixed many
+    computers and the DNS servers. Close them with a note and release their alerts, so the per-host rules (lateral
+    movement, attack chain) claim the real signal in this same pass."""
+    released: list[Alert] = []
+    rules = ("attack_chain", "spread", "high_level")
+    for inc in db.execute(select(Incident).where(Incident.status.in_(OPEN), Incident.rule.in_(rules))).scalars():
+        if not inc.agent_name or _is_ip(inc.agent_name):
+            continue
+        rows = _linked(db, inc.id)
+        if not rows or {a.source for a in rows} != {"clear_ndr"}:
+            continue
+        db.execute(IncidentAlert.__table__.delete().where(IncidentAlert.incident_id == inc.id))
+        released += rows
+        inc.status, inc.closed_at, inc.updated_at, inc.alert_count = "false_positive", now, now, 0
+        inc.resolution = ("Grouped under the network sensor's name; its alerts were re-assigned to per-computer "
+                          "incidents (lateral movement, attack chain) and findings.")
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now, text=inc.resolution))
+        audit.record(db, "incident.split", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"alerts": len(rows), "sensor": inc.agent_name})
+    db.flush()
+    return released
+
+
+def _is_ip(v: str) -> bool:
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        return False
+
+
 def run(db: Session, now: datetime | None = None) -> dict:
     """Evaluate the recent alert window and open or extend incidents. Commits."""
     now = now or datetime.now(UTC)
@@ -676,7 +779,16 @@ def run(db: Session, now: datetime | None = None) -> dict:
     opened = extended = 0
     from .intel import Matcher
     matcher = Matcher.load(db)
+    from .ndr_findings import dns_servers
+    RESOLVERS.clear()
+    RESOLVERS.update(dns_servers(db))
     cleaned = consolidate(db, matcher, now)
+    released = _split_sensor_incidents(db, now)
+    if released:
+        cleaned["split_sensor_incidents"] = len(released)
+        seen = {a.id for a in alerts}
+        alerts += [a for a in released if a.id not in seen]
+        alerts.sort(key=lambda a: a.ts)
     # Per-account Microsoft 365 first, so its alerts stay together (an alert joins one incident)
     for f in [*m365_accounts(db, now), *findings(alerts, now, matcher)]:
         inc, created = _apply(db, f, now, matcher)
@@ -684,10 +796,19 @@ def run(db: Session, now: datetime | None = None) -> dict:
             opened += created
             extended += not created
     db.commit()
+    judged = {}
+    try:
+        from . import verdict
+        judged = verdict.refresh(db, now, force=bool(opened or extended))
+    except Exception as exc:  # noqa: BLE001 (a verdict failure must never stop incident creation)
+        db.rollback()
+        log.warning("verdicts failed: %s", exc)
     if opened or extended or cleaned:
-        log.info("incidents: %d opened, %d extended %s", opened, extended, cleaned)
-    return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned}
+        log.info("incidents: %d opened, %d extended %s %s", opened, extended, cleaned, judged)
+    return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned, **judged}
 
 
 def open_count(db: Session) -> int:
-    return db.execute(select(func.count()).select_from(Incident).where(Incident.status.in_(OPEN))).scalar_one()
+    """Open incidents that need action (not handled automatically)."""
+    return db.execute(select(func.count()).select_from(Incident).where(
+        Incident.status.in_(OPEN), Incident.handled_auto.is_(False))).scalar_one()

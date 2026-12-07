@@ -68,6 +68,8 @@ def _findings(db: Session) -> list[dict]:
     out += _edr_findings(db)
     out += _vuln_findings(db)
     out += _darkweb_findings(db)
+    from .. import ndr_findings
+    out += ndr_findings.findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 
@@ -202,7 +204,7 @@ def queue(status: str = Query("open", pattern="^(open|closed|all)$"),
     from .system import _grouped_alerts
     query = select(Incident)
     if status == "open":
-        query = query.where(Incident.status.in_(incidents.OPEN))
+        query = query.where(Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False))
     elif status == "closed":
         query = query.where(Incident.status.in_(incidents.CLOSED))
     rows = db.execute(query.order_by(Incident.last_seen.desc()).limit(500)).scalars().all()
