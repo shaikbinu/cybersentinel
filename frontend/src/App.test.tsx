@@ -358,17 +358,100 @@ describe("console", () => {
     expect(screen.getByLabelText("Filter")).toHaveValue("bob@corp.example");
   });
 
-  it("lists exposed accounts on Dark Web Monitoring", async () => {
+  it("shows exploited CVEs first on Vulnerabilities and expands hosts", async () => {
     const t = new Date(now).toISOString();
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/vulnerabilities/summary": () => ({ status: 200, body: {
+        status: { last_success: t, last_attempt: t, last_error: null, rows: 3 },
+        tiles: { cves: 2, critical: 1, high: 1, exploited: 1, ransomware: 1, hosts_affected: 2, hosts_with_exploited: 2, hosts_scanned: 2, wazuh_agents: 25, findings: 3 },
+        cves: [
+          { cve: "CVE-2024-3094", severity: "critical", score: 10, hosts: 2, packages: ["xz-utils"], published: null, description: "xz backdoor", reference: null, exploited: true, ransomware: true, kev_added: "2024-04-01", kev_due: "2024-04-22" },
+          { cve: "CVE-2025-2222", severity: "high", score: 7.5, hosts: 1, packages: ["curl"], published: null, description: null, reference: null, exploited: false, ransomware: false, kev_added: null, kev_due: null }],
+        hosts: [{ host: "srv-web", os: "Ubuntu 24.04", critical: 1, high: 1, medium: 0, low: 0, exploited: 1, total: 2 }] } }),
+      "GET /api/v1/vulnerabilities/cve/CVE-2024-3094": () => ({ status: 200, body: { hosts: [{ host: "srv-db", os: "Ubuntu", package: "xz-utils", version: "5.6.0", detected_at: t }] } }),
+    };
+    window.history.pushState({}, "", "/vulnerabilities");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Vulnerabilities" })).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Vulnerabilities by CVE" });
+    expect(table).toHaveTextContent("CVE-2024-3094");
+    expect(table).not.toHaveTextContent("CVE-2025-2222");
+    await userEvent.click(within(table).getByText("CVE-2024-3094"));
+    expect(await screen.findByRole("table", { name: "Hosts with CVE-2024-3094" })).toHaveTextContent("srv-db");
+    expect(screen.getByLabelText("Vulnerability summary")).toHaveTextContent("used by ransomware");
+  });
+
+  it("renders the printable dark web report for one account", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/identity/exposure": () => ({ status: 200, body: { checked: 1, exposed: 0, accounts: [] } }),
+      "GET /api/v1/darkweb/detail": () => ({ status: 200, body: { tiles: { for_sale: 0, leaks: 0 }, own_domains: ["corp.example"], domains: [], domain_events: [],
+        infections: [{ id: 1, account: "itsupport@corp.example", severity: "medium", infected_at: "2024-10-29T19:25:47Z", age_days: 770, machine: "DELL", os: "Windows 11 Pro",
+          malware_path: "C:\\Temp\\AB1.exe", antivirus: [], ip: null, corporate_logins: 0, personal_logins: 7, top_logins: [], m365_active: true, m365_last_signin: t, failed_signins_30d: 2, site: "", site_host: "" },
+          { id: 2, account: "other@corp.example", severity: "high", infected_at: t, age_days: 1, machine: "PC", os: null, malware_path: null, antivirus: [], ip: null,
+            corporate_logins: 1, personal_logins: 1, top_logins: [], m365_active: false, m365_last_signin: null, failed_signins_30d: 0, site: "", site_host: "" }] } }),
+    };
+    window.history.pushState({}, "", "/darkweb/report?account=itsupport%40corp.example");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Detailed findings" })).toBeInTheDocument();
+    expect(screen.getAllByText("itsupport@corp.example").length).toBeGreaterThan(0);
+    expect(screen.queryByText("other@corp.example")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print / save as PDF" })).toBeInTheDocument();
+  });
+
+  it("renders the security posture report with areas and priorities", async () => {
+    const t = new Date(now).toISOString();
+    const item = { kind: "finding", code: "VU-01", severity: "critical", title: "Actively exploited CVE-2024-3094 on 2 host(s)", subject: "CVE-2024-3094", steps: "Patch the package. Isolate the service.", seen: t, impact: "Exploited today.", area: "vulns", area_title: "Vulnerabilities and patching" };
+    const area = (key: string, title: string, monitored: boolean, items: unknown[]) => ({ key, title, weight: 15, monitored, sources: monitored ? ["wazuh_vulns"] : [], score: monitored ? 67 : null, grade: monitored ? "C" : null,
+      counts: { critical: items.length, high: 0, medium: 0, low: 0 }, incidents: 0, impact: `${title} impact`, items, more: 0 });
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/reports/posture": () => ({ status: 200, body: {
+        generated_at: t, organisation: ["corp.example"], overall: { score: 53, grade: "D", label: "Weak" }, totals: { critical: 1, high: 0, medium: 0, low: 0 }, open_incidents: 0,
+        areas: [area("vulns", "Vulnerabilities and patching", true, [item]), area("network", "Network and firewall", false, [])], priorities: [item],
+        monitoring: { alerts_30d: 1200, incidents_opened_30d: 3, incidents_closed_30d: 2, mean_hours_to_close: 5.5, agents: { wazuh: 25 }, areas_monitored: 1, areas: 2 },
+        method: { text: "Each open finding counts." }, soc: ["Attacks happen at night."] } }),
+    };
+    window.history.pushState({}, "", "/report/posture");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "What to fix first" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Rating by area" })).toHaveTextContent("not monitored");
+    expect(screen.getAllByText("Actively exploited CVE-2024-3094 on 2 host(s)").length).toBe(2);
+    expect(screen.getByText("Why regular SOC monitoring matters")).toBeInTheDocument();
+  });
+
+  it("lists exposed accounts on Dark Web Monitoring", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read", "connectors.manage"] } }),
       "GET /api/v1/identity/exposure": () => ({ status: 200, body: { checked: 40, exposed: 1, last_check: t, sources: ["XposedOrNot (free breach check)"], accounts: [
           { account: "carol@corp.example", severity: "high", first_seen: t, checked_at: t, latest: "2021", sources: ["xposedornot"],
             breaches: [{ name: "ExampleLeak", date: "2021", data: "Email addresses;Passwords", password_risk: "plaintext" }] }] } }),
     };
+    routes["GET /api/v1/darkweb/detail"] = () => ({ status: 200, body: {
+      tiles: { stolen_credentials: 2, accounts: 1, important: 1, for_sale: 1, leaks: 0, mentions: 0, latest_infection: t, machines: 1 },
+      accounts: [{ account: "dana@corp.example", subject: "dana@corp.example", severity: "critical", sites: ["portal.corp.example"], categories: ["own"], latest: t, machines: ["DESKTOP-1"], count: 1 }],
+      domains: [{ domain: "corp.example", employees: 3, users: 117, third_parties: 4, last_employee: t, last_user: t, employee_urls: [{ url: "https://portal.corp.example/login", count: 2 }],
+        user_urls: [], families: [{ name: "Lumma", count: 2 }], employee_passwords: { total: 3, too_weak: 1, weak: 0, medium: 0, strong: 2 }, antivirus: [], checked_at: t }],
+      own_domains: ["corp.example"], imports: [],
+      progress: [{ name: "hudsonrock", domains: ["corp.example"], addresses: 40, checked: 12, waiting: 28, checked_24h: 12, per_day: 1000, days_to_finish: 1, failed_signin_accounts: 3, last_check: t, enabled: true }],
+      infections: [{ id: 9, kind: "stealer_log", account: "itsupport@corp.example", site: "", site_host: "", category: "own", severity: "medium", infected_at: "2024-10-29T19:25:47Z",
+        machine: "DELL", ip: "2.49.***.**", venue: null, status: "email check", password_included: false, age_days: 770, os: "Windows 11 Pro", malware_path: "C:\\Users\\DELL\\AppData\\Local\\Temp\\AB1.exe",
+        antivirus: ["Windows Defender"], corporate_logins: 0, personal_logins: 7, top_logins: ["i********@corp.example"], top_passwords: ["N**********0"],
+        m365_last_signin: t, m365_active: true, failed_signins_30d: 2 }] } });
     window.history.pushState({}, "", "/darkweb");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Dark Web Monitoring" })).toBeInTheDocument();
+    expect(await screen.findByLabelText("Infostealer summary corp.example")).toHaveTextContent("Employee logins stolen3");
+    expect(await screen.findByRole("table", { name: "Stolen logins by account" })).toHaveTextContent("dana@corp.example");
+    expect(screen.getByLabelText("Import a report")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lookup progress")).toHaveTextContent("checked 12 of 40");
+    const comp = screen.getByRole("table", { name: "Compromised accounts" });
+    expect(comp).toHaveTextContent("itsupport@corp.example");
+    expect(comp).toHaveTextContent("770 d");
+    expect(screen.getByRole("table", { name: "Affected URLs corp.example" })).toHaveTextContent("https://portal.corp.example/login");
     const exposed = await screen.findByRole("table", { name: "Exposed accounts" });
     expect(exposed).toHaveTextContent("carol@corp.example");
     await userEvent.click(within(exposed).getByText("carol@corp.example"));

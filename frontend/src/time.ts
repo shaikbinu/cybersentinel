@@ -31,6 +31,10 @@ export function fmtDate(value: string | Date): string {
   return new Date(value).toLocaleDateString([], { timeZone: zone, weekday: "short", day: "numeric", month: "short" });
 }
 
+export function fmtDay(value: string | Date): string {
+  return new Date(value).toLocaleDateString([], { timeZone: zone, day: "numeric", month: "short", year: "numeric" });
+}
+
 export function fmtDateTime(value: string | Date): string {
   return new Date(value).toLocaleString([], { timeZone: zone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }

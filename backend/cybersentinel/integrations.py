@@ -191,6 +191,24 @@ CATALOGUE: tuple[Kind, ...] = (
          notes=("Only the domain name and the API key are sent.",
                 "Optional: XposedOrNot covers most of the same breaches for free.")),
 
+    Kind("hudsonrock", "Hudson Rock infostealer check (free, no key)", "Dark web and exposure",
+         "Computers infected by password-stealing malware (infostealers) that held logins of your domain: a daily "
+         "domain summary (employee and user credentials captured, newest infection, login pages, malware families) "
+         "and a check of each of your staff addresses (infection date, computer name, operating system, malware "
+         "location, antivirus). Uses Hudson Rock's free endpoints, which need no key.", True,
+         (Field("domains", "Your domains", help="Comma-separated, for example example.com. Only the domain name and "
+                "your own staff addresses are sent."),
+          Field("per_day", "Staff addresses checked per day", kind="int", required=False, min=1, max=1000,
+                default=1000, help="Each address is re-checked every 30 days. Order: accounts with failed "
+                "Microsoft 365 sign-ins, then administrators and accounts without MFA, then every user. At most "
+                "120 per hourly run, well within the service's limits."),
+          _interval(60)),
+         worker="cs-intel", addable=True, hosts=("cavalier.hudsonrock.com",), feed=True,
+         notes=("Free community endpoints of Hudson Rock (an infostealer intelligence company), no key or sign-up. "
+                "Sent: the domain name once a day and your own staff addresses one at a time, nothing else.",
+                "The free data is limited: no list of accounts for the domain, no site per stolen login, passwords "
+                "masked (and never stored here). An infected staff address is a finding on Alerts (DW-03).")),
+
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "

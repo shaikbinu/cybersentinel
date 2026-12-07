@@ -1,11 +1,12 @@
 """ORM models for the core and audit schemas (design section 18)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Integer,
@@ -238,6 +239,47 @@ class ExposedAccount(Base):
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class DarkwebImport(Base):
+    """A dark web / infostealer report loaded by an administrator (CSV or JSON)."""
+    __tablename__ = "darkweb_imports"
+    __table_args__ = {"schema": "events"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(200))
+    label: Mapped[str | None] = mapped_column(String(120))
+    imported_by: Mapped[str] = mapped_column(String(64))
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    rows: Mapped[int] = mapped_column(Integer, default=0)
+    accepted: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DarkwebRecord(Base):
+    """One dark web finding: stolen credential (infostealer), access for sale, leak or mention. No passwords."""
+    __tablename__ = "darkweb_records"
+    __table_args__ = {"schema": "events"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    source: Mapped[str] = mapped_column(String(64))
+    key: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(24))          # stealer_log | for_sale | breach | mention | domain_summary
+    account: Mapped[str] = mapped_column(String(256), default="")
+    site: Mapped[str] = mapped_column(String(500), default="")
+    site_host: Mapped[str] = mapped_column(String(255), default="")
+    category: Mapped[str] = mapped_column(String(16), default="other")   # own | m365 | remote | other
+    severity: Mapped[str] = mapped_column(String(16), default="medium")
+    infected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    machine: Mapped[str | None] = mapped_column(String(128))
+    ip: Mapped[str | None] = mapped_column(String(64))
+    venue: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str | None] = mapped_column(String(64))
+    password_included: Mapped[bool] = mapped_column(Boolean, default=False)
+    details: Mapped[dict] = mapped_column(JSONB, default=dict)
+    import_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("events.darkweb_imports.id",
+                                                                      ondelete="CASCADE"))
+    found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Endpoint(Base):
     __tablename__ = "endpoints"
     __table_args__ = {"schema": "assets"}
@@ -268,6 +310,41 @@ class AdComputer(Base):
     last_logon: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     is_dc: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Vulnerability(Base):
+    """A vulnerable package on one host (Wazuh vulnerability detector), replaced on every scan read."""
+    __tablename__ = "vulnerabilities"
+    __table_args__ = (UniqueConstraint("source", "agent_id", "cve", "package"), {"schema": "assets"})
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    host: Mapped[str] = mapped_column(String(128))
+    os: Mapped[str | None] = mapped_column(String(128))
+    cve: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(16))
+    score: Mapped[float | None] = mapped_column(REAL)
+    package: Mapped[str] = mapped_column(String(200), default="")
+    version: Mapped[str | None] = mapped_column(String(100))
+    published: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    detected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    description: Mapped[str | None] = mapped_column(String(500))
+    reference: Mapped[str | None] = mapped_column(String(500))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Kev(Base):
+    """CISA Known Exploited Vulnerabilities catalogue (all entries), for matching."""
+    __tablename__ = "kev"
+    __table_args__ = {"schema": "intel"}
+
+    cve: Mapped[str] = mapped_column(String(32), primary_key=True)
+    date_added: Mapped[date | None] = mapped_column(Date)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    ransomware: Mapped[bool] = mapped_column(Boolean, default=False)
+    product: Mapped[str | None] = mapped_column(String(200))
+    name: Mapped[str | None] = mapped_column(String(300))
 
 
 class ConnectorStatus(Base):

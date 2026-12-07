@@ -66,6 +66,8 @@ def _findings(db: Session) -> list[dict]:
                         "title": f.title, "steps": f.recommendation, "seen": a.finished_at, "link": "/ad"})
     out += _exposure_findings(db)
     out += _edr_findings(db)
+    out += _vuln_findings(db)
+    out += _darkweb_findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 
@@ -73,6 +75,86 @@ EXPOSURE_STEPS = ("Reset the password of this account now if it has not changed 
                   "account uses MFA. Ask the user whether they reused this password on other sites and change it "
                   "there too. Check its recent sign-ins on M365 Security for addresses or countries it does not "
                   "normally use.")
+
+
+STEALER_STEPS = ("Reset the password now and revoke the account's sign-in sessions (Entra ID: the user, Revoke "
+                 "sessions); remove MFA methods the user does not recognise. The computer that leaked it was infected "
+                 "with password-stealing malware (often a personal or home device): have it cleaned or reinstalled "
+                 "before it is used for work again, and change every password saved in its browser. Check sign-ins "
+                 "since the infection date.")
+
+
+def _darkweb_findings(db: Session) -> list[dict]:
+    """DW-03 credentials stolen by infostealer malware (per account for Microsoft 365, own sites and remote access;
+    other websites grouped), DW-04 access offered for sale, DW-06 employee computers infected (domain summary)."""
+
+    from .. import darkweb
+    from ..models import DarkwebRecord
+    out = []
+    other = []
+    for a in darkweb.by_account(db):
+        if not set(a["categories"]) & {"own", "m365", "remote"}:
+            other.append(a)
+            continue
+        when = f", infected {a['latest']:%d %b %Y}" if a["latest"] else ""
+        sites = ", ".join(a["sites"][:3]) + (" …" if len(a["sites"]) > 3 else "") if a["sites"] else \
+            "computer " + (", ".join(a["machines"][:2]) or "not named")
+        out.append({"code": "DW-03", "severity": a["severity"], "category": "Identity", "source": "Dark web monitoring",
+                    "subject": a["subject"], "title": f"Password of {a['subject']} stolen by infostealer malware "
+                    f"({sites}{when})", "steps": STEALER_STEPS, "seen": a["latest"], "link": "/darkweb"})
+    if other:
+        out.append({"code": "DW-03", "severity": "medium", "category": "Identity", "source": "Dark web monitoring",
+                    "subject": f"{len(other)} account(s)", "title": f"{len(other)} account(s) with passwords for other "
+                    "websites stolen by infostealer malware (reused passwords put work accounts at risk)",
+                    "steps": STEALER_STEPS, "seen": max((a["latest"] for a in other if a["latest"]), default=None),
+                    "link": "/darkweb"})
+    for r in db.execute(select(DarkwebRecord).where(DarkwebRecord.kind == "for_sale")).scalars():
+        subject = r.account or r.site_host
+        out.append({"code": "DW-04", "severity": r.severity, "category": "Identity", "source": "Dark web monitoring",
+                    "subject": subject, "title": f"Access to {subject} offered for sale"
+                    + (f" on {r.venue}" if r.venue else ""),
+                    "steps": "Treat the related accounts as compromised: reset passwords, revoke sessions, check the "
+                             "infected computer and recent sign-ins.", "seen": r.infected_at or r.found_at,
+                    "link": "/darkweb"})
+    for e in darkweb.domain_events(db):
+        if e["who"] != "employee" or e["likely_account"]:
+            continue        # a named staff infection on the same day is already a DW-03 finding
+        out.append({"code": "DW-06", "severity": e["severity"], "category": "Identity", "source": "Dark web monitoring",
+                    "subject": e["domain"],
+                    "title": f"Employee login of {e['domain']} captured by infostealer malware on "
+                             f"{e['infected_at']:%d %b %Y} ({', '.join(e['urls'][:2]) or 'site not given'}); the free "
+                             "service does not name the account",
+                    "steps": "Get the account from a full infostealer report (import it on Dark Web Monitoring) or "
+                             "the paid service; until then, check sign-ins to the listed site around that date.",
+                    "seen": e["infected_at"], "link": "/darkweb"})
+    return out
+
+
+def _vuln_findings(db: Session) -> list[dict]:
+    """VU-01: a CVE that attackers use (CISA KEV) on our hosts; VU-02: critical CVEs, grouped."""
+    from .. import vulns
+    out = []
+    cves = vulns.by_cve(db)
+    for c in cves:
+        if not c["exploited"]:
+            continue
+        sev = "critical" if c["ransomware"] or c["severity"] == "critical" else "high"
+        out.append({"code": "VU-01", "severity": sev, "category": "Vulnerability", "source": "Wazuh vulnerabilities",
+                    "subject": c["cve"], "title": f"Actively exploited {c['cve']} on {c['hosts']} host(s)"
+                    + (f" ({', '.join(c['packages'][:2])})" if c["packages"] else "")
+                    + (", used by ransomware" if c["ransomware"] else ""),
+                    "steps": "Patch or update the affected package on every listed host first; CISA requires a fix "
+                             "by its due date for a reason. If a patch is not possible, isolate the service.",
+                    "seen": None, "link": "/vulnerabilities"})
+    crit = [c for c in cves if not c["exploited"] and c["severity"] == "critical"]
+    if crit:
+        out.append({"code": "VU-02", "severity": "high", "category": "Vulnerability", "source": "Wazuh vulnerabilities",
+                    "subject": f"{len(crit)} CVE(s)",
+                    "title": f"{len(crit)} critical vulnerabilities (not known to be exploited), "
+                             f"{sum(c['hosts'] for c in crit)} host findings",
+                    "steps": "Apply the latest updates on the affected hosts (Vulnerabilities page, by host).",
+                    "seen": None, "link": "/vulnerabilities"})
+    return out
 
 
 def _edr_findings(db: Session) -> list[dict]:

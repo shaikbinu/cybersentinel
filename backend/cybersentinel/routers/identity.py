@@ -157,6 +157,22 @@ def failed_signins(request: Request, days: int = Query(7, ge=1, le=30), fmt: str
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+def _infostealer(db: Session) -> list[dict]:
+    """Accounts whose address was found on a computer infected by password-stealing malware (Dark Web Monitoring)."""
+    from .. import darkweb
+    rows = darkweb.infections(db)
+    per: dict[str, dict] = {}
+    for r in rows:
+        a = per.setdefault(r["account"], {"account": r["account"], "severity": r["severity"], "infections": 0,
+                                          "latest": r["infected_at"], "machines": [], "m365_active": r["m365_active"],
+                                          "failed_signins_30d": r["failed_signins_30d"]})
+        a["infections"] += 1
+        if r["machine"] and r["machine"] not in a["machines"]:
+            a["machines"].append(r["machine"])
+    rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+    return sorted(per.values(), key=lambda a: (-rank.get(a["severity"], 0), a["account"]))[:500]
+
+
 @router.get("/summary")
 def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("assessments.read")),
             db: Session = Depends(get_db)):
@@ -187,6 +203,7 @@ def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("a
         "dashboard": _dashboard(db, since, days, list(fails), posture),
         "activity": {k: v for k, v in (d.get("activity") or {}).items() if k != "domains"},
         "mail_share": _mail_share(db, base),
+        "infostealer": _infostealer(db),
         "failed_signins": {"total": len(fails), "addresses": len({a.src_ip for a in fails if a.src_ip}),
                            "accounts": len({str((a.raw or {}).get("user")).lower() for a in fails}),
                            "top_countries": [{"value": c, "count": n} for c, n in countries.most_common(8)],

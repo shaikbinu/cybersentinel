@@ -79,3 +79,50 @@ def test_missing_permission(monkeypatch):
         assert "ActivityFeed.Read" in str(e)
     else:
         raise AssertionError("expected NotPermitted")
+
+
+def test_microsoft_unavailable_is_retried_with_its_error_shown(monkeypatch):
+    body = json.dumps({"error": {"code": "AF50000", "message": "An internal server error occurred. Retry the request."}}).encode()
+    calls = []
+
+    def fake(method, url, headers=None, body_=None, max_bytes=0):
+        calls.append((method, url))
+        return 503, body, {}
+    monkeypatch.setattr(act, "http_with_headers", lambda m, u, h=None, b=None, **k: fake(m, u, h, b))
+    try:
+        act.poll("tok", "tid", {}, OWN)
+    except act.Unavailable as e:
+        assert "503" in str(e) and "AF50000" in str(e)
+    else:
+        raise AssertionError("expected Unavailable")
+    # the list call failed, but starting both subscriptions was still tried
+    assert sum(1 for m, u in calls if m == "POST" and "subscriptions/start" in u) == 2
+
+
+def test_one_content_type_failing_does_not_stop_the_other(monkeypatch):
+    def fake(method, url, headers=None, body=None, max_bytes=0):
+        if url.endswith("subscriptions/list"):
+            return 200, json.dumps([{"contentType": c, "status": "enabled"} for c in act.CONTENT_TYPES]).encode(), {}
+        if "Audit.Exchange" in url:
+            return 503, b"", {}
+        return 200, b"[]", {}
+    monkeypatch.setattr(act, "http_with_headers", fake)
+    rows, info = act.poll("tok", "tid", {}, OWN)
+    assert info["events"] == {"Audit.Exchange": 0, "Audit.SharePoint": 0} and "503" in info["problems"]["Audit.Exchange"]
+
+
+def test_slices_keep_progress_when_microsoft_times_out(monkeypatch):
+    now = datetime(2026, 12, 6, 12, tzinfo=UTC)
+    seen = []
+
+    def fake(method, url, headers=None, body=None, max_bytes=0):
+        if url.endswith("subscriptions/list"):
+            return 200, json.dumps([{"contentType": "Audit.Exchange", "status": "enabled"}]).encode(), {}
+        if "subscriptions/start" in url:
+            return 200, b"{}", {}
+        seen.append(url)
+        return (504, b"", {}) if len(seen) == 3 else (200, b"[]", {})
+    monkeypatch.setattr(act, "http_with_headers", fake)
+    cur = {"Audit.Exchange": (now - timedelta(hours=5)).isoformat()}
+    rows, info = act.poll("tok", "tid", cur, OWN, now)
+    assert "504" in info["problems"]["Audit.Exchange"] and cur["Audit.Exchange"] == (now - timedelta(hours=3)).isoformat()

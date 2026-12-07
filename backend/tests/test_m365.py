@@ -435,3 +435,20 @@ def test_alerts_queue_threats_findings_and_detail(db, client, login_as):
     assert len(dash["trend"]) == 7 and sum(d["failed"] for d in dash["trend"]) == 3 and dash["gaps"][0]["severity"] == "high"
     s = client.get("/api/v1/identity/summary").json()["analytics"]
     assert s["failed"] == 3 and s["top_users"][0]["account"] == "victim@corp.example" and s["top_users"][0]["failed_from"] == 3
+
+
+def test_mailbox_feed_backs_off_when_microsoft_is_unavailable(db, monkeypatch):
+    from cybersentinel.connectors import m365_activity as act
+    db.add(EgressHost(host="manage.office.com", status="approved", requested_by="t", requested_at=datetime.now(UTC)))
+    db.commit()
+    monkeypatch.setattr(m365, "_token_for", lambda *a, **k: "tok")
+    monkeypatch.setattr(act, "own_domains", lambda get: {"corp.example"})
+
+    def boom(*a, **k):
+        raise act.Unavailable("Microsoft answered 503 (AF50000: busy); will retry")
+    monkeypatch.setattr(act, "poll", boom)
+    first, _ = m365._activity(db, {}, {"tenant_id": "t"}, "g", {}, {})
+    assert first["state"] == "retrying" and first["fails"] == 1 and "AF50000" in first["message"]
+    second, _ = m365._activity(db, {}, {"tenant_id": "t"}, "g", {}, {"activity": first})
+    wait = datetime.fromisoformat(second["retry_at"]) - datetime.fromisoformat(second["at"])
+    assert second["fails"] == 2 and wait.total_seconds() == 600 and second["since"] == first["since"]

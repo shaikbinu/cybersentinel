@@ -57,7 +57,7 @@ export const NAV: NavGroup[] = [
   {
     title: "Exposure",
     items: [
-      { label: "Vulnerabilities", path: "/vulnerabilities", icon: "bug", anyOf: ASSESS, live: false, about: "Risk-ranked vulnerabilities with known-exploited flags" },
+      { label: "Vulnerabilities", path: "/vulnerabilities", icon: "bug", anyOf: ASSESS, live: true, about: "Risk-ranked vulnerabilities with known-exploited flags" },
       { label: "Attack Surface", path: "/attack-surface", icon: "globe", anyOf: ASSESS, live: false, about: "Internet-facing assets within the authorised scope" },
       { label: "Email Security", path: "/email", icon: "mail", anyOf: ASSESS, live: false, about: "SPF, DKIM, DMARC and mail threat posture" },
       { label: "Backup Security", path: "/backup", icon: "backup", anyOf: ASSESS, live: false, about: "Backup coverage, immutability and restore evidence" },

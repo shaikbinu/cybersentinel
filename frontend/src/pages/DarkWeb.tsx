@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import { ago, fmtDateTime } from "../time";
+import { Infostealer } from "./Infostealer";
 
 // Dark Web Monitoring: own email accounts found in public breach data and leaks traded on the dark web
 // (XposedOrNot free, Have I Been Pwned paid). Only the organisation's own addresses are ever sent.
@@ -110,9 +111,11 @@ export function DarkWeb() {
   return (
     <>
       <h1>Dark Web Monitoring</h1>
-      <p className="muted small">Your own email accounts in public data breaches and leaks traded on the dark web: which breach, when, which data and how exposed the password was. Accounts with a password exposed are findings on Alerts (DW-01, DW-02).</p>
+      <p className="muted small">Your own email accounts in public data breaches and leaks traded on the dark web: which breach, when, which data and how exposed the password was (findings DW-01, DW-02); logins stolen by infostealer malware and access offered for sale (DW-03, DW-04, DW-06).</p>
       {error && <p role="alert" className="error">{error}</p>}
       {e && <ExposureSection e={e} />}
+      <Infostealer />
+      <h2>Breach check coverage</h2>
       {e && e.sources.length > 0 && <Coverage e={e} />}
     </>
   );
