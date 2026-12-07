@@ -107,7 +107,7 @@ const pct = (n: number | null | undefined) => (n === null || n === undefined ? "
 
 interface Ndr {
   categories: Top[]; destinations: Top[]; protocols: Top[]; severity: Record<string, number>;
-  hosts: { ip: string; count: number; signatures: string[]; more: number }[];
+  hosts: { ip: string; count: number; signatures: string[]; more: number; dns_server?: boolean }[];
   coverage: { day_total: number | null; severity_copied: number | null; catching_up: boolean; cursor: number | null };
 }
 
@@ -325,6 +325,7 @@ export function Network() {
             <>
               <h2 className="section-title">Network detection (Clear NDR)</h2>
               <NdrCoverage n={data.ndr} copied={ndrTotal?.alerts ?? 0} />
+              <p className="small muted">Detections worth a look (TOR, dynamic DNS, programs copied over file sharing, IP lookups, AI services) are grouped into one finding per computer on <a href="/soc">Alerts, Findings</a> (codes NET-11 to NET-16) with what to do. Informational signatures do not open incidents.</p>
               <div className="grid-2">
                 <Panel title="Events over time">
                   <HourlyBars series={data.trend?.clear_ndr ?? null} empty="No Clear NDR alerts in the window." />
@@ -342,13 +343,14 @@ export function Network() {
                 </div>
               </Panel>
               <Panel title="Internal hosts and what they triggered">
+                {data.ndr.hosts.some((h) => h.dns_server) && <p className="small muted">Domain controllers are the network's DNS servers: they look up outside names on behalf of every client, so DNS alerts from them stand for their clients. The client's own query is listed under the client when the sensor sees it; the rest would need the DNS servers' query logs.</p>}
                 {data.ndr.hosts.length === 0 ? <p className="muted">No internal hosts in the window.</p> : (
                   <div className="table-wrap">
                     <table className="compact" aria-label="Internal hosts seen by Clear NDR">
                       <thead><tr><th>Host</th><th>Alerts</th><th>Signatures</th></tr></thead>
                       <tbody>
                         {data.ndr.hosts.map((h) => (
-                          <tr key={h.ip}><td className="mono">{h.ip}</td><td>{h.count.toLocaleString()}</td>
+                          <tr key={h.ip}><td className="mono">{h.ip}{h.dns_server ? <div className="small muted">DNS server (domain controller)</div> : null}</td><td>{h.count.toLocaleString()}</td>
                             <td className="small">{h.signatures.join("; ")}{h.more ? <span className="muted"> and {h.more} more</span> : null}</td></tr>
                         ))}
                       </tbody>

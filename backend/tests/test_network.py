@@ -428,3 +428,35 @@ def test_summary_dashboard_ndr_panel(client, login_as, db):
     assert sum(p["value"] for p in r["trend"]["clear_ndr"]["points"]) == 6 and len(r["trend"]["clear_ndr"]["points"]) == 24
     assert set(r["kpis"]) >= {"vpn_failed", "web_blocked", "ips", "bad_sources"}
     assert len(client.get("/api/v1/network/summary?hours=168").json()["trend"]["fortigate"]["points"]) == 28
+
+
+def test_ndr_findings_grouped_per_host(db, monkeypatch):
+    from cybersentinel import ndr_findings
+    from cybersentinel.routers.alerts import _findings
+    monkeypatch.setattr(ndr_findings, "dns_servers", lambda db: {"172.16.30.20"})
+    now = datetime.now(UTC)
+
+    def doc(i, src, dst, sig, proto="dns"):
+        return {"_id": f"f{i}", "@timestamp": (now - timedelta(minutes=i)).isoformat(), "event_type": "alert",
+                "src_ip": src, "dest_ip": dst, "app_proto": proto, "alert": {"signature": sig, "signature_id": 1000 + i,
+                                                                             "severity": 2}}
+    docs = [doc(1, "172.16.111.224", "172.16.30.20", "ET DYN_DNS DNS Query to DynDNS Domain *.ddns .net"),
+            doc(2, "172.16.111.224", "172.16.30.20", "ET DYN_DNS DNS Query to DynDNS Domain *.ddns .net"),
+            doc(3, "172.16.30.20", "8.8.8.8", "ET INFO DNS Query for TOR Hidden Domain .onion Accessible Via TOR"),
+            doc(4, "172.16.11.153", "172.16.9.60", "ET INFO SMB2 NT Create AndX Request For an Executable File", "smb"),
+            doc(5, "172.16.9.39", "172.16.30.20", "ET INFO SMB2 NT Create AndX Request For a .bat File", "smb"),
+            doc(6, "172.16.11.7", "8.8.8.8", "ET INFO OpenAI API Domain in DNS Lookup (api .openai .com)"),
+            doc(7, "203.0.113.9", "172.16.30.20", "ET DYN_DNS DNS Query to DynDNS Domain *.ddns .net"),
+            doc(8, "172.16.11.7", "8.8.8.8", "ET POLICY something unrelated")]
+    lan.store_alerts(db, [clear_ndr.normalise(d) for d in docs])
+    db.commit()
+    f = {(x["code"], x["subject"]): x for x in ndr_findings.findings(db)}
+    assert set(f) == {("NET-12", "172.16.111.224"), ("NET-11", "172.16.30.20"), ("NET-13", "172.16.11.153"),
+                      ("NET-15", "172.16.11.7")}                    # .bat only to the DC = logon script; public src skipped
+    assert f[("NET-12", "172.16.111.224")]["severity"] == "medium" and "2 alert(s)" in f[("NET-12", "172.16.111.224")]["title"]
+    assert f[("NET-11", "172.16.30.20")]["severity"] == "medium" and "DNS server" in f[("NET-11", "172.16.30.20")]["title"]
+    assert f[("NET-13", "172.16.11.153")]["severity"] == "medium" and "172.16.9.60" in f[("NET-13", "172.16.11.153")]["title"]
+    assert f[("NET-15", "172.16.11.7")]["severity"] == "low"
+    assert {x["code"] for x in _findings(db)} >= {"NET-11", "NET-12", "NET-13", "NET-15"}
+    assert ndr_findings.kind_of("ET INFO External IP Lookup Domain in DNS Lookup (ipinfo .io)") == "NET-14"
+    assert ndr_findings.kind_of("ET DNS Query for .to TLD") == "NET-16"

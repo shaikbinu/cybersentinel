@@ -118,13 +118,16 @@ def _ndr(db: Session, base: tuple) -> dict:
     cat = r["alert"]["category"].astext
     dst = r["dest_ip"].astext
     proto = func.coalesce(func.nullif(r["app_proto"].astext, "failed"), r["proto"].astext)
+    from ..ndr_findings import dns_servers
+    dns = dns_servers(db)
     hosts = []
     for ip, c, sigs in db.execute(select(Alert.src_ip, func.count(), func.array_agg(func.distinct(
             Alert.rule_description))).where(*b, Alert.src_ip.is_not(None)).group_by(Alert.src_ip)
             .order_by(func.count().desc()).limit(40)).all():
         if _private(ip):
             sigs = sorted(sigs or [])
-            hosts.append({"ip": ip, "count": c, "signatures": sigs[:5], "more": max(0, len(sigs) - 5)})
+            hosts.append({"ip": ip, "count": c, "signatures": sigs[:5], "more": max(0, len(sigs) - 5),
+                          "dns_server": ip in dns})
         if len(hosts) >= 12:
             break
     sev = dict(db.execute(select(Alert.severity, func.count()).where(*b).group_by(Alert.severity)).all())

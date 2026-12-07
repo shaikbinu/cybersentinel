@@ -68,6 +68,8 @@ def _findings(db: Session) -> list[dict]:
     out += _edr_findings(db)
     out += _vuln_findings(db)
     out += _darkweb_findings(db)
+    from .. import ndr_findings
+    out += ndr_findings.findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 
