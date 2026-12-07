@@ -87,7 +87,10 @@ export interface Health {
 export interface Kpi { key: string; label: string; value: number | null; hint?: string | null }
 export interface DataSource { key: string; name: string; kind: string; status: "connected" | "degraded" | "not_connected"; detail?: string | null }
 export interface Series { key: string; label: string; points: { ts: string; value: number }[] }
-export interface GeoPoint { lat: number; lon: number; label: string; count?: number }
+export interface GeoPoint {
+  lat: number; lon: number; label: string; count?: number;
+  code?: string; n3?: string; addresses?: number; by?: Record<string, number>;
+}
 export interface RecentAlert {
   id: number; ts: string; severity: string; level: number; rule: string; rule_id: string; agent: string | null; mitre: string[];
   count?: number; first_ts?: string;
@@ -104,6 +107,7 @@ export interface Overview {
   recent_alerts?: RecentAlert[];
   suppressed_24h?: number | null;
   threat_origins: GeoPoint[];
+  attack_map?: { hours: number; total: number; unknown: number } | null;
   sites: GeoPoint[];
   threat_feed: FeedEntry[];
   console_activity: Series;

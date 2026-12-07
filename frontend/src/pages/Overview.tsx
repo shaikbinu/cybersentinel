@@ -5,7 +5,7 @@ import { can, useAuth } from "../auth";
 import { HourlyBars, SeverityDonut } from "../components/Charts";
 import { Icon } from "../components/Icon";
 import { ThreatTicker } from "../components/ThreatTicker";
-import { WorldMap } from "../components/WorldMap";
+import { TopCountries, WorldMap, fmtCount } from "../components/WorldMap";
 import { ago, fmtDateTime, fmtTime } from "../time";
 
 function useWallMode() {
@@ -143,12 +143,26 @@ export function Overview() {
       </div>
 
       <div className="soc-grid">
-        <Panel title="Threat map" className="span-2 map-panel"
-          action={<span className="legend-inline"><span className="swatch origin" /> Threat origins <span className="swatch site" /> Monitored sites</span>}>
-          <WorldMap origins={data.threat_origins} sites={data.sites} />
-          {data.threat_origins.length === 0 && (
-            <div className="map-empty">Monitoring {data.sites[0]?.label ?? "this deployment"} · attack origins and paths appear once events flow</div>
-          )}
+        <Panel title={`Attack map · last ${data.attack_map?.hours ?? 24} h`} className="span-2 map-panel"
+          action={<span className="legend-inline"><span className="swatch origin" /> Attack sources <span className="swatch site" /> Your site
+            {data.attack_map ? <span className="muted"> · {fmtCount(data.attack_map.total)} events from {data.threat_origins.length} countries</span> : null}</span>}>
+          <div className="map-layout">
+            <div className="map-main">
+              <WorldMap origins={data.threat_origins} sites={data.sites} />
+              {data.threat_origins.length === 0 && (
+                <div className="map-empty">Monitoring {data.sites[0]?.label ?? "this deployment"} · no attacks from the internet recorded in the last 24 h</div>
+              )}
+            </div>
+            {data.threat_origins.length > 0 && (
+              <div className="map-side">
+                <h3 className="section-title">Top source countries</h3>
+                <TopCountries origins={data.threat_origins} />
+                <p className="muted small">VPN and firewall admin login failures, intrusion attempts, Microsoft 365 sign-ins, blocked traffic and alerts from internet addresses.
+                  {data.attack_map?.unknown ? ` ${fmtCount(data.attack_map.unknown)} event(s) with no known country.` : ""} Countries are looked up inside the platform; no address is sent out.{" "}
+                  <a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a></p>
+              </div>
+            )}
+          </div>
         </Panel>
 
         <div className="side-stack">

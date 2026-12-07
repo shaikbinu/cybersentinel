@@ -481,3 +481,18 @@ td.num-bar .bar-fill { height: 100%; background: var(--accent); border-radius: 0
 .ai-opinion { border: 1px dashed var(--line); border-radius: var(--radius); padding: 0.6rem 1rem; margin: 0 0 1rem; }
 .ai-opinion h3 { margin: 0.2rem 0; }
 .ai-reasons { margin: 0.3rem 0 0.4rem 1.1rem; padding: 0; font-size: 0.88rem; }
+.worldmap .land.hit { fill: var(--sev-critical); stroke: #f87171; stroke-opacity: 0.6; cursor: default; }
+.worldmap .land.hit:hover { stroke: #fff; stroke-opacity: 0.9; }
+.worldmap .attack-trail { fill: none; stroke: var(--sev-critical); stroke-opacity: 0.18; stroke-linecap: round; }
+.map-layout { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; }
+.map-main { position: relative; min-width: 0; }
+.map-side { padding: 0 0.5rem 0.4rem; }
+.map-side .section-title { margin: 0.2rem 0 0.4rem; }
+.top-countries { list-style: none; margin: 0 0 0.6rem; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem 1rem; }
+.top-countries li { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name num" "bar bar" "sub sub"; gap: 0.1rem 0.5rem; font-size: 0.85rem; }
+.top-countries .tc-name { grid-area: name; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-countries .tc-num { grid-area: num; font-variant-numeric: tabular-nums; font-weight: 600; }
+.top-countries .tc-bar { grid-area: bar; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.top-countries .tc-bar span { display: block; height: 100%; background: var(--sev-critical); border-radius: 2px; }
+.top-countries .tc-sub { grid-area: sub; font-size: 0.72rem; color: var(--muted); }
+@media (max-width: 900px) { .top-countries { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
