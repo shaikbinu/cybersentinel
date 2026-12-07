@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus } from "../api";
+import { api, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
@@ -15,6 +15,51 @@ const RULE: Record<string, string> = {
   high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts",
 };
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
+export const VERDICT: Record<Verdict, { label: string; cls: string }> = {
+  confirmed: { label: "Confirmed malicious", cls: "bad" }, likely: { label: "Likely malicious", cls: "bad" },
+  check: { label: "Needs check", cls: "warn" }, expected: { label: "Expected / handled", cls: "good" },
+  false_positive: { label: "False positive", cls: "muted" },
+};
+
+function VerdictPill({ v }: { v?: Verdict | null }) {
+  if (!v) return <span className="pill muted">Not judged yet</span>;
+  return <span className={`pill verdict ${VERDICT[v].cls}`}>{VERDICT[v].label}</span>;
+}
+
+// The verdict: decided by fixed rules from the evidence of every source (never by the AI), with what to do.
+function VerdictPanel({ i, write, onMoved }: { i: Incident; write: boolean; onMoved: () => void }) {
+  const [error, setError] = useState("");
+  const back = async () => {
+    try {
+      await api(`/incidents/${i.id}/needs-action`, { method: "POST" });
+      onMoved();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  if (!i.verdict) return null;
+  const mark = { against: "▲", for: "▽", neutral: "•" };
+  return (
+    <section className={`verdict-panel v-${i.verdict}`} aria-label="Verdict">
+      <div className="row-between">
+        <h3>Verdict: <VerdictPill v={i.verdict} /> {i.verdict_confidence ? <small className="muted">{i.verdict_confidence}% confidence</small> : null}</h3>
+        {i.handled_auto && write && <button className="ghost" onClick={() => void back()}>Move back to Needs action</button>}
+      </div>
+      {error && <p role="alert" className="error">{error}</p>}
+      {i.handled_auto && <p className="small"><strong>Handled automatically.</strong> It stays off the Needs action list and comes back on its own if new evidence changes the verdict.</p>}
+      <p>{i.verdict_reason}</p>
+      {i.verdict_action && <p><strong>What to do:</strong> {i.verdict_action}</p>}
+      {i.verdict_evidence && i.verdict_evidence.length > 0 && (
+        <ul className="verdict-evidence" aria-label="Verdict evidence">
+          {i.verdict_evidence.map((e, n) => (
+            <li key={n} className={`w-${e.weight}`}><span aria-hidden="true">{mark[e.weight] ?? "•"}</span> <strong>{e.source}:</strong> {e.text}</li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">▲ points to an attack, ▽ points away from one. Decided by fixed rules from the evidence of every connected source; the AI summary below only explains.</p>
+    </section>
+  );
+}
 
 interface Rules { min_level: number; correlation: Record<string, string> }
 
@@ -134,6 +179,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
       <div className="panel-body">
         {error && <p role="alert" className="error">{error}</p>}
         {(i.code || i.subject) && <p className="muted">{[i.code, i.subject].filter(Boolean).join(" · ")}</p>}
+        <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
         <Evidence d={d} />
         {d.about && (
           <section className="about-rule" aria-label="About this rule">
@@ -284,14 +330,17 @@ function Evidence({ d }: { d: IncidentDetail }) {
 export function Incidents() {
   const [params, setParams] = useSearchParams();
   const selected = Number(params.get("id")) || null;
-  const [state, setState] = useState("open");
+  const [state, setState] = useState("needs_action");
   const [rows, setRows] = useState<Incident[] | null>(null);
+  const [counts, setCounts] = useState<{ needs_action: number; handled: number } | null>(null);
   const [rules, setRules] = useState<Rules | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
-      setRows(await api<Incident[]>(`/incidents?state=${state}`));
+      const q = state === "needs_action" ? "state=open&queue=needs_action" : state === "handled" ? "state=open&queue=handled" : `state=${state}`;
+      setRows(await api<Incident[]>(`/incidents?${q}`));
+      api<{ needs_action: number; handled: number }>("/incidents/queue").then(setCounts).catch(() => undefined);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -314,12 +363,15 @@ export function Incidents() {
     <>
       <div className="row-between">
         <h1>Incidents</h1>
-        <label className="small">Show
-          <select value={state} onChange={(e) => setState(e.target.value)}>
-            <option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option>
-          </select>
-        </label>
       </div>
+      <div className="tabs" role="tablist" aria-label="Incident queue">
+        {([["needs_action", `Needs action${counts ? ` (${counts.needs_action})` : ""}`], ["handled", `Handled automatically${counts ? ` (${counts.handled})` : ""}`],
+          ["open", "All open"], ["closed", "Closed"], ["all", "All"]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={state === k} onClick={() => setState(k)}>{label}</button>
+        ))}
+      </div>
+      {state === "handled" && <p className="muted small">Incidents the rules judged expected or a false positive, each with the reason: blocked by the firewall with no other sign on the computer, internet attacks that failed, logins from a known site. Open one to see the evidence or move it back to Needs action.</p>}
+      {state === "needs_action" && counts && counts.handled > 0 && <p className="muted small">{counts.handled} more open incident(s) were handled automatically (see that tab).</p>}
       {rules && (
         <p className="muted small">
           Opened automatically by a single alert at Wazuh level {rules.min_level} or above, or by a correlation rule:{" "}
@@ -328,16 +380,18 @@ export function Incidents() {
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {rows && rows.length === 0 ? (
-        <p className="muted">{state === "open" ? "No open incidents." : "No incidents."}</p>
+        <p className="muted">{state === "needs_action" ? "Nothing needs action." : state === "open" ? "No open incidents." : "No incidents."}</p>
       ) : (
         <div className="table-wrap">
           <table aria-label="Incidents">
-            <thead><tr><th>Severity</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
+            <thead><tr><th>Severity</th><th>Verdict</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
             <tbody>
               {rows?.map((i) => (
                 <tr key={i.id}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
-                  <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button></td>
+                  <td><VerdictPill v={i.verdict} /></td>
+                  <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button>
+                    {i.handled_auto && i.handled_reason ? <div className="small muted">{i.handled_reason}</div> : null}</td>
                   <td>{i.agent_name ?? i.src_ip ?? (i.rule === "spread" ? "Several hosts" : "")}</td>
                   <td>{i.alert_count}</td>
                   <td>{STATUS[i.status]}</td>

@@ -232,6 +232,13 @@ class IncidentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     closed_at: datetime | None
+    verdict: str | None = None
+    verdict_confidence: int | None = None
+    verdict_reason: str | None = None
+    verdict_action: str | None = None
+    verdict_evidence: list = []
+    handled_auto: bool = False
+    handled_reason: str | None = None
 
 
 class AiQuestionIn(In):

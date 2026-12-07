@@ -220,14 +220,15 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
         incident_rows = [{"id": str(i.id), "title": i.title, "severity": i.severity, "status": i.status,
                           "created_at": i.created_at, "last_seen": i.last_seen, "asset": i.agent_name or i.src_ip,
                           "alert_count": i.alert_count}
-                         for i in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN))
+                         for i in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
+                                                                    Incident.handled_auto.is_(False))
                                              .order_by(case(incidents.SEVERITY_RANK, value=Incident.severity,
                                                             else_=0).desc(), Incident.last_seen.desc())
                                              .limit(8)).scalars()]
 
     kpis = [
-        Kpi(key="open_incidents", label="Open incidents", value=open_incidents,
-            hint="Level 12+ alerts and correlation rules" if open_incidents is not None else None),
+        Kpi(key="open_incidents", label="Incidents needing action", value=open_incidents,
+            hint="Open, not handled automatically" if open_incidents is not None else None),
         Kpi(key="alerts_24h", label="Alerts (24 h)", value=alerts_24h,
             hint="Wazuh alerts at or above the configured rule level" if alerts_24h is not None else None),
         Kpi(key="critical", label="Critical alerts (24 h)", value=critical_24h,

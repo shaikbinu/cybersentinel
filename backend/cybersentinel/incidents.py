@@ -110,13 +110,40 @@ def _password_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                         "within 30 minutes (possible password spraying or brute force).", alerts=rows)
 
 
+# Suricata signatures that describe normal-but-notable traffic: findings per host (ndr_findings), never part of an
+# attack chain on their own.
+INFO_SIGNATURES = ("ET INFO", "ET DNS", "ET DYN_DNS", "ET POLICY", "GPL INFO", "ET USER_AGENTS", "ET HUNTING")
+RESOLVERS: set[str] = set()     # internal DNS servers (domain controllers): they look up names for every client
+
+
+def host_key(a: Alert) -> str | None:
+    """The computer an alert is about. Endpoint sources name their agent; a network sensor (Clear NDR) names itself,
+    so its alerts belong to the internal address involved, and never to a DNS server relaying a client's lookup."""
+    if a.source != "clear_ndr":
+        return a.agent_name
+    raw = a.raw or {}
+    src, dst = a.src_ip, str(raw.get("dest_ip") or "") or None
+    if src and src in RESOLVERS and str(raw.get("app_proto") or "").lower() == "dns":
+        return None
+    if src and _private(src):
+        return src
+    if dst and _private(dst):
+        return dst
+    return None
+
+
+def _informational(a: Alert) -> bool:
+    return a.source == "clear_ndr" and (a.rule_description or "").upper().startswith(INFO_SIGNATURES)
+
+
 def _attack_chain(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
     """Three or more different MITRE ATT&CK tactics on one host within an hour."""
     since = now - timedelta(hours=1)
     by_host: dict[str, list[Alert]] = defaultdict(list)
     for a in alerts:
-        if a.agent_name and a.ts >= since and a.mitre_tactics:
-            by_host[a.agent_name].append(a)
+        host = host_key(a)
+        if host and a.ts >= since and a.mitre_tactics and not _informational(a):
+            by_host[host].append(a)
     for host, rows in by_host.items():
         tactics = sorted({t for a in rows for t in a.mitre_tactics})
         if len(tactics) >= 3:
@@ -136,7 +163,7 @@ def _spread(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
         if a.level >= 10 and a.ts >= since:
             by_rule[a.rule_id].append(a)
     for rule_id, rows in by_rule.items():
-        hosts = sorted({a.agent_name for a in rows if a.agent_name})
+        hosts = sorted({h for a in rows if (h := host_key(a))})
         if len(hosts) >= 3:
             yield Finding(
                 rule="spread", key=f"spread:{rule_id}", severity="high",
@@ -676,6 +703,9 @@ def run(db: Session, now: datetime | None = None) -> dict:
     opened = extended = 0
     from .intel import Matcher
     matcher = Matcher.load(db)
+    from .ndr_findings import dns_servers
+    RESOLVERS.clear()
+    RESOLVERS.update(dns_servers(db))
     cleaned = consolidate(db, matcher, now)
     # Per-account Microsoft 365 first, so its alerts stay together (an alert joins one incident)
     for f in [*m365_accounts(db, now), *findings(alerts, now, matcher)]:
@@ -684,10 +714,19 @@ def run(db: Session, now: datetime | None = None) -> dict:
             opened += created
             extended += not created
     db.commit()
+    judged = {}
+    try:
+        from . import verdict
+        judged = verdict.refresh(db, now, force=bool(opened or extended))
+    except Exception as exc:  # noqa: BLE001 (a verdict failure must never stop incident creation)
+        db.rollback()
+        log.warning("verdicts failed: %s", exc)
     if opened or extended or cleaned:
-        log.info("incidents: %d opened, %d extended %s", opened, extended, cleaned)
-    return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned}
+        log.info("incidents: %d opened, %d extended %s %s", opened, extended, cleaned, judged)
+    return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned, **judged}
 
 
 def open_count(db: Session) -> int:
-    return db.execute(select(func.count()).select_from(Incident).where(Incident.status.in_(OPEN))).scalar_one()
+    """Open incidents that need action (not handled automatically)."""
+    return db.execute(select(func.count()).select_from(Incident).where(
+        Incident.status.in_(OPEN), Incident.handled_auto.is_(False))).scalar_one()

@@ -39,9 +39,12 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 @router.get("", response_model=list[IncidentOut])
 def list_incidents(state: Literal["open", "closed", "all"] = "open",
                    severity: Literal["critical", "high", "medium", "low"] | None = None,
+                   queue: Literal["needs_action", "handled", "all"] = "all",
                    limit: int = Query(100, ge=1, le=500),
                    p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     q = select(Incident)
+    if queue != "all":
+        q = q.where(Incident.handled_auto.is_(queue == "handled"))
     if state == "open":
         q = q.where(Incident.status.in_(incidents.OPEN))
     elif state == "closed":
@@ -51,6 +54,30 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
     q = q.order_by(_SEV_ORDER.desc(), Incident.last_seen.desc()) if state == "open" \
         else q.order_by(Incident.last_seen.desc())
     return [_out(i) for i in db.execute(q.limit(limit)).scalars()]
+
+
+@router.get("/queue")
+def queue_counts(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """How many open incidents need action and how many were handled automatically, and by which verdict."""
+    from sqlalchemy import func
+    rows = db.execute(select(Incident.handled_auto, Incident.verdict, func.count()).where(
+        Incident.status.in_(incidents.OPEN)).group_by(Incident.handled_auto, Incident.verdict)).all()
+    return {"needs_action": sum(n for h, _, n in rows if not h), "handled": sum(n for h, _, n in rows if h),
+            "verdicts": {f"{'handled' if h else 'open'}:{v or 'none'}": n for h, v, n in rows}}
+
+
+@router.post("/{iid}/needs-action", response_model=IncidentOut)
+def move_to_needs_action(iid: int, request: Request, p: Principal = Depends(require("incidents.write")),
+                         db: Session = Depends(get_db)):
+    """A person disagrees with an automatic handling: back on the queue, and never handled automatically again."""
+    inc = _get(db, iid)
+    now = datetime.now(UTC)
+    inc.handled_auto, inc.handled_override, inc.updated_at = False, True, now
+    db.add(IncidentNote(incident_id=inc.id, author=p.user.username, kind="system", ts=now,
+                        text="Moved back to Needs action; it will not be handled automatically again."))
+    _audit(db, request, p, "incident.needs_action", iid, {"previous_reason": (inc.handled_reason or "")[:300]})
+    db.commit()
+    return _out(inc)
 
 
 @router.get("/rules")

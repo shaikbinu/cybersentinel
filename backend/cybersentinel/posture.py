@@ -98,7 +98,8 @@ def build(db: Session, now: datetime | None = None) -> dict:
     from .routers.alerts import _findings
     now = now or datetime.now(UTC)
     findings = _findings(db)
-    open_inc = db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN))).scalars().all()
+    open_inc = db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
+                                                 Incident.handled_auto.is_(False))).scalars().all()
     items = [{"kind": "finding", "code": f.get("code") or "", "severity": f["severity"], "title": f["title"],
               "subject": f.get("subject"), "steps": f.get("steps"), "seen": f.get("seen")} for f in findings]
     items += [{"kind": "incident", "code": i.code or "", "severity": i.severity, "title": i.title, "subject": i.subject,

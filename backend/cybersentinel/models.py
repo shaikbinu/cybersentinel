@@ -398,6 +398,16 @@ class Incident(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Verdict (verdict.py): confirmed / likely / check / expected / false_positive, with reason, evidence and action
+    verdict: Mapped[str | None] = mapped_column(String(24))
+    verdict_confidence: Mapped[int | None] = mapped_column(Integer)
+    verdict_reason: Mapped[str | None] = mapped_column(String(1000))
+    verdict_action: Mapped[str | None] = mapped_column(String(1000))
+    verdict_evidence: Mapped[list] = mapped_column(JSONB, default=list)
+    verdict_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handled_auto: Mapped[bool] = mapped_column(Boolean, default=False)       # off the "Needs action" queue
+    handled_reason: Mapped[str | None] = mapped_column(String(500))
+    handled_override: Mapped[bool] = mapped_column(Boolean, default=False)   # a person moved it back: never auto again
 
 
 class IncidentAlert(Base):

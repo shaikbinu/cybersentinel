@@ -462,3 +462,13 @@ td.num-bar .bar-track { display: inline-block; width: 70px; margin-right: 0.5rem
 td.num-bar .bar-track { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
 td.num-bar .bar-fill { height: 100%; background: var(--accent); border-radius: 0 3px 3px 0; }
 .bars li { grid-template-columns: minmax(0, 1fr) auto; }
+/* Incident verdicts */
+.pill.verdict { margin-left: 0; white-space: nowrap; }
+.verdict-panel { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: var(--radius); padding: 0.6rem 1rem; margin: 0.5rem 0 1rem; background: var(--panel-2); }
+.verdict-panel.v-confirmed, .verdict-panel.v-likely { border-left-color: var(--bad); }
+.verdict-panel.v-expected { border-left-color: var(--good, #3fb68b); }
+.verdict-panel.v-false_positive { border-left-color: var(--line); }
+.verdict-panel h3 { margin: 0.2rem 0; }
+.verdict-evidence { list-style: none; padding: 0; margin: 0.4rem 0; display: grid; gap: 0.25rem; font-size: 0.85rem; }
+.verdict-evidence .w-against span { color: var(--bad); }
+.verdict-evidence .w-for span { color: var(--good, #3fb68b); }

@@ -204,7 +204,7 @@ def queue(status: str = Query("open", pattern="^(open|closed|all)$"),
     from .system import _grouped_alerts
     query = select(Incident)
     if status == "open":
-        query = query.where(Incident.status.in_(incidents.OPEN))
+        query = query.where(Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False))
     elif status == "closed":
         query = query.where(Incident.status.in_(incidents.CLOSED))
     rows = db.execute(query.order_by(Incident.last_seen.desc()).limit(500)).scalars().all()

@@ -139,7 +139,11 @@ export interface Incident {
   code?: string | null; subject?: string | null; agent_name: string | null; src_ip: string | null; mitre_ids: string[]; alert_count: number;
   first_seen: string; last_seen: string; assignee: string | null; resolution: string | null;
   created_by: string; created_at: string; updated_at: string; closed_at: string | null;
+  verdict?: Verdict | null; verdict_confidence?: number | null; verdict_reason?: string | null; verdict_action?: string | null;
+  verdict_evidence?: { source: string; weight: "for" | "against" | "neutral"; text: string }[];
+  handled_auto?: boolean; handled_reason?: string | null;
 }
+export type Verdict = "confirmed" | "likely" | "check" | "expected" | "false_positive";
 export interface IncidentDetail {
   incident: Incident;
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
