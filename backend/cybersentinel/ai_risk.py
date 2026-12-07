@@ -112,8 +112,10 @@ def parse(raw: str) -> dict | None:
     reasons = [str(r).strip()[:300] for r in d.get("reasons") or [] if str(r).strip()][:4]
     out = {"score": score, "agreement": agreement if agreement in ("agree", "higher", "lower") else "agree",
            "needs_human": bool(d.get("needs_human")), "reasons": reasons}
-    if str(d.get("what_happened") or "").strip():
-        out["summary"] = {k: d.get(k) for k in SUMMARY_KEYS}
+    # the model answers flat; the stored (rendered) answer keeps the briefing under "summary"
+    brief = d["summary"] if isinstance(d.get("summary"), dict) else d
+    if str(brief.get("what_happened") or "").strip():
+        out["summary"] = {k: brief.get(k) for k in SUMMARY_KEYS}
     proposal = str(d.get("proposal") or "none").lower()
     if proposal in PROPOSALS and proposal != "none":
         out["proposal"] = proposal

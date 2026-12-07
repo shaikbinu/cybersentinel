@@ -338,6 +338,8 @@ def test_proposal_guardrails():
     assert ai_risk.allowed(inc(status="investigating"), esc) is None
     assert "proposal" not in ai_risk.parse(json.dumps(TRIAGE | {"proposal": "delete_host"}))
     assert ai_risk.parse(json.dumps(TRIAGE | {"proposal": "none"})).get("proposal") is None
+    stored = ai_risk.render(json.dumps(TRIAGE))                  # what the audit trail keeps parses the same
+    assert ai_risk.parse(stored) == ai_risk.parse(json.dumps(TRIAGE))
 
 
 def test_analyst_rejects_then_accepts_an_escalation(client, login_as, db, gateway):
