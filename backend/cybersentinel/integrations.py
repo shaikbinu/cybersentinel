@@ -470,7 +470,7 @@ def take_test(db: Session, name: str) -> Integration | None:
 
 
 def report_test(db: Session, r: Integration, ok: bool, message: str, **extra) -> None:
-    r.test_result = {"ok": ok, "message": message[:500], "at": datetime.now(UTC).isoformat(),
+    r.test_result = {"ok": ok, "message": message[:1000], "at": datetime.now(UTC).isoformat(),
                      "requested_at": r.test_requested_at.isoformat() if r.test_requested_at else None, **extra}
     db.commit()
 

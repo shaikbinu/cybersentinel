@@ -8,6 +8,7 @@ import pytest
 
 from cybersentinel import egress, incidents
 from cybersentinel.connectors import clear_ndr, fortigate, lan
+from cybersentinel.connectors.wazuh import NotJson
 from cybersentinel.models import Alert, AlertSuppression, AuditLog, ConnectorStatus, Integration
 
 from .test_ad import _next_code
@@ -193,6 +194,29 @@ def test_connection_test_waits_for_firewall_and_certificate(db, monkeypatch):
         {"/rest/rules/es/alerts_tail/": lambda p: (200, {"count": 1234, "results": []})}))
     ok, msg, _ = clear_ndr.connection_test(db)
     assert ok and "1,234 alerts" in msg
+
+    page = b"<!DOCTYPE html><html><head><title>Clear NDR</title></head><body><div id=root></div></body></html>"
+
+    def html(p):
+        raise NotJson(200, "text/html; charset=utf-8", "", page)
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: FakeDevice(
+        {"/rest/rules/es/alerts_tail/": html, "/rest/": lambda p: (200, {"rules": "x", "appliances": "y"})}))
+    ok, msg, _ = clear_ndr.connection_test(db)
+    assert not ok and "web page instead of the API" in msg and 'HTTP 200' in msg and '"Clear NDR"' in msg
+    assert "API root /rest/: HTTP 200, JSON (rules, appliances)" in msg
+
+    def login(p):
+        raise NotJson(302, "text/html", "/accounts/login/?next=/rest/", b"")
+    monkeypatch.setattr(lan, "client", lambda ip, port, creds, timeout=30: FakeDevice(
+        {"/rest/": login}))
+    ok, msg, _ = clear_ndr.connection_test(db)
+    assert not ok and "login page" in msg and "redirect to /accounts/login/" in msg
+
+
+def test_not_json_error_text():
+    e = NotJson(502, "text/html", "", b"<html><title>502 Bad Gateway</title><body><h1>502 Bad Gateway</h1> nginx</body></html>")
+    assert e.html and e.title == "502 Bad Gateway" and "HTTP 502" in str(e) and "nginx" in str(e)
+    assert "empty body" in str(NotJson(200, "", "", b""))
 
 
 def test_suppression_per_source_and_incident_text(client, login_as, db):

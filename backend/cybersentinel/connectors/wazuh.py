@@ -22,6 +22,7 @@ import hashlib
 import http.client
 import json
 import logging
+import re
 import ssl
 import sys
 import time
@@ -54,6 +55,24 @@ def fingerprint(der: bytes) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
+class NotJson(ValueError):
+    """The service answered something that is not JSON (a web page, a login form, an empty body)."""
+
+    def __init__(self, status: int, content_type: str, location: str, raw: bytes):
+        self.status, self.content_type, self.location = status, content_type, location
+        text = raw[:4096].decode("utf-8", "replace")
+        m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+        self.title = " ".join(m.group(1).split())[:80] if m else ""
+        self.html = "html" in content_type.lower() or text.lstrip()[:15].lower().startswith(("<!doctype", "<html"))
+        self.snippet = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:120]
+        bits = [f"HTTP {status}", content_type or "no content type"]
+        if location:
+            bits.append(f"redirect to {location[:120]}")
+        if self.title:
+            bits.append(f'page title "{self.title}"')
+        super().__init__(f"answer is not JSON ({', '.join(bits)}): {self.snippet or 'empty body'}")
+
+
 class PinnedClient:
     """HTTPS to one Wazuh service, accepted only if its certificate matches the pinned SHA-256 fingerprint."""
 
@@ -82,7 +101,12 @@ class PinnedClient:
             raw = r.read(MAX_BODY + 1)
             if len(raw) > MAX_BODY:
                 raise ValueError("response too large")
-            return r.status, json.loads(raw or b"null")
+            if not raw.strip():
+                return r.status, None
+            try:
+                return r.status, json.loads(raw)
+            except ValueError:
+                raise NotJson(r.status, r.getheader("Content-Type") or "", r.getheader("Location") or "", raw) from None
         finally:
             conn.close()
 

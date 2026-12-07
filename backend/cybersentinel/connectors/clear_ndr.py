@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from ..feeds import clean
 from ..models import ConnectorStatus
 from . import lan
-from .wazuh import PinError, PinnedClient
+from .wazuh import NotJson, PinError, PinnedClient
 
 log = logging.getLogger("cybersentinel.connectors.clear_ndr")
 NAME = "clear_ndr"
@@ -99,16 +99,57 @@ def normalise(doc: dict, max_severity: int = 2) -> dict | None:
     }
 
 
+HEADERS = {"Accept": "application/json", "Content-Type": "application/json"}   # Content-Type: the API asks for it
+
+
+def _explain(e: NotJson, path: str) -> str:
+    """What a non-JSON answer from Clear NDR most likely means, with the answer itself so it can be checked."""
+    loc = e.location.lower()
+    if 300 <= e.status < 400 and ("login" in loc or "accounts" in loc):
+        why = ("Clear NDR sent the request to its login page, so the API token was not accepted: create the token "
+               "again (account settings, Edit Token, Regenerate) and paste the whole value")
+    elif e.status in (401, 403):
+        why = "Clear NDR refused the API token: check the token and that its user may view events"
+    elif e.html and e.status == 200 and "login" in (e.title + e.snippet).lower():
+        why = "Clear NDR answered with its login page, so the API token was not accepted"
+    elif e.html and e.status == 200:
+        why = (f"Clear NDR answered {path} with a web page instead of the API: this address may serve the web "
+               "interface but not the REST API, or a proxy in front of it rewrites the path")
+    elif e.status >= 500:
+        why = f"Clear NDR had an internal error on {path} (its Elasticsearch may be down or still starting)"
+    else:
+        why = f"Clear NDR did not answer {path} with data"
+    return f"{why}. Answer: {e}"
+
+
 def _get(c: PinnedClient, token: str, params: dict) -> dict:
-    status, body = c.request("GET", f"{PATH}?{urllib.parse.urlencode(params)}", {"Authorization": f"Token {token}"})
+    try:
+        status, body = c.request("GET", f"{PATH}?{urllib.parse.urlencode(params)}",
+                                 {**HEADERS, "Authorization": f"Token {token}"})
+    except NotJson as e:
+        raise RuntimeError(_explain(e, PATH)) from None
     if status in (401, 403):
         raise PermissionError(f"Clear NDR refused the API token ({status}): check the token and that its user may "
                               "view events")
     if status == 404:
         raise RuntimeError("this Clear NDR has no alert API at /rest/rules/es/alerts_tail/")
     if status != 200 or not isinstance(body, dict):
-        raise RuntimeError(f"Clear NDR answered {status}")
+        what = type(body).__name__ if body is not None else "an empty body"
+        raise RuntimeError(f"Clear NDR answered HTTP {status} with {what}"
+                           f"{': ' + clean(json.dumps(body), 200) if body else ''}")
     return body
+
+
+def _probe_root(c: PinnedClient, token: str) -> str:
+    """After a failed alert read: does /rest/ (the API root) answer with JSON? Tells a wrong path from a wrong token."""
+    try:
+        status, body = c.request("GET", "/rest/", {**HEADERS, "Authorization": f"Token {token}"})
+    except NotJson as e:
+        return f" Check of the API root /rest/: {e}"
+    except (OSError, ValueError) as e:
+        return f" Check of the API root /rest/ failed: {str(e)[:150]}"
+    keys = ", ".join(list(body)[:8]) if isinstance(body, dict) else type(body).__name__
+    return f" Check of the API root /rest/: HTTP {status}, JSON ({keys})."
 
 
 def read_alerts(c: PinnedClient, token: str, since_ms: int) -> tuple[list[dict], int]:
@@ -172,8 +213,10 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     since = int((datetime.now(UTC) - timedelta(hours=24)).timestamp() * 1000)
     try:
         body = _get(c, creds["api_token"], {"from_date": since, "page_size": 1, "page": 1})
-    except (OSError, PinError, PermissionError, RuntimeError, ValueError) as e:
+    except PinError as e:
         return False, str(e)[:480], extra
+    except (OSError, PermissionError, RuntimeError, ValueError) as e:
+        return False, (str(e)[:700] + _probe_root(c, creds["api_token"]))[:1000], extra
     return True, (f"Connected to Clear NDR at {ip}:{port} read-only; {int(body.get('count') or 0):,} alerts in the "
                   "last 24 hours (all severities)."), extra
 
