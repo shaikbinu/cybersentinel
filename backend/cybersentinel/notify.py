@@ -63,7 +63,8 @@ def _plain(value, limit: int) -> str:
 def _queue(db: Session, channel: str, event: str, incident_id: int) -> bool:
     stmt = insert(Notification).values(channel=channel, event=event, incident_id=incident_id, status="pending",
                                        attempts=0, created_at=datetime.now(UTC))
-    return bool(db.execute(stmt.on_conflict_do_nothing(index_elements=["channel", "event", "incident_id"])).rowcount)
+    stmt = stmt.on_conflict_do_nothing(index_elements=["channel", "event", "incident_id"]).returning(Notification.id)
+    return db.execute(stmt).first() is not None      # a row comes back only when the message was new
 
 
 def collect(db: Session, now: datetime | None = None) -> int:
