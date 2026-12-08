@@ -6,7 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, ai_digest, audit, knowledge, runbooks
+from .. import ai, ai_digest, analyst, audit, knowledge, runbooks
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -108,18 +108,23 @@ def ask(body: AiQuestionIn, request: Request, tasks: BackgroundTasks,
     st = ai.status()
     if not st["available"]:
         raise Problem(409, f"AI is not available: {st['detail']}")
-    if not st.get("embed_model"):
+    allowed = analyst.allowed_for(p.permissions)
+    if not st.get("embed_model") and not allowed:
         raise Problem(409, "Knowledge search needs the embedding model: run deploy step 33")
-    prompt, refs = ai.question_prompt(db, body.question.strip())
+    question = body.question.strip()
+    if st.get("embed_model"):        # knowledge search: past incidents, KEV, runbooks
+        prompt, refs = ai.question_prompt(db, question)
+    else:                            # live data only
+        prompt, refs = ai._json_block("question", question) + "\n<reference_data>[]</reference_data>", []
     row = ai.start(db, user_id=p.user.id, username=p.user.username, purpose=ai.PURPOSE_QUESTION,
                    object_type=None, object_id=None, prompt=prompt, refs=refs)
     audit.record(db, "ai.request", actor_id=p.user.id, actor=p.user.username, ip=client_ip(request),
                  trace_id=getattr(request.state, "trace_id", None),
                  details={"ai_request_id": row.id, "purpose": row.purpose, "prompt_sha256": row.prompt_sha256,
-                          "references": [r["label"] for r in refs]})
+                          "references": [r["label"] for r in refs], "live_queries_allowed": allowed})
     db.commit()
-    tasks.add_task(ai.run, row.id)
-    return _out(row) | {"question": body.question.strip()}
+    tasks.add_task(analyst.run, row.id, allowed)
+    return _out(row) | {"question": question}
 
 
 def _question(r: AiRequest) -> dict:

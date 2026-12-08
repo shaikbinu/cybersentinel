@@ -90,10 +90,11 @@ def test_ask_the_knowledge_base(client, login_as, db, rag):
     assert db.query(AiRequest).one().purpose == ai.PURPOSE_QUESTION
 
 
-def test_ask_needs_the_embedding_model(client, login_as, db, gateway):  # noqa: F811
+def test_ask_without_the_embedding_model_uses_live_data_only(client, login_as, db, gateway):  # noqa: F811
     login_as(["soc_analyst"])
     r = client.post("/api/v1/ai/ask", headers=H, json={"question": "Anything about ransomware?"})
-    assert r.status_code == 409 and "embedding model" in r.json()["detail"]
+    assert r.status_code == 202 and r.json()["refs"] == []          # no knowledge search; live queries run later
+    assert "<reference_data>[]</reference_data>" in db.query(AiRequest).one().prompt
 
 
 def test_worker_indexes_when_idle(db, rag):

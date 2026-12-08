@@ -176,7 +176,7 @@ export interface AiRequestRow {
   object_type: string | null; object_id: string | null; status: "running" | "ok" | "error"; model: string | null;
   response: string | null; error: string | null; prompt_tokens: number | null; completion_tokens: number | null;
   duration_ms: number | null; trigger?: "user" | "auto";
-  refs?: { source: string; ref: string; title: string; label: string; score: number }[];
+  refs?: { source: string; ref: string; title: string; label: string; score: number; rows?: number }[];
 }
 
 export interface SigninEvidence {
