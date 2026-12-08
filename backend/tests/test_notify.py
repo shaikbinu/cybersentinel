@@ -6,7 +6,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from cybersentinel import egress, escalation, notify, sources, vault
-from cybersentinel.models import Alert, AuditLog, Incident, IncidentAlert, IncidentNote, Integration, Lookup, Notification
+from cybersentinel.models import (
+    Alert,
+    AuditLog,
+    Incident,
+    IncidentAlert,
+    IncidentNote,
+    Integration,
+    Lookup,
+    Notification,
+)
 from cybersentinel.routers import integrations as router
 
 H = {"X-CS-Request": "1"}

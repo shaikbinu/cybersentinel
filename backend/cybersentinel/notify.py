@@ -225,7 +225,7 @@ def test(creds: dict, settings: dict) -> str:
                     "version": "1.4", "body": [
                         {"type": "TextBlock", "text": "Cyber Sentinel test message", "weight": "Bolder", "wrap": True},
                         {"type": "TextBlock", "wrap": True, "text": "Notifications to this channel work. New incidents "
-                         f"at {settings.get('min_severity') or 'high'} or above and escalations will appear here."}]}}]})
+                         f"at {settings.get('min_severity') or 'high'} or above and escalations appear here."}]}}]})
     return "test message posted to the Teams channel"
 
 
