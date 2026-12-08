@@ -10,6 +10,7 @@ labelled as AI-generated, never acted on automatically.
 import hashlib
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -266,7 +267,12 @@ def render_answer(raw: str) -> str | None:
     if not isinstance(d, dict) or not str(d.get("answer", "")).strip():
         return None
     src = [str(x).strip() for x in d.get("sources") or [] if str(x).strip()]
-    return str(d["answer"]).strip() + ("\n\nSources: " + "; ".join(src[:8]) if src else "")
+    answer = str(d["answer"]).strip()
+    # the model sometimes repeats its sources inside the answer: keep only the list added below
+    cut = re.search(r"\s*\bSources?:", answer)
+    if src and cut and cut.start() > 0:
+        answer = answer[:cut.start()].rstrip()
+    return answer + ("\n\nSources: " + "; ".join(src[:8]) if src else "")
 
 
 PURPOSES = {
