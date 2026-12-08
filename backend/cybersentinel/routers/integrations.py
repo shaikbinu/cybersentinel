@@ -222,8 +222,14 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, f"{f.label} must be between {lo} and {hi}")
         else:
             v = str(v).strip()
-            if len(v) > 500 or any(c in v for c in "\r\n\0"):
+            if len(v) > (1000 if f.key == "webhook_url" else 500) or any(c in v for c in "\r\n\0"):
                 raise Problem(400, f"{f.label} is not valid")
+            if k.name == "teams" and f.key == "webhook_url" and v:
+                from .. import notify
+                try:
+                    notify.webhook_host(v)
+                except ValueError as e:
+                    raise Problem(400, str(e)) from None
             if f.kind == "select" and v not in f.options:
                 raise Problem(400, f"{f.label} must be one of {', '.join(f.options)}")
             if f.kind == "url" and v:
@@ -345,6 +351,14 @@ def _store_secret(db: Session, name: str, values: dict, by: str) -> None:
     r.test_requested_at, r.test_requested_by, r.updated_at, r.updated_by = now, by, now, by
 
 
+def _webhook_host(k: ig.Kind, creds: dict) -> dict:
+    """A Teams webhook URL is kept in OpenBao; its host is recorded in the settings for the egress approval."""
+    if k.name != "teams" or not creds.get("webhook_url"):
+        return {}
+    from .. import notify
+    return {"webhook_host": notify.webhook_host(creds["webhook_url"])}
+
+
 def _label(value: str | None, default: str) -> str:
     v = (value or "").strip() or default
     if len(v) > 80 or any(c in v for c in "\r\n\0<>"):
@@ -375,6 +389,7 @@ def add_integration(body: IntegrationCreateIn, request: Request, p: Principal = 
     missing = [f.label for f in k.fields if f.required and f.key not in (creds if f.in_vault else settings)]
     if missing:
         raise Problem(400, f"Required: {', '.join(missing)}")
+    settings.update(_webhook_host(k, creds))
     now = datetime.now(UTC)
     r = ig.Integration(name=name, template=k.name, label=_label(body.label, k.label), enabled=True,
                        settings=settings, secret_fields=[], created_at=now, created_by=p.user.username,
@@ -440,7 +455,14 @@ def set_credentials(name: str, body: IntegrationValuesIn, request: Request, p: P
     if not values:
         raise Problem(400, "Nothing to store")
     _store_secret(db, name, values, p.user.username)
-    _audit(db, request, p, "integration.credentials", name, {"fields": sorted(values)})   # names, never values
+    details: dict = {"fields": sorted(values)}                                        # names, never values
+    host = _webhook_host(k, values)
+    if host:
+        r = ig.row(db, name)
+        r.settings = {**(r.settings or {}), **host}
+        ig.request_egress(db, (host["webhook_host"],), p.user.username)
+        details["host"] = host["webhook_host"]
+    _audit(db, request, p, "integration.credentials", name, details)
     db.commit()
     return _card(db, name, k, db.get(ig.Integration, name))
 

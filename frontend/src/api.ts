@@ -151,6 +151,10 @@ export interface Incident {
   ai_needs_human?: boolean | null; ai_model?: string | null; ai_at?: string | null;
   ai_proposal?: AiProposal | null; ai_proposal_reason?: string | null; ai_proposal_state?: "pending" | "accepted" | "rejected" | null;
   ai_proposal_by?: string | null; ai_proposal_at?: string | null;
+  escalation_level?: number; escalated_at?: string | null; escalation_due_at?: string | null;
+}
+export interface EscalationPolicy {
+  enabled: boolean; critical: number; high: number; medium: number; low: number; updated_at?: string | null; levels?: number;
 }
 export type AiProposal = "close_benign" | "close_false_positive" | "escalate";
 export type Verdict = "confirmed" | "likely" | "check" | "patch" | "expected" | "false_positive";

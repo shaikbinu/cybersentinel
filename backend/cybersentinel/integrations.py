@@ -67,6 +67,9 @@ _LOOKUP_FIELDS = (
           help="Analysts can look up an IP, domain or file hash from an incident. Only the indicator is sent."),
     Field("auto_lookup", "Look up new incidents automatically", kind="bool", required=False, default=0,
           help="Public IP addresses of new incidents are looked up without a click, within the limits below."),
+    Field("auto_lookup_high", "Look up high and critical incidents automatically", kind="bool", required=False,
+          default=1, help="Every public IP address and file hash in open high and critical incidents (at most 5 per "
+                          "incident) is looked up without a click, within the limits below. Only the indicator is sent."),
 )
 
 
@@ -302,6 +305,27 @@ CATALOGUE: tuple[Kind, ...] = (
                 "Requests go through the egress proxy to login.microsoftonline.com, graph.microsoft.com and "
                 "manage.office.com only, after approval under Internet access. Nothing is changed in the tenant "
                 "(the activity feed needs a subscription started for this app, which collects audit content only).")),
+    Kind("teams", "Microsoft Teams channel", "Notifications",
+         "Posts new high and critical incidents, and incidents nobody picked up in time (escalations), to a Teams "
+         "channel through a Workflows webhook.", True,
+         (Field("webhook_url", "Webhook URL", secret=True, kind="password",
+                help="In Teams: the channel's ... menu, Workflows, 'Send webhook alerts to a channel', then copy the "
+                     "URL it shows. Anyone with the URL can post to the channel: treat it like a password."),
+          Field("min_severity", "Lowest severity posted", kind="select", required=False, default="high",
+                options=("critical", "high", "medium")),
+          Field("new_incidents", "Post new incidents", kind="bool", required=False, default=1),
+          Field("escalations", "Post escalations", kind="bool", required=False, default=1,
+                help="Incidents nobody picked up within the escalation timers (Incidents page)."),
+          Field("content", "Message content", kind="select", required=False, default="title",
+                options=("title", "minimal"),
+                help="title = severity, number, incident title, asset and rule code; minimal = severity, number and "
+                     "a link only.")),
+         worker="cs-intel", addable=True, multiple=True,
+         notes=("Messages go through the egress proxy to the webhook's host only, after approval under Internet access. "
+                "Saving the URL sends a test message.",
+                "Sent: severity, incident number, status, owner and a link to the console (with 'title' also the incident "
+                "title, asset name and rule code). Never alert logs or evidence; nothing can be done from Teams.",
+                "Only incidents that appear after the channel is added are posted, never the backlog.")),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",
@@ -385,7 +409,11 @@ def settings(db: Session, name: str) -> dict:
 
 
 def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
-    """Internet destinations an integration needs: fixed per template, or the host of a feed URL."""
+    """Internet destinations an integration needs: fixed per template, the host of a feed URL, or the host of a
+    Teams webhook (recorded when the URL is stored, since the URL itself is kept in OpenBao)."""
+    if kind.name == "teams":
+        host = str(values.get("webhook_host") or "").lower()
+        return (host,) if host else ()
     if kind.name in ("feed", "advisory_feed", "sentinelone"):
         key = "console_url" if kind.name == "sentinelone" else "url"
         host = (urllib.parse.urlsplit(str(values.get(key) or "")).hostname or "").lower()
