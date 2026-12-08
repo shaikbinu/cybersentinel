@@ -328,7 +328,10 @@ def fail_stale(db: Session, older_than_seconds: int) -> int:
     """Requests left 'running' by a restarted API process are marked failed, so the console stops waiting."""
     from datetime import timedelta
     cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
-    rows = db.execute(select(AiRequest).where(AiRequest.status == "running", AiRequest.created_at < cutoff)).scalars()
+    longer = datetime.now(UTC) - timedelta(seconds=2 * older_than_seconds)   # analyst questions make two calls
+    rows = db.execute(select(AiRequest).where(AiRequest.status == "running", AiRequest.created_at < cutoff,
+                                              (AiRequest.purpose != PURPOSE_QUESTION) | (AiRequest.created_at < longer))
+                      ).scalars()
     n = 0
     for row in rows:
         row.status, row.error, row.finished_at = "error", "Interrupted (the API restarted)", datetime.now(UTC)

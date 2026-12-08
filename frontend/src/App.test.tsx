@@ -782,7 +782,8 @@ describe("console", () => {
         posted.push(JSON.parse(String(init?.body)));
         rows = [{ id: 3, created_at: t, finished_at: t, username: "jdoe", purpose: "knowledge_question", object_type: null, object_id: null,
           status: "ok", model: "qwen3:30b", response: "We blocked the range on the FortiGate.\n\nSources: incident #1", error: null,
-          prompt_tokens: 1, completion_tokens: 1, duration_ms: 1, question: "Password spraying before?", refs: [{ source: "incident", ref: "1", title: "x", label: "incident #1", score: 0.8 }] }];
+          prompt_tokens: 1, completion_tokens: 1, duration_ms: 1, question: "Password spraying before?", refs: [{ source: "incident", ref: "1", title: "x", label: "incident #1", score: 0.8 },
+            { source: "query", ref: "incident_counts", title: "q", label: "query: incident_counts (days=7, group_by=severity)", score: 1, rows: 3 }] }];
         return { status: 202, body: rows[0] };
       },
     };
@@ -794,6 +795,9 @@ describe("console", () => {
     const list = await screen.findByRole("list", { name: "Questions" });
     expect(list).toHaveTextContent("blocked the range");
     expect(list).toHaveTextContent("material given: incident #1");
+    expect(list).not.toHaveTextContent("material given: incident #1; query");
+    expect(list).toHaveTextContent("Live data used (1 read-only query)");
+    expect(screen.getByRole("list", { name: "Live data queries", hidden: true })).toHaveTextContent("incident_counts (days=7, group_by=severity) · 3 rows");
   });
 
   it("shows the AI administration page with external providers off", async () => {
