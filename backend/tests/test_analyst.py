@@ -119,6 +119,24 @@ def test_every_query_runs_on_real_tables(db):
     assert v[1]["top"] == [{"value": "CVE-2026-0001", "count": 1}]
 
 
+def test_question_words_are_not_a_text_filter_and_empty_filters_are_widened(db):
+    _data(db)
+    # seen on VM2: the planner put "opened" in text, so every count came back 0
+    assert analyst.check_step({"name": "incident_counts", "text": "Opened"}, ALL)["params"] == {"days": 7, "group_by": "severity"}
+    assert analyst.check_step({"name": "incident_list", "text": "open critical ransomware incidents?"}, ALL)["params"]["text"] == "ransomware"
+    [r] = analyst.execute([{"name": "incident_counts", "params": {"days": 7, "group_by": "severity", "text": "zebra"}}])
+    assert r["result"]["total"] == 0 and r["result_without_text_filter"]["total"] == 3 and "'zebra'" in r["note"]
+    [r] = analyst.execute([{"name": "incident_list", "params": {"days": 7, "text": "ransomware", "limit": 10}}])
+    assert "note" not in r and [x["title"] for x in r["result"]] == ["Ransomware on web01"]
+
+
+def test_sources_are_listed_once():
+    from cybersentinel import ai
+    raw = json.dumps({"answer": "4 critical incidents are open. Sources: query: incident_counts (days=7)", "sources": ["query: incident_counts (days=7)"]})
+    assert ai.render_answer(raw) == "4 critical incidents are open.\n\nSources: query: incident_counts (days=7)"
+    assert ai.render_answer(json.dumps({"answer": "Nothing matched.", "sources": []})) == "Nothing matched."
+
+
 def test_queries_run_in_a_read_only_transaction(db, monkeypatch):
     _data(db)
 
