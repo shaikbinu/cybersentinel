@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     feed_indicators: bool = False
     # Indicator lookups never send names in these domains (comma-separated, e.g. "tsh.ae,corp.example") to a service.
     internal_domains: str = ""
+    # Address of the console (https://<CS_FQDN>), for the "Open in Cyber Sentinel" link in notifications.
+    console_url: str = ""
     # MISP (module 4, step 32): REST API on the internal network; the worker pulls IDS-flagged indicators.
     misp_url: str = ""
     misp_key_file: str = ""

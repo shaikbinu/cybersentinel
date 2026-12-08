@@ -7,13 +7,13 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import ai_risk, audit, incidents, playbooks, rulebook
+from .. import ai_risk, audit, escalation, incidents, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
 from ..models import Alert, Incident, IncidentAlert, IncidentNote, User
-from ..schemas import IncidentNoteIn, IncidentOut, IncidentPatch
+from ..schemas import EscalationPolicyIn, IncidentNoteIn, IncidentOut, IncidentPatch
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -27,9 +27,11 @@ def risk(i: Incident) -> int | None:
     return max(known) if known else None
 
 
-def _out(i: Incident) -> IncidentOut:
+def _out(i: Incident, pol: dict | None = None) -> IncidentOut:
     o = IncidentOut.model_validate(i, from_attributes=True)
     o.risk = risk(i)
+    if pol is not None and i.status in incidents.OPEN:
+        o.escalation_due_at = escalation.due(i, pol)
     return o
 
 
@@ -66,7 +68,8 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
         q = q.order_by(_RISK.desc(), _SEV_ORDER.desc(), Incident.last_seen.desc())
     else:
         q = q.order_by(Incident.last_seen.desc())
-    return [_out(i) for i in db.execute(q.limit(limit)).scalars()]
+    pol = escalation.policy(db)
+    return [_out(i, pol) for i in db.execute(q.limit(limit)).scalars()]
 
 
 @router.get("/queue")
@@ -160,6 +163,30 @@ def incident_rules(p: Principal = Depends(require("incidents.read"))):
     return {"min_level": get_settings().incident_min_level, "correlation": incidents.CORRELATION_RULES}
 
 
+def _policy_out(pol: dict) -> dict:
+    return {"enabled": pol["enabled"], **pol["minutes"], "updated_at": pol.get("updated_at"),
+            "levels": escalation.LEVELS}
+
+
+@router.get("/escalation")
+def get_escalation_policy(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """Escalation timers: minutes per severity before an incident nobody picked up is escalated (0 = no timer)."""
+    return _policy_out(escalation.policy(db))
+
+
+@router.put("/escalation")
+def set_escalation_policy(body: EscalationPolicyIn, request: Request,
+                          p: Principal = Depends(require("detections.manage")), db: Session = Depends(get_db)):
+    minutes = {s: getattr(body, s) for s in escalation.SEVERITIES}
+    old, new = escalation.save(db, body.enabled, minutes, p.user.id)
+    if old != new:
+        audit.record(db, "incident.escalation_policy", actor_id=p.user.id, actor=p.user.username,
+                     object_type="setting", object_id=escalation.KEY, ip=client_ip(request),
+                     trace_id=getattr(request.state, "trace_id", None), details={"from": old, "to": new})
+    db.commit()
+    return _policy_out(escalation.policy(db))
+
+
 def _facts(alerts: list) -> dict:
     """Plain evidence from an incident's alerts for the Evidence panel: hosts, addresses, countries, rules."""
     from collections import Counter
@@ -180,7 +207,7 @@ def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db
     notes = db.execute(select(IncidentNote).where(IncidentNote.incident_id == iid)
                        .order_by(IncidentNote.ts, IncidentNote.id)).scalars()
     return {
-        "incident": _out(inc),
+        "incident": _out(inc, escalation.policy(db)),
         "playbooks": playbooks.for_incident(db, iid),
         "evidence": m365.evidence(list(alerts)),
         "about": rulebook.about(inc.code),

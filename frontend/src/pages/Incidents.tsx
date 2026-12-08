@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AiProposal, type AiRequestRow, type AiStatus, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
+import { api, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
@@ -24,6 +24,63 @@ export const VERDICT: Record<Verdict, { label: string; cls: string }> = {
 function VerdictPill({ v }: { v?: Verdict | null }) {
   if (!v) return <span className="pill muted">Not judged yet</span>;
   return <span className={`pill verdict ${VERDICT[v].cls}`}>{VERDICT[v].label}</span>;
+}
+
+// Escalation timers: an incident nobody picked up (owner or status) in time is escalated, then again at twice the timer.
+function EscalationChip({ i }: { i: Incident }) {
+  if (i.escalation_level && i.escalation_level > 0 && i.status === "new" && !i.assignee) {
+    return <div className="small"><span className="pill verdict bad" title={i.escalated_at ? `Escalated ${fmtDateTime(i.escalated_at)}` : ""}>
+      {i.escalation_level > 1 ? "Escalated twice" : "Escalated"}</span></div>;
+  }
+  if (!i.escalation_due_at) return null;
+  const min = Math.round((new Date(i.escalation_due_at).getTime() - Date.now()) / 60000);
+  return <div className="small muted" title={`Escalated at ${fmtDateTime(i.escalation_due_at)} unless someone takes it or changes the status`}>
+    {min > 0 ? `Pick up within ${min < 120 ? `${min} min` : `${Math.round(min / 60)} h`}` : "Escalating"}</div>;
+}
+
+const SEVERITIES = ["critical", "high", "medium", "low"] as const;
+
+function EscalationSettings() {
+  const { me } = useAuth();
+  const edit = can(me, "detections.manage");
+  const [pol, setPol] = useState<EscalationPolicy | null>(null);
+  const [draft, setDraft] = useState<EscalationPolicy | null>(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    api<EscalationPolicy>("/incidents/escalation").then((p) => { setPol(p); setDraft(p); }).catch(() => undefined);
+  }, []);
+  if (!pol || !draft) return null;
+  const save = async () => {
+    try {
+      const p = await api<EscalationPolicy>("/incidents/escalation", { method: "PUT", body: {
+        enabled: draft.enabled, critical: draft.critical, high: draft.high, medium: draft.medium, low: draft.low } });
+      setPol(p); setDraft(p); setMsg("Saved.");
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+  };
+  const changed = SEVERITIES.some((s) => draft[s] !== pol[s]) || draft.enabled !== pol.enabled;
+  const summary = pol.enabled ? SEVERITIES.filter((s) => pol[s] > 0).map((s) => `${s} ${pol[s]} min`).join(", ") || "no timers" : "off";
+  return (
+    <details className="panel escalation-settings" aria-label="Escalation timers">
+      <summary><strong>Escalation timers</strong> <span className="muted small">({summary})</span></summary>
+      <div className="panel-body">
+        <p className="muted small">An open incident that nobody takes or moves on from New within its severity's time is escalated: a timeline note, an audit record and a message to the Teams channels set up under Integrations. If it is still not picked up at twice the time, it is escalated once more. Escalation never changes the status, severity or owner. 0 = no timer.</p>
+        <div className="row filters">
+          <label><input type="checkbox" checked={draft.enabled} disabled={!edit} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Timers on</label>
+          {SEVERITIES.map((s) => (
+            <label key={s}>{s[0].toUpperCase() + s.slice(1)} (minutes)
+              <input type="number" min={0} max={1440} value={draft[s]} disabled={!edit || !draft.enabled}
+                onChange={(e) => setDraft({ ...draft, [s]: Math.max(0, Math.min(1440, Number(e.target.value) || 0)) })} />
+            </label>
+          ))}
+          {edit && <button disabled={!changed} onClick={() => void save()}>Save timers</button>}
+        </div>
+        {!edit && <p className="muted small">A SOC lead or administrator can change the timers.</p>}
+        {msg && <p className="small" role="status">{msg}</p>}
+      </div>
+    </details>
+  );
 }
 
 const AGREE = { agree: "agrees with the rules", higher: "thinks it is more serious than the rules", lower: "thinks it is less serious than the rules" };
@@ -281,6 +338,10 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
           <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
           <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
           <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
+          {(i.escalation_level || i.escalation_due_at) ? (<><dt>Escalation</dt><dd>
+            {i.escalation_level ? `Escalated${i.escalation_level > 1 ? " twice" : ""}${i.escalated_at ? `, last ${fmtDateTime(i.escalated_at)}` : ""}. ` : ""}
+            {i.escalation_due_at ? `Escalated${i.escalation_level ? " again" : ""} at ${fmtDateTime(i.escalation_due_at)} unless someone takes it or changes the status.` : ""}
+          </dd></>) : null}
           <dt>{i.agent_name || i.src_ip ? "Asset" : "Hosts"}</dt>
           <dd>{i.agent_name ?? i.src_ip ?? ([...new Set(d.alerts.map((a) => a.agent).filter(Boolean))].join(", ") || "Unknown")}</dd>
           <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
@@ -486,7 +547,7 @@ export function Incidents() {
                     {i.ai_proposal && i.ai_proposal_state === "pending" ? <div className="small"><span className="ai-chip" title={i.ai_proposal_reason ?? ""}>AI proposes: {PROPOSAL[i.ai_proposal].short}</span></div> : null}</td>
                   <td>{i.agent_name ?? i.src_ip ?? (i.rule === "spread" ? "Several hosts" : "")}</td>
                   <td>{i.alert_count}</td>
-                  <td>{STATUS[i.status]}</td>
+                  <td>{STATUS[i.status]}<EscalationChip i={i} /></td>
                   <td>{i.assignee ?? ""}</td>
                   <td title={fmtDateTime(i.last_seen)}>{ago(i.last_seen)}</td>
                 </tr>
@@ -495,6 +556,7 @@ export function Incidents() {
           </table>
         </div>
       )}
+      <EscalationSettings />
     </>
   );
 }

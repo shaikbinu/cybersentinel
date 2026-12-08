@@ -490,6 +490,9 @@ td.num-bar .bar-fill { height: 100%; background: var(--accent); border-radius: 0
 .briefing .briefing-list { margin: 0.2rem 0 0.6rem; padding-left: 1.3rem; }
 .briefing .briefing-list li { margin: 0.15rem 0; }
 .briefing h3 { margin: 0.6rem 0 0.2rem; }
+.escalation-settings { margin-top: 1rem; }
+.escalation-settings > summary { cursor: pointer; padding: 0.6rem 1rem; }
+.escalation-settings input[type="number"] { width: 6rem; }
 .ai-reasons { margin: 0.3rem 0 0.4rem 1.1rem; padding: 0; font-size: 0.88rem; }
 .worldmap .land.hit { fill: var(--sev-critical); stroke: #f87171; stroke-opacity: 0.6; cursor: default; }
 .worldmap .land.hit:hover { stroke: #fff; stroke-opacity: 0.9; }

@@ -80,6 +80,8 @@ services:
       CS_BAO_ROLE_ID_FILE: /run/secrets/intel_bao_role_id
       CS_BAO_SECRET_ID_FILE: /run/secrets/intel_bao_secret_id
       CS_INTERNAL_DOMAINS: ${CS_INTERNAL_DOMAINS:-}
+      # Escalation timers and Microsoft Teams notifications: the link in each message opens the console here
+      CS_CONSOLE_URL: https://${CS_FQDN}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
@@ -355,6 +357,8 @@ services:
       CS_SECRET_KEY_FILE: /run/secrets/api_secret_key
       CS_AI_ENABLED: ${CS_AI_ENABLED:-true}
       CS_AI_AUTO_SUMMARY: ${CS_AI_AUTO_SUMMARY:-true}
+      # When idle: daily SOC briefing, report summaries, noise-tuning proposals (CS_AI_AUTO_DIGEST=false: only on request)
+      CS_AI_AUTO_DIGEST: ${CS_AI_AUTO_DIGEST:-true}
       CS_AI_GATEWAY_URL: http://ai-gateway:8100
       CS_AI_GATEWAY_TOKEN_FILE: /run/secrets/ai_gateway_token
       CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}

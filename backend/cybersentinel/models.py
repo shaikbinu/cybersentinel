@@ -449,6 +449,26 @@ class Incident(Base):
     ai_proposal_by: Mapped[str | None] = mapped_column(String(64))         # who accepted or rejected it
     ai_proposal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ai_proposal_rejected: Mapped[list] = mapped_column(JSONB, default=list)  # kinds a person rejected: not again
+    # Escalation timers (escalation.py): 1 = not picked up within the severity's timer, 2 = within twice the timer
+    escalation_level: Mapped[int] = mapped_column(Integer, default=0)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Notification(Base):
+    """A message for one notification channel (notify.py): sent at most once per channel, incident and event."""
+    __tablename__ = "notifications"
+    __table_args__ = {"schema": "core"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    channel: Mapped[str] = mapped_column(String(80))          # the integration's name, e.g. teams-1
+    event: Mapped[str] = mapped_column(String(32))            # incident / escalation-1 / escalation-2
+    incident_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), default="pending")   # pending / sent / error / skipped
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_attempt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(String(500))
 
 
 class IncidentAlert(Base):

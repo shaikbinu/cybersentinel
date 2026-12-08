@@ -335,7 +335,7 @@ def main(argv: list[str]) -> int:
         for k, v in result.items():
             print(f"{k}: {v}")
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
-    from . import integrations, sources
+    from . import integrations, notify, sources
     last: dict[str, float] = {}      # monotonic time of each integration's last fetch (failed ones retry sooner)
     last_auto = 0.0
     while True:
@@ -354,6 +354,10 @@ def main(argv: list[str]) -> int:
         if time.monotonic() - last_auto >= 60:
             last_auto = time.monotonic()
             _safe(lambda db: sources.auto_lookups(db), "automatic lookups")
+            # Escalation timers and messages to the notification channels (Microsoft Teams)
+            done = _safe(notify.run, "escalation timers and notifications")
+            if done and any(done.values()):
+                log.info("escalation and notifications: %s", done)
         integrations.wait(30, None, step=2, lookups=True)
 
 

@@ -56,15 +56,19 @@ def classify(value: str) -> tuple[str, str]:
     raise NotAllowed("Enter an IP address, a domain or a SHA-256 or MD5 hash")
 
 
-def providers(db: Session, kind: str, auto: bool = False) -> list[tuple[str, ig.Kind]]:
-    """Switched-on services that can look up this kind, with lookups (or automatic lookups) turned on."""
+AUTO_RETRY = timedelta(hours=6)   # an automatic lookup that failed or hit a limit is not queued again sooner
+
+
+def providers(db: Session, kind: str, auto: bool = False, high: bool = False) -> list[tuple[str, ig.Kind]]:
+    """Switched-on services that can look up this kind, with lookups turned on; auto: only those set to look up new
+    incidents automatically, or (high=True) high and critical incidents."""
     out = []
     for r in ig.added(db):
         k = ig.BY_NAME.get(r.template or "")
         if not k or kind not in k.lookup_kinds or not r.enabled:
             continue
         st = ig.settings(db, r.name)
-        if st.get("lookups") and (not auto or st.get("auto_lookup")):
+        if st.get("lookups") and (not auto or st.get("auto_lookup") or (high and st.get("auto_lookup_high"))):
             out.append((r.name, k))
     return out
 
@@ -79,17 +83,19 @@ def latest(db: Session, kind: str, value: str) -> list[Lookup]:
 
 
 def request(db: Session, value: str, by: str, incident_id: int | None = None,
-            auto: bool = False) -> tuple[list[Lookup], list[Lookup]]:
-    """Queue a lookup at each service, reusing a result younger than 24 hours or one already waiting.
-    Returns (current rows for every service, the rows queued now)."""
+            auto: bool = False, high: bool = False) -> tuple[list[Lookup], list[Lookup]]:
+    """Queue a lookup at each service, reusing a result younger than 24 hours or one already waiting (automatic
+    lookups also wait AUTO_RETRY after a failed or limited one). Returns (current rows for every service, the rows
+    queued now)."""
     kind, value = classify(value)
     now = datetime.now(UTC)
     current = {r.provider: r for r in latest(db, kind, value)}
     out, new = [], []
-    for name, _k in providers(db, kind, auto):
+    for name, _k in providers(db, kind, auto, high):
         r = current.get(name)
         fresh = r is not None and (r.status == "pending"
-                                   or (r.status == "ok" and r.done_at is not None and now - r.done_at < CACHE))
+                                   or (r.status == "ok" and r.done_at is not None and now - r.done_at < CACHE)
+                                   or (auto and r.requested_at is not None and now - r.requested_at < AUTO_RETRY))
         if not fresh:
             r = Lookup(provider=name, kind=kind, value=value, status="pending", trigger="auto" if auto else "user",
                        incident_id=incident_id, requested_by=by, requested_at=now, details={})

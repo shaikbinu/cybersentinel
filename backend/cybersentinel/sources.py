@@ -171,7 +171,9 @@ def answer_tests(db: Session) -> None:
             ok, why = ig.egress_ready(db, r.name)
             if not ok:
                 raise providers.ServiceError(why)
-            test = (providers.TEST.get(k.name) or exposure.TEST.get(k.name) or _dw_test(k.name)) if k else None
+            from . import notify
+            test = (providers.TEST.get(k.name) or exposure.TEST.get(k.name) or _dw_test(k.name)
+                    or notify.TEST.get(k.name)) if k else None
             msg = test(creds(db, r.name), ig.settings(db, r.name)) if test else "unknown template"
             if k and k.feed and (k.name in ALWAYS or ig.settings(db, r.name).get("feed")) and r.enabled:
                 msg += f"; import: {fetch(db, r.name)}"
@@ -236,24 +238,49 @@ def labels() -> dict[str, str]:
 
 
 def auto_lookups(db: Session, limit: int = 10) -> int:
-    """Queue lookups of the public source addresses of incidents opened in the last day (services set to auto)."""
-    if not lookups.providers(db, "ip", auto=True):
-        return 0
+    """Queue automatic lookups: the public source address of incidents opened in the last day (services set to look
+    up new incidents), then every public indicator of open high and critical incidents (services set to look up those).
+    Returns how many lookups were queued."""
     since = datetime.now(UTC) - timedelta(days=1)
     queued = 0
-    for inc in db.execute(select(Incident).where(Incident.created_at >= since, Incident.src_ip.is_not(None))
-                          .order_by(Incident.created_at.desc()).limit(50)).scalars():
-        try:
-            kind, value = lookups.classify(inc.src_ip or "")
-        except lookups.NotAllowed:
-            continue
-        _, new = lookups.request(db, value, "system", incident_id=inc.id, auto=True)
-        if new:
-            audit.record(db, "intel.lookup", actor="system", object_type="indicator", object_id=value,
-                         details={"kind": kind, "services": sorted(r.provider for r in new), "incident": inc.id,
-                                  "trigger": "auto"})
-            queued += len(new)
+    if lookups.providers(db, "ip", auto=True):
+        for inc in db.execute(select(Incident).where(Incident.created_at >= since, Incident.src_ip.is_not(None))
+                              .order_by(Incident.created_at.desc()).limit(50)).scalars():
+            try:
+                kind, value = lookups.classify(inc.src_ip or "")
+            except lookups.NotAllowed:
+                continue
+            queued += _auto_request(db, inc.id, kind, value, "auto")
+            db.commit()
+            if queued >= limit:
+                return queued
+    return queued + _auto_high(db, since, limit - queued)
+
+
+PER_INCIDENT = 5          # indicators of one high or critical incident looked up automatically, at most
+
+
+def _auto_high(db: Session, since: datetime, limit: int) -> int:
+    from . import incidents
+    if limit <= 0 or not any(lookups.providers(db, k, auto=True, high=True) for k in lookups.KINDS):
+        return 0
+    queued = 0
+    for inc in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
+                                                 Incident.severity.in_(("critical", "high")),
+                                                 Incident.last_seen >= since)
+                          .order_by(Incident.last_seen.desc()).limit(50)).scalars().all():
+        for kind, value in lookups.observables(db, inc.id)[:PER_INCIDENT]:
+            queued += _auto_request(db, inc.id, kind, value, "auto_high")
         db.commit()
         if queued >= limit:
             break
     return queued
+
+
+def _auto_request(db: Session, incident_id: int, kind: str, value: str, trigger: str) -> int:
+    _, new = lookups.request(db, value, "system", incident_id=incident_id, auto=True, high=trigger == "auto_high")
+    if new:
+        audit.record(db, "intel.lookup", actor="system", object_type="indicator", object_id=value,
+                     details={"kind": kind, "services": sorted(r.provider for r in new), "incident": incident_id,
+                              "trigger": trigger})
+    return len(new)

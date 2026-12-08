@@ -253,6 +253,17 @@ class IncidentOut(BaseModel):
     ai_proposal_by: str | None = None
     ai_proposal_at: datetime | None = None
     risk: int | None = None
+    escalation_level: int = 0
+    escalated_at: datetime | None = None
+    escalation_due_at: datetime | None = None    # when it is escalated (again) unless someone picks it up
+
+
+class EscalationPolicyIn(In):
+    enabled: bool
+    critical: int = Field(ge=0, le=1440)
+    high: int = Field(ge=0, le=1440)
+    medium: int = Field(ge=0, le=1440)
+    low: int = Field(ge=0, le=1440)
 
 
 class AiQuestionIn(In):

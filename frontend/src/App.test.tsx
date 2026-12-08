@@ -317,6 +317,36 @@ describe("console", () => {
     expect(posts).toEqual(["accept"]);
   });
 
+  it("shows escalation timers on incidents and lets a SOC lead change them", async () => {
+    const t = new Date(now - 20 * 60e3).toISOString();
+    const base = { severity: "critical", status: "new", rule: "high_level", summary: "x", agent_name: "web01", src_ip: null,
+      mitre_ids: [], alert_count: 2, first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system",
+      created_at: t, updated_at: t, closed_at: null };
+    const rows = [{ ...base, id: 21, title: "Ransomware on web01", escalation_level: 1, escalated_at: t },
+      { ...base, id: 22, title: "Brute force on vpn", severity: "high", escalation_level: 0, escalation_due_at: new Date(now + 40 * 60e3).toISOString() }];
+    const puts: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write", "detections.manage"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: rows }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 2, handled: 0, proposals: 0 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/escalation": () => ({ status: 200, body: { enabled: true, critical: 15, high: 60, medium: 0, low: 0 } }),
+      "PUT /api/v1/incidents/escalation": (init) => { const b = JSON.parse(String(init?.body)); puts.push(b); return { status: 200, body: b }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByText("Escalated")).toBeInTheDocument();
+    expect(screen.getByText(/Pick up within (39|40) min/)).toBeInTheDocument();
+    const panel = await screen.findByRole("group", { name: "Escalation timers" });
+    expect(panel).toHaveTextContent("critical 15 min, high 60 min");
+    await userEvent.click(within(panel).getByText("Escalation timers"));
+    const crit = within(panel).getByLabelText("Critical (minutes)");
+    await userEvent.clear(crit);
+    await userEvent.type(crit, "10");
+    await userEvent.click(within(panel).getByRole("button", { name: "Save timers" }));
+    expect(puts).toEqual([{ enabled: true, critical: 10, high: 60, medium: 0, low: 0 }]);
+  });
+
   it("shows FortiGate and Clear NDR activity on the Network Security page", async () => {
     const t = new Date(now).toISOString();
     routes = {
