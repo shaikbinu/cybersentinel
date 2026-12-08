@@ -800,6 +800,24 @@ describe("console", () => {
     expect(screen.getByRole("list", { name: "Live data queries", hidden: true })).toHaveTextContent("incident_counts (days=7, group_by=severity) · 3 rows");
   });
 
+  it("switches between the glass and the classic look and remembers it", async () => {
+    localStorage.removeItem("cs-theme");
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [], embed_model: null, detail: "off" } }),
+      "GET /api/v1/ai/ask": () => ({ status: 200, body: [] }),
+    };
+    window.history.pushState({}, "", "/ai");
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Classic look" }));   // glass is the default
+    expect(document.documentElement.dataset.theme).toBe("classic");
+    expect(localStorage.getItem("cs-theme")).toBe("classic");
+    await userEvent.click(screen.getByRole("button", { name: "Glass look" }));
+    expect(document.documentElement.dataset.theme).toBe("glass");
+    expect(localStorage.getItem("cs-theme")).toBe("glass");
+    localStorage.removeItem("cs-theme");
+  });
+
   it("shows the AI administration page with external providers off", async () => {
     const approved: number[] = [];
     routes = {

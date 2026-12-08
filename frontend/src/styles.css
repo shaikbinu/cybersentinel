@@ -98,6 +98,7 @@ legend { color: var(--muted); font-size: 0.9rem; }
 .clock small { color: var(--muted); }
 .who small { color: var(--muted); }
 .menu-btn { display: none; }
+.theme-btn { padding: 0.35rem 0.8rem; font-size: 0.8rem; white-space: nowrap; }
 .content { padding: 1.25rem 1.5rem 2rem; max-width: 1680px; width: 100%; }
 
 /* Tiles, tables, chips */

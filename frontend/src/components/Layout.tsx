@@ -4,7 +4,19 @@ import { useAuth } from "../auth";
 import { ROLE_NAMES, visibleNav } from "../nav";
 import { Icon } from "./Icon";
 import { Brand } from "./Logo";
+import { getTheme, setTheme, type Theme } from "../theme";
 import { displayZone, fmtDate, fmtTime, now as serverNow } from "../time";
+
+function ThemeSwitch() {
+  const [theme, set] = useState<Theme>(getTheme);
+  const next: Theme = theme === "glass" ? "classic" : "glass";
+  return (
+    <button className="ghost theme-btn" onClick={() => { setTheme(next); set(next); }}
+      title="Switch between the glass and the classic look (saved in this browser)">
+      {next === "classic" ? "Classic look" : "Glass look"}
+    </button>
+  );
+}
 
 function Clock() {
   const [now, setNow] = useState(() => serverNow());
@@ -56,6 +68,7 @@ export function Layout() {
           <button className="ghost menu-btn" onClick={() => setOpen(!open)} aria-label="Toggle menu">☰</button>
           <div className="spacer" />
           <Clock />
+          <ThemeSwitch />
           {me && (
             <div className="who">
               <div className="avatar" aria-hidden="true">{initials}</div>
