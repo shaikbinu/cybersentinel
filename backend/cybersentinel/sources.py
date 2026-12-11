@@ -10,7 +10,7 @@ import ipaddress
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from . import audit, exposure, intel, lookups, providers
@@ -171,7 +171,9 @@ def answer_tests(db: Session) -> None:
             ok, why = ig.egress_ready(db, r.name)
             if not ok:
                 raise providers.ServiceError(why)
-            test = (providers.TEST.get(k.name) or exposure.TEST.get(k.name) or _dw_test(k.name)) if k else None
+            from . import notify
+            test = (providers.TEST.get(k.name) or exposure.TEST.get(k.name) or _dw_test(k.name)
+                    or notify.TEST.get(k.name)) if k else None
             msg = test(creds(db, r.name), ig.settings(db, r.name)) if test else "unknown template"
             if k and k.feed and (k.name in ALWAYS or ig.settings(db, r.name).get("feed")) and r.enabled:
                 msg += f"; import: {fetch(db, r.name)}"
@@ -236,30 +238,52 @@ def labels() -> dict[str, str]:
 
 
 def auto_lookups(db: Session, limit: int = 10) -> int:
-    """Queue lookups of the public indicators (addresses, domains, file hashes) of open incidents active in the last
-    3 days, those needing action first and the highest risk first, at the services set to look up automatically.
-    Results are cached for 24 hours, so each indicator is asked about at most once a day."""
-    if not any(lookups.providers(db, k, auto=True) for k in lookups.KINDS):
-        return 0
-    from . import incidents
-    since = datetime.now(UTC) - timedelta(days=3)
-    risk = func.coalesce(func.greatest(Incident.verdict_score, Incident.ai_score), -1)
-    checked = dict(db.execute(select(Lookup.incident_id, func.max(Lookup.requested_at)).where(
-        Lookup.incident_id.is_not(None), Lookup.requested_at >= since).group_by(Lookup.incident_id)).all())
+    """Queue automatic lookups: the public source address of incidents opened in the last day (services set to look
+    up new incidents), then every public indicator of open high and critical incidents (services set to look up those).
+    Returns how many lookups were queued."""
+    since = datetime.now(UTC) - timedelta(days=1)
     queued = 0
-    for inc in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN), Incident.last_seen >= since)
-                          .order_by(Incident.handled_auto.asc(), risk.desc(), Incident.last_seen.desc())
-                          .limit(200)).scalars().all():
-        if checked.get(inc.id) and inc.last_seen <= checked[inc.id]:
-            continue                       # no new alerts since its indicators were last queued
-        for kind, value in lookups.observables(db, inc.id):
-            _, new = lookups.request(db, value, "system", incident_id=inc.id, auto=True)
-            if new:
-                audit.record(db, "intel.lookup", actor="system", object_type="indicator", object_id=value,
-                             details={"kind": kind, "services": sorted(r.provider for r in new), "incident": inc.id,
-                                      "trigger": "auto"})
-                queued += len(new)
+    if lookups.providers(db, "ip", auto=True):
+        for inc in db.execute(select(Incident).where(Incident.created_at >= since, Incident.src_ip.is_not(None))
+                              .order_by(Incident.created_at.desc()).limit(50)).scalars():
+            try:
+                kind, value = lookups.classify(inc.src_ip or "")
+            except lookups.NotAllowed:
+                continue
+            queued += _auto_request(db, inc.id, kind, value, "auto")
             db.commit()
-        if queued >= limit:            # after the whole incident, so none of its indicators is skipped
+            if queued >= limit:
+                return queued
+    return queued + _auto_high(db, since, limit - queued)
+
+
+PER_INCIDENT = 8          # indicators of one incident looked up automatically, at most
+ACTIVE = timedelta(days=3)
+
+
+def _auto_high(db: Session, since: datetime, limit: int) -> int:
+    from . import incidents
+    if limit <= 0 or not any(lookups.providers(db, k, auto=True, high=True) for k in lookups.KINDS):
+        return 0
+    queued = 0
+    risk = func.coalesce(func.greatest(Incident.verdict_score, Incident.ai_score), -1)
+    # open incidents that are high or critical, or still need action (not handled automatically): highest risk first
+    for inc in db.execute(select(Incident).where(
+            Incident.status.in_(incidents.OPEN), Incident.last_seen >= datetime.now(UTC) - ACTIVE,
+            or_(Incident.severity.in_(("critical", "high")), Incident.handled_auto.is_(False)))
+            .order_by(risk.desc(), Incident.last_seen.desc()).limit(50)).scalars().all():
+        for kind, value in lookups.observables(db, inc.id)[:PER_INCIDENT]:
+            queued += _auto_request(db, inc.id, kind, value, "auto_high")
+        db.commit()
+        if queued >= limit:
             break
     return queued
+
+
+def _auto_request(db: Session, incident_id: int, kind: str, value: str, trigger: str) -> int:
+    _, new = lookups.request(db, value, "system", incident_id=incident_id, auto=True, high=trigger == "auto_high")
+    if new:
+        audit.record(db, "intel.lookup", actor="system", object_type="indicator", object_id=value,
+                     details={"kind": kind, "services": sorted(r.provider for r in new), "incident": incident_id,
+                              "trigger": trigger})
+    return len(new)

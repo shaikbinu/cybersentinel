@@ -232,9 +232,8 @@ def test_lookups_send_only_the_indicator_within_limits(client, login_as, db, kv,
     # automatic lookups use the same queue and limits
     db.query(Lookup).delete()
     db.commit()
-    assert sources.auto_lookups(db) == 2                                  # the address and the file hash
-    assert {r.value for r in db.query(Lookup).filter(Lookup.trigger == "auto")} == {"203.0.113.50", "b" * 64}
-    assert sources.auto_lookups(db) == 0                                  # no new alerts: not queued again
+    assert sources.auto_lookups(db) == 2         # the new incident's address, then (it is high) its file hash
+    assert {x.value for x in db.query(Lookup).filter(Lookup.trigger == "auto")} == {"203.0.113.50", "b" * 64}
 
 
 def test_lookup_classify():

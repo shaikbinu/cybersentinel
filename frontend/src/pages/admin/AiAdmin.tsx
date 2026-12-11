@@ -11,13 +11,61 @@ interface Admin {
   settings: { chat_model: string | null; embed_model: string | null; auto_summary: boolean; timeout_seconds: number; external_providers: string };
   knowledge: Record<string, { label: string; documents: number; chunks: number; updated: string | null }>;
   usage_24h: { purpose: string; trigger: string; status: string; count: number; avg_seconds: number | null }[];
+  coverage?: { open: number; judged: number; scored_current: number; scored_ever: number; summarised: number; proposals_pending: number; raised_by_ai: number };
+  proposals_30d?: { made: number; accepted: number; rejected: number };
+  errors?: { id: number; created_at: string; purpose: string; object_id: string | null; error: string | null; completion_tokens: number | null; seconds: number | null }[];
+}
+
+function pct(n: number, of: number) {
+  return of ? `${Math.round((n / of) * 100)}%` : "-";
+}
+
+// How much of the open work the AI has read, what people did with its proposals, and the latest failures.
+function Coverage({ d }: { d: Admin }) {
+  const c = d.coverage, p = d.proposals_30d;
+  if (!c) return null;
+  const decided = p ? p.accepted + p.rejected : 0;
+  return (
+    <section className="card" aria-label="AI coverage">
+      <h2>AI coverage</h2>
+      <div className="table-wrap">
+        <table aria-label="AI coverage of open incidents">
+          <thead><tr><th>Open incidents</th><th>Scored on the latest evidence</th><th>With an AI summary</th><th>Proposals waiting</th><th>Brought back by the AI</th></tr></thead>
+          <tbody><tr>
+            <td>{c.open}</td><td>{c.scored_current} of {c.judged} judged ({pct(c.scored_current, c.judged)})</td>
+            <td>{c.summarised} ({pct(c.summarised, c.open)})</td><td>{c.proposals_pending}</td><td>{c.raised_by_ai}</td>
+          </tr></tbody>
+        </table>
+      </div>
+      {p && <p>Last 30 days: the AI made {p.made} proposal(s); people accepted {p.accepted} and rejected {p.rejected}
+        {decided ? ` (${pct(p.accepted, decided)} accepted)` : ""}.</p>}
+      <p className="muted small">One triage request per incident gives the risk score, the summary and a proposal. Proposals are never carried out on their own: an analyst accepts or rejects each one.</p>
+      {d.errors && d.errors.length > 0 && (
+        <details>
+          <summary className="small">Latest failed AI requests ({d.errors.length})</summary>
+          <div className="table-wrap">
+            <table className="compact" aria-label="Failed AI requests">
+              <thead><tr><th>When</th><th>Purpose</th><th>Incident</th><th>Error</th><th>Tokens</th><th>Time</th></tr></thead>
+              <tbody>{d.errors.map((e) => (
+                <tr key={e.id}><td>{fmtDateTime(e.created_at)}</td><td>{PURPOSE[e.purpose] ?? e.purpose}</td><td>{e.object_id ? `#${e.object_id}` : ""}</td>
+                  <td className="small">{e.error}</td><td>{e.completion_tokens ?? ""}</td><td>{e.seconds != null ? `${e.seconds} s` : ""}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </details>
+      )}
+    </section>
+  );
 }
 interface Doc {
   id: number; title: string; body: string; created_by: string; updated_at: string; status: "approved" | "draft";
   origin: "human" | "ai"; source_incidents: number[]; approved_by: string | null; approved_at: string | null;
 }
 
-const PURPOSE: Record<string, string> = { incident_summary: "Incident summary", knowledge_question: "Question", ai_check: "Health check" };
+const PURPOSE: Record<string, string> = {
+  incident_summary: "Incident summary", incident_risk: "Incident triage (score, summary, proposal)", knowledge_question: "Question", ai_check: "Health check",
+  soc_briefing: "Daily SOC briefing", report_summary: "Report executive summary", noise_review: "Noise review",
+};
 
 export function AiAdmin() {
   const [d, setD] = useState<Admin | null>(null);
@@ -180,6 +228,8 @@ export function AiAdmin() {
           </ul>
         )}
       </section>
+
+      {d && <Coverage d={d} />}
 
       <section className="card" aria-label="Usage">
         <h2>Last 24 hours</h2>

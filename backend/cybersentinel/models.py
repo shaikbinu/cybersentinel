@@ -373,6 +373,31 @@ class AlertSuppression(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class NoiseProposal(Base):
+    """The local AI's view on one noisy rule (ai_digest.py): a suppression proposal a person accepts or rejects,
+    or "kept" when the AI says the alerts carry signal. Accepting creates a normal, audited suppression."""
+    __tablename__ = "noise_proposals"
+    __table_args__ = {"schema": "core"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    source: Mapped[str] = mapped_column(String(32))
+    rule_id: Mapped[str] = mapped_column(String(32))
+    agent_name: Mapped[str | None] = mapped_column(String(128))     # set: only on this host
+    description: Mapped[str | None] = mapped_column(String(300))
+    level: Mapped[int | None] = mapped_column(Integer)
+    count_24h: Mapped[int] = mapped_column(Integer, default=0)
+    agents: Mapped[int] = mapped_column(Integer, default=0)
+    category: Mapped[str] = mapped_column(String(32), default="noise")
+    reason: Mapped[str] = mapped_column(String(1000), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending / accepted / rejected / kept
+    ai_request_id: Mapped[int | None] = mapped_column(BigInteger)
+    model: Mapped[str | None] = mapped_column(String(128))
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suppression_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = {"schema": "events"}
@@ -417,6 +442,33 @@ class Incident(Base):
     ai_basis: Mapped[str | None] = mapped_column(String(64))                # verdict and alert count it scored
     ai_model: Mapped[str | None] = mapped_column(String(64))
     ai_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # AI triage proposal (ai_risk.py): a suggestion a person accepts or rejects; never carried out on its own
+    ai_proposal: Mapped[str | None] = mapped_column(String(32))   # close_benign / close_false_positive / escalate
+    ai_proposal_reason: Mapped[str | None] = mapped_column(String(1000))
+    ai_proposal_state: Mapped[str | None] = mapped_column(String(16))      # pending / accepted / rejected
+    ai_proposal_by: Mapped[str | None] = mapped_column(String(64))         # who accepted or rejected it
+    ai_proposal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_proposal_rejected: Mapped[list] = mapped_column(JSONB, default=list)  # kinds a person rejected: not again
+    # Escalation timers (escalation.py): 1 = not picked up within the severity's timer, 2 = within twice the timer
+    escalation_level: Mapped[int] = mapped_column(Integer, default=0)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Notification(Base):
+    """A message for one notification channel (notify.py): sent at most once per channel, incident and event."""
+    __tablename__ = "notifications"
+    __table_args__ = {"schema": "core"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    channel: Mapped[str] = mapped_column(String(80))          # the integration's name, e.g. teams-1
+    event: Mapped[str] = mapped_column(String(32))            # incident / escalation-1 / escalation-2
+    incident_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), default="pending")   # pending / sent / error / skipped
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_attempt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(String(500))
 
 
 class IncidentAlert(Base):

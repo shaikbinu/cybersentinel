@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from .. import audit, noise
+from .. import ai_digest, audit, noise
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
-from ..models import Alert, AlertSuppression
+from ..models import Alert, AlertSuppression, NoiseProposal
 from ..schemas import SuppressionIn, SuppressionOut
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -243,6 +243,57 @@ def alert_noise(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(req
             "agent_health": noise.agent_health_issues(db, since),
             "operational": noise.category_issues(db, since, "operational"),
             "protected_groups": noise.protected_groups()}
+
+
+@router.get("/noise/proposals")
+def noise_proposals(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The local AI's noise-tuning proposals waiting for a decision, and the latest decided or kept ones."""
+    pending = db.execute(select(NoiseProposal).where(NoiseProposal.status == "pending")
+                         .order_by(NoiseProposal.count_24h.desc())).scalars().all()
+    recent = db.execute(select(NoiseProposal).where(NoiseProposal.status != "pending")
+                        .order_by(NoiseProposal.id.desc()).limit(20)).scalars().all()
+    return {"pending": [ai_digest.proposal_out(x) for x in pending],
+            "recent": [ai_digest.proposal_out(x) for x in recent]}
+
+
+def _pending_proposal(db: Session, pid: int) -> NoiseProposal:
+    x = db.get(NoiseProposal, pid)
+    if x is None:
+        raise Problem(404, "Proposal not found")
+    if x.status != "pending":
+        raise Problem(409, "This proposal was already decided")
+    return x
+
+
+@router.post("/noise/proposals/{pid}/accept")
+def accept_noise_proposal(pid: int, request: Request, p: Principal = Depends(require("detections.manage")),
+                          db: Session = Depends(get_db)):
+    """Accepting creates a normal suppression in the person's name (protected alerts still never hide)."""
+    x = _pending_proposal(db, pid)
+    s = ai_digest.accept_noise(db, x, p.user.username, p.user.id)
+    common = {"ip": client_ip(request), "trace_id": getattr(request.state, "trace_id", None)}
+    audit.record(db, "alerts.suppression.add", actor_id=p.user.id, actor=p.user.username,
+                 object_type="alert_suppression", object_id=str(s.id), **common,
+                 details={"rule_id": s.rule_id, "agent_name": s.agent_name, "rule_group": None, "source": s.source,
+                          "reason": s.reason, "category": s.category, "ai_noise_proposal": x.id})
+    audit.record(db, "alerts.noise_proposal.accept", actor_id=p.user.id, actor=p.user.username,
+                 object_type="noise_proposal", object_id=str(x.id), **common,
+                 details={"suppression_id": s.id, "rule_id": x.rule_id, "agent_name": x.agent_name})
+    db.commit()
+    return ai_digest.proposal_out(x)
+
+
+@router.post("/noise/proposals/{pid}/reject")
+def reject_noise_proposal(pid: int, request: Request, p: Principal = Depends(require("detections.manage")),
+                          db: Session = Depends(get_db)):
+    x = _pending_proposal(db, pid)
+    x.status, x.decided_by, x.decided_at = "rejected", p.user.username, datetime.now(UTC)
+    audit.record(db, "alerts.noise_proposal.reject", actor_id=p.user.id, actor=p.user.username,
+                 object_type="noise_proposal", object_id=str(x.id), ip=client_ip(request),
+                 trace_id=getattr(request.state, "trace_id", None),
+                 details={"rule_id": x.rule_id, "agent_name": x.agent_name, "reason": x.reason[:300]})
+    db.commit()
+    return ai_digest.proposal_out(x)
 
 
 @router.get("/suppressions", response_model=list[SuppressionOut])

@@ -103,12 +103,12 @@ describe("console", () => {
 
   it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "reports.read"] } }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "hunts.run"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/reports");
+    window.history.pushState({}, "", "/hunting");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Reports" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Threat Hunting" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -244,6 +244,107 @@ describe("console", () => {
     expect(patches).toEqual([{ assignee: "jdoe" }, { status: "false_positive", resolution: "Admin test tool" }]);
     await userEvent.click(screen.getByRole("button", { name: "← All incidents" }));
     expect(await screen.findByRole("table", { name: "Incidents" })).toBeInTheDocument();
+  });
+
+  it("shows AI noise suggestions and adds a suppression only when a SOC lead accepts", async () => {
+    const lead = { ...ME, roles: ["soc_lead"], permissions: [...ME.permissions, "detections.manage"] };
+    const t = new Date(now).toISOString();
+    const decided: string[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: lead }),
+      "GET /api/v1/alerts/noise": () => ({ status: 200, body: { hours: 24, total: 500, suppressed: 0, top_rules: [], top_agents: [], agent_health: [], operational: [], protected_groups: [] } }),
+      "GET /api/v1/alerts/suppressions": () => ({ status: 200, body: [] }),
+      "GET /api/v1/alerts/noise/proposals": () => ({ status: 200, body: {
+        pending: [{ id: 5, created_at: t, source: "wazuh", rule_id: "60602", agent_name: "TSH-HV03", description: "Windows application error event", level: 9,
+          count_24h: 480, agents: 1, category: "operational", reason: "Routine application crashes on one host.", status: "pending", model: "qwen3:30b", decided_by: null, decided_at: null }],
+        recent: [] } }),
+      "POST /api/v1/alerts/noise/proposals/5/accept": () => { decided.push("accept"); return { status: 200, body: {} }; },
+    };
+    window.history.pushState({}, "", "/soc/noise");
+    render(<App />);
+    const table = await screen.findByRole("table", { name: "AI noise suggestions" });
+    expect(table).toHaveTextContent("rule 60602 on TSH-HV03");
+    expect(table).toHaveTextContent("Routine application crashes on one host.");
+    expect(decided).toEqual([]);
+    await userEvent.click(within(table).getByRole("button", { name: "Accept" }));
+    expect(decided).toEqual(["accept"]);
+  });
+
+  it("shows the daily SOC briefing on the Overview with links to the incidents it names", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: OVERVIEW }),
+      "GET /api/v1/ai/briefing": () => ({ status: 200, body: { enabled: true, running: false, error: null, briefing: {
+        id: 1, created_at: t, model: "qwen3:30b", trigger: "auto", username: "system",
+        headline: "One confirmed sign-in attack needs action.", summary: "1,200 alerts and 3 new incidents in 24 hours.",
+        priorities: [{ incident_id: 4, action: "Reset alice's password and check her sign-ins.", title: "Password spraying against alice", severity: "critical", open: true }],
+        watch: ["Rule 60602 is firing 480 times a day on TSH-HV03."] } } }),
+    };
+    render(<App />);
+    const b = await screen.findByRole("region", { name: "Daily SOC briefing" });
+    expect(b).toHaveTextContent("One confirmed sign-in attack needs action.");
+    expect(within(b).getByRole("link", { name: "#4 Password spraying against alice" })).toHaveAttribute("href", "/incidents?id=4");
+    expect(b).toHaveTextContent("Rule 60602 is firing 480 times a day");
+    expect(within(b).getByRole("button", { name: "Write a new briefing" })).toBeInTheDocument();
+  });
+
+  it("shows an AI triage proposal and applies it only when the analyst accepts", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 9, title: "Blocked scan from 203.0.113.5", severity: "medium", status: "new", rule: "known_bad_ip",
+      summary: "x", agent_name: null, src_ip: "203.0.113.5", mitre_ids: [], alert_count: 3, first_seen: t, last_seen: t,
+      assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null,
+      verdict: "expected", verdict_score: 10, ai_score: 12, ai_agreement: "agree", ai_reasons: ["Every connection was blocked."],
+      ai_proposal: "close_benign", ai_proposal_reason: "All 3 connections were blocked by the firewall.", ai_proposal_state: "pending", ai_proposal_at: t };
+    const posts: string[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 0, handled: 1, proposals: 1 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/9": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [], playbooks: [] } }),
+      "POST /api/v1/incidents/9/ai-proposal/accept": () => { posts.push("accept"); return { status: 200, body: inc }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByRole("tab", { name: "AI proposals (1)" })).toBeInTheDocument();
+    expect(await screen.findByText("AI proposes: Close")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "#9 Blocked scan from 203.0.113.5" }));
+    const panel = await screen.findByRole("region", { name: "AI proposal" });
+    expect(panel).toHaveTextContent("All 3 connections were blocked by the firewall.");
+    expect(posts).toEqual([]);                                     // nothing happens on its own
+    await userEvent.click(within(panel).getByRole("button", { name: "Accept: close as resolved" }));
+    expect(posts).toEqual(["accept"]);
+  });
+
+  it("shows escalation timers on incidents and lets a SOC lead change them", async () => {
+    const t = new Date(now - 20 * 60e3).toISOString();
+    const base = { severity: "critical", status: "new", rule: "high_level", summary: "x", agent_name: "web01", src_ip: null,
+      mitre_ids: [], alert_count: 2, first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system",
+      created_at: t, updated_at: t, closed_at: null };
+    const rows = [{ ...base, id: 21, title: "Ransomware on web01", escalation_level: 1, escalated_at: t },
+      { ...base, id: 22, title: "Brute force on vpn", severity: "high", escalation_level: 0, escalation_due_at: new Date(now + 40 * 60e3).toISOString() }];
+    const puts: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write", "detections.manage"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: rows }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 2, handled: 0, proposals: 0 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/escalation": () => ({ status: 200, body: { enabled: true, critical: 15, high: 60, medium: 0, low: 0 } }),
+      "PUT /api/v1/incidents/escalation": (init) => { const b = JSON.parse(String(init?.body)); puts.push(b); return { status: 200, body: b }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByText("Escalated")).toBeInTheDocument();
+    expect(screen.getByText(/Pick up within (39|40) min/)).toBeInTheDocument();
+    const panel = await screen.findByRole("group", { name: "Escalation timers" });
+    expect(panel).toHaveTextContent("critical 15 min, high 60 min");
+    await userEvent.click(within(panel).getByText("Escalation timers"));
+    const crit = within(panel).getByLabelText("Critical (minutes)");
+    await userEvent.clear(crit);
+    await userEvent.type(crit, "10");
+    await userEvent.click(within(panel).getByRole("button", { name: "Save timers" }));
+    expect(puts).toEqual([{ enabled: true, critical: 10, high: 60, medium: 0, low: 0 }]);
   });
 
   it("shows FortiGate and Clear NDR activity on the Network Security page", async () => {
@@ -422,6 +523,82 @@ describe("console", () => {
     expect(screen.getByRole("table", { name: "Rating by area" })).toHaveTextContent("not monitored");
     expect(screen.getAllByText("Actively exploited CVE-2024-3094 on 2 host(s)").length).toBe(2);
     expect(screen.getByText("Why regular SOC monitoring matters")).toBeInTheDocument();
+  });
+
+  it("lists reports and exports by group with options, readiness and last generated", async () => {
+    const t = new Date(now - 2 * 3600e3).toISOString();
+    const entry = (key: string, group: string, format: string, title: string, href: string, extra: object = {}) =>
+      ({ key, group, format, title, description: `${title} description`, href, permission: "incidents.read", available: true, ready: true, note: null, last: null, ...extra });
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "reports.read"] } }),
+      "GET /api/v1/reports": () => ({ status: 200, body: {
+        scope: "own",
+        reports: [
+          entry("posture", "Executive", "pdf", "Security posture report", "/report/posture", { last: { at: t, by: "jdoe" } }),
+          entry("activity", "Executive", "pdf", "SOC activity report", "/report/activity", { options: { days: [7, 30, 90] } }),
+          entry("incidents_csv", "Operations", "csv", "Incidents", "/api/v1/reports/incidents.csv", { options: { days: [7, 30, 90, 365], status: ["all", "open", "closed"] } }),
+          entry("failed_signins_csv", "Identity", "csv", "Failed Microsoft 365 sign-ins", "/api/v1/identity/failed-signins?format=csv",
+            { ready: false, note: "Microsoft 365 is not connected", options: { days: [7, 14, 30] } }),
+          entry("vulnerabilities_csv", "Exposure", "csv", "Vulnerabilities", "/api/v1/vulnerabilities/export.csv", { available: false, ready: false }),
+        ],
+        recent: [{ ts: t, actor: "jdoe", action: "report.posture", object_id: "posture", details: { score: 61 } }],
+      } }),
+    };
+    window.history.pushState({}, "", "/reports");
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Reports" })).toBeInTheDocument();
+    expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
+    const posture = screen.getByRole("article", { name: "Security posture report" });
+    expect(posture).toHaveTextContent("Last generated 2 h ago by jdoe");
+    expect(within(posture).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/report/posture");
+    const activity = screen.getByRole("article", { name: "SOC activity report" });
+    expect(within(activity).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/report/activity?days=30");
+    await user.selectOptions(within(activity).getByLabelText("Period"), "7");
+    expect(within(activity).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/report/activity?days=7");
+    const inc = screen.getByRole("article", { name: "Incidents" });
+    await user.selectOptions(within(inc).getByLabelText("Incidents"), "open");
+    expect(within(inc).getByRole("link", { name: "Download CSV" })).toHaveAttribute("href", "/api/v1/reports/incidents.csv?days=30&status=open");
+    const m365 = screen.getByRole("article", { name: "Failed Microsoft 365 sign-ins" });
+    expect(m365).toHaveTextContent("Microsoft 365 is not connected");
+    expect(within(m365).queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Vulnerabilities" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 more report(s) need a role you do not have.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your recent reports" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Recent report activity" })).toHaveTextContent("Security posture report (score 61)");
+  });
+
+  it("renders the SOC activity report for the chosen period", async () => {
+    const t = new Date(now).toISOString();
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/reports/activity": () => ({ status: 200, body: {
+        generated_at: t, days: 7, since: new Date(now - 7 * 86400e3).toISOString(), until: t, organisation: ["corp.example"],
+        totals: { alerts: 1500, opened: 3, closed: 2, open_now: 2, opened_still_open: 1, handled_auto: 0, false_positive: 1, mean_hours_to_close: 18, median_hours_to_close: 18, truncated: false },
+        severity: { critical: 1, high: 1, medium: 1, low: 0 }, verdicts: { confirmed: 1, none: 2 },
+        rules: [{ code: "ID-01", title: "Password spraying against alice", count: 2 }],
+        assets: [{ name: "alice@corp.example", count: 2 }], addresses: [{ name: "203.0.113.9", count: 1 }], mitre: [],
+        daily: Array.from({ length: 8 }, (_, i) => ({ day: new Date(now - (7 - i) * 86400e3).toISOString().slice(0, 10), opened: i % 2, closed: 0 })),
+        incidents: [{ id: 4, code: "ID-01", title: "Password spraying against alice", severity: "critical", status: "new", verdict: "confirmed", subject: "alice@corp.example", created_at: t, closed_at: null, resolution: null }],
+        more: 0,
+      } }),
+      "GET /api/v1/reports/ai-summary": () => ({ status: 200, body: { id: 3, status: "ok", created_at: t, finished_at: t, model: "qwen3:30b", trigger: "auto", username: "system", error: null,
+        summary: { summary: "A quiet week with one confirmed password-spraying attack.", highlights: ["3 incidents opened"], recommendations: ["Enforce MFA for alice"] } } }),
+    };
+    window.history.pushState({}, "", "/report/activity?days=7");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Summary" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Executive summary" })).toBeInTheDocument();
+    expect(screen.getByText("A quiet week with one confirmed password-spraying attack.")).toBeInTheDocument();
+    expect(screen.getByText("Enforce MFA for alice")).toBeInTheDocument();
+    expect(calls.some((c) => c.url === "/api/v1/reports/ai-summary?report=activity&days=7")).toBe(true);
+    expect(calls.some((c) => c.url === "/api/v1/reports/activity?days=7")).toBe(true);
+    expect(screen.getByRole("table", { name: "Top detections" })).toHaveTextContent("ID-01");
+    expect(screen.getByRole("table", { name: "Verdicts" })).toHaveTextContent("Confirmed malicious");
+    expect(screen.getByText("Top ATT&CK techniques: none in this period.")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Incidents in the period" })).toHaveTextContent("Password spraying against alice");
+    expect(screen.getByRole("img", { name: "Incidents opened and resolved per day" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print / save as PDF" })).toBeInTheDocument();
   });
 
   it("lists exposed accounts on Dark Web Monitoring", async () => {
@@ -605,7 +782,8 @@ describe("console", () => {
         posted.push(JSON.parse(String(init?.body)));
         rows = [{ id: 3, created_at: t, finished_at: t, username: "jdoe", purpose: "knowledge_question", object_type: null, object_id: null,
           status: "ok", model: "qwen3:30b", response: "We blocked the range on the FortiGate.\n\nSources: incident #1", error: null,
-          prompt_tokens: 1, completion_tokens: 1, duration_ms: 1, question: "Password spraying before?", refs: [{ source: "incident", ref: "1", title: "x", label: "incident #1", score: 0.8 }] }];
+          prompt_tokens: 1, completion_tokens: 1, duration_ms: 1, question: "Password spraying before?", refs: [{ source: "incident", ref: "1", title: "x", label: "incident #1", score: 0.8 },
+            { source: "query", ref: "incident_counts", title: "q", label: "query: incident_counts (days=7, group_by=severity)", score: 1, rows: 3 }] }];
         return { status: 202, body: rows[0] };
       },
     };
@@ -617,6 +795,27 @@ describe("console", () => {
     const list = await screen.findByRole("list", { name: "Questions" });
     expect(list).toHaveTextContent("blocked the range");
     expect(list).toHaveTextContent("material given: incident #1");
+    expect(list).not.toHaveTextContent("material given: incident #1; query");
+    expect(list).toHaveTextContent("Live data used (1 read-only query)");
+    expect(screen.getByRole("list", { name: "Live data queries", hidden: true })).toHaveTextContent("incident_counts (days=7, group_by=severity) · 3 rows");
+  });
+
+  it("switches between the glass and the classic look and remembers it", async () => {
+    localStorage.removeItem("cs-theme");
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/ai/status": () => ({ status: 200, body: { enabled: false, available: false, models: [], embed_model: null, detail: "off" } }),
+      "GET /api/v1/ai/ask": () => ({ status: 200, body: [] }),
+    };
+    window.history.pushState({}, "", "/ai");
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Classic look" }));   // glass is the default
+    expect(document.documentElement.dataset.theme).toBe("classic");
+    expect(localStorage.getItem("cs-theme")).toBe("classic");
+    await userEvent.click(screen.getByRole("button", { name: "Glass look" }));
+    expect(document.documentElement.dataset.theme).toBe("glass");
+    expect(localStorage.getItem("cs-theme")).toBe("glass");
+    localStorage.removeItem("cs-theme");
   });
 
   it("shows the AI administration page with external providers off", async () => {
@@ -627,7 +826,11 @@ describe("console", () => {
         status: { enabled: true, available: true, models: ["qwen3:30b"], embed_model: "qwen3-embedding:0.6b", detail: null },
         settings: { chat_model: "qwen3:30b", embed_model: "qwen3-embedding:0.6b", auto_summary: true, timeout_seconds: 300, external_providers: "off" },
         knowledge: { incident: { label: "Past incident", documents: 4, chunks: 4, updated: null }, kev: { label: "Known exploited vulnerability", documents: 900, chunks: 900, updated: null }, runbook: { label: "Runbook", documents: 0, chunks: 0, updated: null } },
-        usage_24h: [{ purpose: "incident_summary", trigger: "auto", status: "ok", count: 7, avg_seconds: 41.2 }] } }),
+        usage_24h: [{ purpose: "incident_summary", trigger: "auto", status: "ok", count: 7, avg_seconds: 41.2 }],
+        coverage: { open: 33, judged: 33, scored_current: 30, scored_ever: 33, summarised: 33, proposals_pending: 4, raised_by_ai: 2 },
+        proposals_30d: { made: 10, accepted: 6, rejected: 2 },
+        errors: [{ id: 5, created_at: new Date(now).toISOString(), purpose: "incident_risk", object_id: "12",
+          error: "The model did not return a usable summary: the answer was cut off at the 400-token limit; try again", completion_tokens: 400, seconds: 70 }] } }),
       "GET /api/v1/ai/knowledge/docs": () => ({ status: 200, body: { drafting: 0, docs: [{ id: 4, title: "Rootkit on web servers (AI draft)", body: "When to use\nRootkit alerts.",
         created_by: "system", updated_at: new Date(now).toISOString(), status: "draft", origin: "ai", source_incidents: [3, 5, 9], approved_by: null, approved_at: null }] } }),
       "POST /api/v1/ai/knowledge/docs/4/approve": () => { approved.push(4); return { status: 200, body: {} }; },
@@ -637,6 +840,9 @@ describe("console", () => {
     expect(await screen.findByRole("region", { name: "External providers" })).toHaveTextContent("No data leaves this deployment");
     expect(await screen.findByRole("table", { name: "Knowledge sources" })).toHaveTextContent("Known exploited vulnerability");
     expect(screen.getByRole("table", { name: "AI usage" })).toHaveTextContent("41.2 s");
+    expect(screen.getByRole("table", { name: "AI coverage of open incidents" })).toHaveTextContent("30 of 33 judged (91%)");
+    expect(screen.getByRole("region", { name: "AI coverage" })).toHaveTextContent("people accepted 6 and rejected 2 (75% accepted)");
+    expect(screen.getByText(/cut off at the 400-token limit/)).toBeInTheDocument();
     const list = screen.getByRole("list", { name: "Runbook list" });
     expect(list).toHaveTextContent("AI-generated, unverified");
     expect(list).toHaveTextContent("From incidents #3, #5, #9");

@@ -268,3 +268,236 @@ def test_worker_scores_risk_before_summaries_and_records_it(db, gateway):
     assert row.purpose == "incident_risk" and row.trigger == "auto" and "rule_verdict" in row.prompt
     assert db.query(AuditLog).filter(AuditLog.action == "ai.request").count() == 1
     assert ai_worker.run_once().startswith("summarised")       # scored on this basis: summaries go next
+
+
+# --- One triage request: score, summary and a proposal a person accepts or rejects --------------------------------
+
+TRIAGE = {"score": 15, "agreement": "agree", "needs_human": False, "reasons": ["Both attempts were blocked."],
+          "what_happened": "Two blocked SSH attempts on web-01.", "hosts": ["web-01"], "why_it_matters": "Low risk.",
+          "could_be_benign": "Internet scanning.", "next_checks": ["Confirm the block"],
+          "proposal": "close_benign", "proposal_reason": "Both attempts were blocked."}
+
+
+def _judged(db, verdict="check", score=40):
+    inc = _incident(db, scored=False)
+    inc.verdict, inc.verdict_score, inc.handled_auto = verdict, score, False
+    db.commit()
+    return inc
+
+
+def _answer(db, inc, d):
+    from cybersentinel import ai_risk
+    row = AiRequest(username="system", purpose=ai_risk.PURPOSE, object_type="incident", object_id=str(inc.id),
+                    status="ok", model="local", prompt="p", prompt_sha256="0" * 64, response=json.dumps(d),
+                    trigger="auto")
+    db.add(row)
+    db.flush()
+    r = ai_risk.apply(db, inc, row)
+    db.commit()
+    return r
+
+
+def test_one_triage_request_scores_summarises_and_proposes(db, gateway):
+    from cybersentinel import ai_risk, ai_worker
+    fake, _ = gateway
+    inc = _judged(db)
+    fake.answer = json.dumps(TRIAGE)
+    assert ai_worker.run_once() == f"scored incident {inc.id}: 15 +summary +proposal close_benign"
+    assert fake.calls[0]["options"]["num_predict"] == ai_risk.MAX_TOKENS
+    assert "proposal" in fake.calls[0]["format"]["required"]
+    db.refresh(inc)
+    assert inc.ai_score == 15 and inc.ai_proposal == "close_benign" and inc.ai_proposal_state == "pending"
+    assert inc.status == "new"                                  # proposed, not done
+    summary = db.query(AiRequest).filter(AiRequest.purpose == "incident_summary").one()
+    assert summary.status == "ok" and summary.response.startswith("What happened\nTwo blocked SSH attempts")
+    assert "triage request" in summary.prompt and summary.trigger == "auto"
+    assert ai_worker.run_once() == "idle"                       # the summary came with the triage: no second call
+    assert len(fake.calls) == 1
+    assert db.query(AuditLog).filter(AuditLog.action == "incident.ai_proposal").count() == 1
+
+
+def test_proposal_guardrails():
+    from cybersentinel import ai_risk
+    from cybersentinel.models import Incident
+
+    def inc(**kw):
+        base = {"status": "new", "verdict": "check", "handled_override": False, "ai_proposal_rejected": []}
+        return Incident(**(base | kw))
+    close = {"score": 20, "needs_human": False, "proposal": "close_benign"}
+    assert ai_risk.allowed(inc(), close) == "close_benign"
+    assert ai_risk.allowed(inc(verdict="likely"), close) is None              # never close a likely attack
+    assert ai_risk.allowed(inc(verdict="confirmed"), close) is None
+    assert ai_risk.allowed(inc(), close | {"score": 55}) is None
+    assert ai_risk.allowed(inc(), close | {"needs_human": True}) is None
+    assert ai_risk.allowed(inc(handled_override=True), close) is None         # a person said: look at it
+    assert ai_risk.allowed(inc(ai_proposal_rejected=["close_benign"]), close) is None
+    assert ai_risk.allowed(inc(status="resolved"), close) is None
+    esc = {"score": 80, "needs_human": False, "proposal": "escalate"}
+    assert ai_risk.allowed(inc(), esc) == "escalate"
+    assert ai_risk.allowed(inc(), esc | {"score": 30}) is None
+    assert ai_risk.allowed(inc(status="investigating"), esc) is None
+    assert "proposal" not in ai_risk.parse(json.dumps(TRIAGE | {"proposal": "delete_host"}))
+    assert ai_risk.parse(json.dumps(TRIAGE | {"proposal": "none"})).get("proposal") is None
+    stored = ai_risk.render(json.dumps(TRIAGE))                  # what the audit trail keeps parses the same
+    assert ai_risk.parse(stored) == ai_risk.parse(json.dumps(TRIAGE))
+
+
+def test_analyst_rejects_then_accepts_an_escalation(client, login_as, db, gateway):
+    from cybersentinel import ai_worker
+    from cybersentinel.models import Incident
+    fake, _ = gateway
+    inc = _judged(db)
+    fake.answer = json.dumps(TRIAGE)
+    ai_worker.run_once()
+    login_as(["customer_viewer"])
+    assert client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).status_code == 403
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_analyst"], username="ana")
+    assert client.get("/api/v1/incidents/queue").json()["proposals"] == 1
+    assert [i["id"] for i in client.get("/api/v1/incidents?state=open&queue=proposals").json()] == [inc.id]
+    r = client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/reject", headers=H)
+    assert r.status_code == 200 and r.json()["ai_proposal_state"] == "rejected" and r.json()["status"] == "new"
+    assert client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).status_code == 409
+    db.expire_all()
+    inc = db.get(Incident, inc.id)
+    _answer(db, inc, TRIAGE)                                    # the same proposal again: not made again
+    assert inc.ai_proposal_state == "rejected" and inc.ai_proposal_rejected == ["close_benign"]
+    _answer(db, inc, TRIAGE | {"score": 82, "needs_human": True, "proposal": "escalate",
+                               "proposal_reason": "A login succeeded after the failures."})
+    assert inc.ai_proposal == "escalate" and inc.ai_proposal_state == "pending"
+    r = client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).json()
+    assert r["status"] == "investigating" and r["assignee"] == "ana" and r["ai_proposal_state"] == "accepted"
+    assert r["ai_proposal_by"] == "ana"
+    actions = {a for (a,) in db.query(AuditLog.action)}
+    assert {"incident.ai_proposal", "incident.ai_proposal_reject", "incident.ai_proposal_accept"} <= actions
+
+
+def test_accepting_a_close_proposal_closes_in_the_analysts_name(client, login_as, db, gateway):
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    inc = _judged(db)
+    fake.answer = json.dumps(TRIAGE)
+    ai_worker.run_once()
+    login_as(["soc_analyst"], username="ana")
+    r = client.post(f"/api/v1/incidents/{inc.id}/ai-proposal/accept", headers=H).json()
+    assert r["status"] == "resolved" and r["closed_at"]
+    assert r["resolution"] == "Both attempts were blocked. (AI proposal accepted by ana)"
+    assert client.get("/api/v1/incidents/queue").json()["proposals"] == 0
+    notes = client.get(f"/api/v1/incidents/{inc.id}").json()["notes"]
+    assert any("AI proposal accepted by ana" in n["text"] and n["author"] == "ana" for n in notes)
+
+
+def test_ai_admin_shows_coverage_and_failures(client, login_as, db, gateway):
+    from cybersentinel import ai_worker
+    fake, _ = gateway
+    _judged(db)
+    fake.answer = '{"score": 40, "agreement": "agree", "needs_human": false, "reasons": ["cut'
+    ai_worker.run_once()
+    login_as(["ai_admin"])
+    d = client.get("/api/v1/ai/admin").json()
+    assert d["coverage"]["open"] == 1 and d["coverage"]["scored_current"] == 0 and d["coverage"]["summarised"] == 0
+    assert d["errors"][0]["purpose"] == "incident_risk" and "not in the requested format" in d["errors"][0]["error"]
+    assert d["proposals_30d"] == {"made": 0, "accepted": 0, "rejected": 0}
+
+
+# --- Scheduled AI work: daily briefing, report summaries, noise-tuning proposals ---------------------------------
+
+
+def test_daily_briefing_is_written_once_a_day_and_links_real_incidents(client, login_as, db, gateway):
+    from cybersentinel import ai_digest, ai_worker
+    fake, _ = gateway
+    inc = _incident(db)
+    fake.answer = json.dumps({"headline": "One incident needs action.", "summary": "2 alerts, 1 incident.",
+                              "priorities": [{"incident_id": inc.id, "action": "Check web-01."},
+                                             {"incident_id": 99999, "action": "Invented."}],
+                              "watch": ["Rule 100 on web-01."]})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.briefing_job,)) == "soc_briefing daily: ok"
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.briefing_job,)) is None   # once a day
+    sent = fake.calls[0]["messages"][1]["content"]
+    assert sent.startswith("<soc_data>") and "open_incidents_needing_action" in sent
+    login_as(["soc_analyst"])
+    b = client.get("/api/v1/ai/briefing").json()["briefing"]
+    assert b["headline"] == "One incident needs action." and b["watch"] == ["Rule 100 on web-01."]
+    assert b["priorities"][0]["incident_id"] == inc.id and b["priorities"][0]["title"] == inc.title
+    assert b["priorities"][1]["incident_id"] is None                                     # unknown ids dropped
+    assert client.post("/api/v1/ai/briefing", headers=H).status_code == 202             # on request too
+    assert db.query(AiRequest).filter(AiRequest.purpose == "soc_briefing").count() == 2
+
+
+def test_report_executive_summary_on_request_and_on_schedule(client, login_as, db, gateway):
+    from cybersentinel import ai_digest, ai_worker
+    fake, _ = gateway
+    _incident(db)
+    fake.answer = json.dumps({"summary": "A quiet month.", "highlights": ["1 incident opened"],
+                              "recommendations": ["Patch web-01"]})
+    login_as(["soc_analyst"])
+    assert client.get("/api/v1/reports/ai-summary?report=activity&days=30").json() is None
+    assert client.post("/api/v1/reports/ai-summary?report=activity&days=30", headers=H).status_code == 202
+    got = client.get("/api/v1/reports/ai-summary?report=activity&days=30").json()
+    assert got["status"] == "ok" and got["summary"]["summary"] == "A quiet month."
+    assert got["summary"]["recommendations"] == ["Patch web-01"]
+    assert fake.calls[-1]["messages"][1]["content"].startswith("<report_data>")
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.activity_job,)) is None   # written today already
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.posture_job,)) == "report_summary posture: ok"
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["customer_viewer"])
+    assert client.post("/api/v1/reports/ai-summary?report=posture", headers=H).status_code == 403
+    assert client.get("/api/v1/reports/ai-summary?report=posture").json()["status"] == "ok"
+
+
+def _noisy(db, rule="61999", host="TSH-HV03", n=5, level=7, groups=("syslog",)):
+    wazuh.store_alerts(db, [hit(rule, level, host, m, groups=groups) for m in range(1, n + 1)])
+    db.commit()
+
+
+def test_noise_review_proposes_and_only_a_lead_can_accept(client, login_as, db, gateway, monkeypatch):
+    from cybersentinel import ai_digest, ai_worker
+    from cybersentinel.models import Alert, AlertSuppression, Incident, IncidentAlert
+    fake, _ = gateway
+    monkeypatch.setattr(ai_digest, "NOISE_MIN_COUNT", 3)
+    _noisy(db)                                                            # routine and noisy
+    _noisy(db, "5710", "web-01", groups=("authentication_failed",))      # protected: never proposed
+    _noisy(db, "7001", "db-01")                                          # behind an incident: never proposed
+    _noisy(db, "100", "web-01", level=12)                                # incident level: never proposed
+    incidents.run(db)
+    inc = db.query(Incident).first()
+    db.add(IncidentAlert(incident_id=inc.id, alert_id=db.query(Alert.id).filter(Alert.rule_id == "7001").first()[0]))
+    db.commit()
+    assert [c["rule_id"] for c in ai_digest.noise_candidates(db)] == ["61999"]
+    fake.answer = json.dumps({"decision": "suppress", "category": "operational", "scope": "rule_on_agent",
+                              "agent": "TSH-HV03", "reason": "Routine application errors on one host."})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.noise_job,)) == "noise_review wazuh:61999: ok (pending)"
+    assert fake.calls[-1]["messages"][1]["content"].startswith("<noise_data>")
+    assert ai_digest.noise_candidates(db) == []                                         # not reviewed twice
+    assert db.query(AlertSuppression).filter(AlertSuppression.rule_id == "61999").count() == 0   # nothing hidden
+    login_as(["soc_analyst"])
+    pid = client.get("/api/v1/alerts/noise/proposals").json()["pending"][0]["id"]
+    assert client.post(f"/api/v1/alerts/noise/proposals/{pid}/accept", headers=H).status_code == 403
+    client.post("/api/v1/auth/logout", headers=H)
+    login_as(["soc_lead"], username="lee")
+    r = client.post(f"/api/v1/alerts/noise/proposals/{pid}/accept", headers=H).json()
+    assert r["status"] == "accepted" and r["decided_by"] == "lee"
+    assert client.post(f"/api/v1/alerts/noise/proposals/{pid}/reject", headers=H).status_code == 409
+    s = db.query(AlertSuppression).filter(AlertSuppression.rule_id == "61999").one()
+    assert s.agent_name == "TSH-HV03" and s.created_by == "lee" and s.category == "operational"
+    assert "AI proposal" in s.reason and len(s.reason) <= 300
+    actions = {a for (a,) in db.query(AuditLog.action)}
+    assert {"alerts.noise_proposal", "alerts.noise_proposal.accept", "alerts.suppression.add"} <= actions
+
+
+def test_noise_review_keeps_signal_and_never_trusts_an_invented_host(db, gateway, monkeypatch):
+    from cybersentinel import ai_digest, ai_worker
+    from cybersentinel.models import NoiseProposal
+    fake, _ = gateway
+    monkeypatch.setattr(ai_digest, "NOISE_MIN_COUNT", 3)
+    _noisy(db)
+    fake.answer = json.dumps({"decision": "suppress", "category": "noise", "scope": "rule_on_agent",
+                              "agent": "SOME-OTHER-HOST", "reason": "x"})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.noise_job,)).endswith("(kept)")
+    p = db.query(NoiseProposal).one()
+    assert p.status == "kept" and p.agent_name is None and "not in the data" in p.reason
+    _noisy(db, "62000")
+    fake.answer = json.dumps({"decision": "keep", "category": "noise", "scope": "rule", "agent": "",
+                              "reason": "Could be misuse."})
+    assert ai_worker.digest_round(force=True, jobs=(ai_digest.noise_job,)).endswith("(kept)")
+    assert ai_digest.noise_candidates(db) == []                                         # both reviewed for 30 days

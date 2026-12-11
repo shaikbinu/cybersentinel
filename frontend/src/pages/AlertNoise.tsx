@@ -36,6 +36,70 @@ function matchText(s: Suppression): string {
   return parts.join(" + ");
 }
 
+interface NoiseProposal {
+  id: number; created_at: string; source: string; rule_id: string; agent_name: string | null; description: string | null; level: number | null;
+  count_24h: number; agents: number; category: string; reason: string; status: "pending" | "accepted" | "rejected" | "kept";
+  model: string | null; decided_by: string | null; decided_at: string | null;
+}
+
+// The local AI reviews the noisiest rules (never protected ones, never rules behind an incident) and proposes
+// hiding routine ones. Nothing is hidden until someone with rule-tuning rights accepts.
+function AiNoiseProposals({ manage, onChange }: { manage: boolean; onChange: () => void }) {
+  const [d, setD] = useState<{ pending: NoiseProposal[]; recent: NoiseProposal[] } | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => { api<{ pending: NoiseProposal[]; recent: NoiseProposal[] }>("/alerts/noise/proposals").then(setD).catch(() => setD(null)); }, []);
+  useEffect(() => load(), [load]);
+  if (!d) return null;
+  const decide = async (p: NoiseProposal, what: "accept" | "reject") => {
+    setError("");
+    try {
+      await api(`/alerts/noise/proposals/${p.id}/${what}`, { method: "POST" });
+      load();
+      onChange();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const scope = (p: NoiseProposal) => `rule ${p.rule_id}${p.agent_name ? ` on ${p.agent_name}` : " on every host"}`;
+  return (
+    <section aria-label="AI noise proposals">
+      <h2>AI suggestions <span className="ai-badge">Local AI · you decide</span></h2>
+      <p className="muted small">The local AI reviews the noisiest detection rules once they pass 100 alerts a day. Rules tagged with ATT&amp;CK, in a protected group, at incident level, or behind an incident in the last 30 days are never proposed. Accepting adds a normal suppression in your name.</p>
+      {error && <p role="alert" className="error">{error}</p>}
+      {d.pending.length === 0 ? <p className="muted">No suggestions waiting.</p> : (
+        <div className="table-wrap">
+          <table aria-label="AI noise suggestions">
+            <thead><tr><th>Suppress</th><th>Description</th><th>Alerts (24 h)</th><th>As</th><th>Why</th>{manage && <th />}</tr></thead>
+            <tbody>
+              {d.pending.map((p) => (
+                <tr key={p.id}>
+                  <td className="mono small">{SOURCES[p.source] ?? p.source} {scope(p)}</td>
+                  <td>{p.description ?? ""}</td><td>{p.count_24h} on {p.agents} host(s)</td>
+                  <td>{CATEGORY[p.category] ?? p.category}</td><td className="small">{p.reason}</td>
+                  {manage && <td className="row">
+                    <button className="small" onClick={() => void decide(p, "accept")}>Accept</button>
+                    <button className="ghost small" onClick={() => void decide(p, "reject")}>Reject</button>
+                  </td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {d.recent.length > 0 && (
+        <details>
+          <summary className="small">Recent AI reviews ({d.recent.length})</summary>
+          <ul className="small">
+            {d.recent.map((p) => (
+              <li key={p.id}>{scope(p)}: {p.status === "kept" ? "the AI said to keep showing it" : `${p.status} by ${p.decided_by ?? ""}`}{p.decided_at ? ` ${ago(p.decided_at)}` : ` ${ago(p.created_at)}`}. {p.reason}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
 export function AlertNoise() {
   const { me } = useAuth();
   const manage = can(me, "detections.manage");
@@ -108,6 +172,8 @@ export function AlertNoise() {
           {noise.total} alerts in the window, <strong>{noise.suppressed} suppressed</strong>, {noise.total - noise.suppressed} shown.
         </p>
       )}
+
+      <AiNoiseProposals manage={manage} onChange={() => void load()} />
 
       <h2>Top rules</h2>
       <div className="table-wrap">

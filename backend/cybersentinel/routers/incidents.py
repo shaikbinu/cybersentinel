@@ -7,13 +7,13 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import audit, incidents, playbooks, rulebook
+from .. import ai_risk, audit, escalation, incidents, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
 from ..models import Alert, Incident, IncidentAlert, IncidentNote, User
-from ..schemas import IncidentNoteIn, IncidentOut, IncidentPatch
+from ..schemas import EscalationPolicyIn, IncidentNoteIn, IncidentOut, IncidentPatch
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -27,9 +27,11 @@ def risk(i: Incident) -> int | None:
     return max(known) if known else None
 
 
-def _out(i: Incident) -> IncidentOut:
+def _out(i: Incident, pol: dict | None = None) -> IncidentOut:
     o = IncidentOut.model_validate(i, from_attributes=True)
     o.risk = risk(i)
+    if pol is not None and i.status in incidents.OPEN:
+        o.escalation_due_at = escalation.due(i, pol)
     return o
 
 
@@ -48,11 +50,13 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 @router.get("", response_model=list[IncidentOut])
 def list_incidents(state: Literal["open", "closed", "all"] = "open",
                    severity: Literal["critical", "high", "medium", "low"] | None = None,
-                   queue: Literal["needs_action", "handled", "all"] = "all",
+                   queue: Literal["needs_action", "handled", "proposals", "all"] = "all",
                    limit: int = Query(100, ge=1, le=500),
                    p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     q = select(Incident)
-    if queue != "all":
+    if queue == "proposals":
+        q = q.where(Incident.ai_proposal_state == "pending")
+    elif queue != "all":
         q = q.where(Incident.handled_auto.is_(queue == "handled"))
     if state == "open":
         q = q.where(Incident.status.in_(incidents.OPEN))
@@ -64,17 +68,78 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
         q = q.order_by(_RISK.desc(), _SEV_ORDER.desc(), Incident.last_seen.desc())
     else:
         q = q.order_by(Incident.last_seen.desc())
-    return [_out(i) for i in db.execute(q.limit(limit)).scalars()]
+    pol = escalation.policy(db)
+    return [_out(i, pol) for i in db.execute(q.limit(limit)).scalars()]
 
 
 @router.get("/queue")
 def queue_counts(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
-    """How many open incidents need action and how many were handled automatically, and by which verdict."""
-    from sqlalchemy import func
+    """How many open incidents need action, how many were handled automatically (and by which verdict), and how
+    many have an AI proposal waiting for a person."""
     rows = db.execute(select(Incident.handled_auto, Incident.verdict, func.count()).where(
         Incident.status.in_(incidents.OPEN)).group_by(Incident.handled_auto, Incident.verdict)).all()
+    proposals = db.execute(select(func.count()).select_from(Incident).where(
+        Incident.status.in_(incidents.OPEN), Incident.ai_proposal_state == "pending")).scalar_one()
     return {"needs_action": sum(n for h, _, n in rows if not h), "handled": sum(n for h, _, n in rows if h),
+            "proposals": proposals,
             "verdicts": {f"{'handled' if h else 'open'}:{v or 'none'}": n for h, v, n in rows}}
+
+
+PROPOSAL_LABEL = {"close_benign": "close as resolved (benign)", "close_false_positive": "close as a false positive",
+                  "escalate": "escalate for investigation"}
+
+
+def _pending(db: Session, iid: int) -> Incident:
+    inc = _get(db, iid)
+    if inc.ai_proposal_state != "pending" or not inc.ai_proposal:
+        raise Problem(409, "This incident has no open AI proposal")
+    if inc.status not in incidents.OPEN:
+        raise Problem(409, "The incident is already closed")
+    return inc
+
+
+@router.post("/{iid}/ai-proposal/accept", response_model=IncidentOut)
+def accept_ai_proposal(iid: int, request: Request, p: Principal = Depends(require("incidents.write")),
+                       db: Session = Depends(get_db)):
+    """A person accepts the AI's proposal: only now is anything changed, in their name, and audited."""
+    inc = _pending(db, iid)
+    now = datetime.now(UTC)
+    kind, reason, before = inc.ai_proposal, (inc.ai_proposal_reason or "").strip(), inc.status
+    who = p.user.username
+    if kind in ai_risk.CLOSE:
+        inc.status, inc.closed_at = ai_risk.CLOSE[kind], now
+        inc.resolution = f"{reason or 'Closed on the AI proposal'} (AI proposal accepted by {who})"[:1000]
+        text = f"Status: {before} → {inc.status}. {inc.resolution}"
+    else:   # escalate
+        inc.status, inc.assignee, inc.handled_auto, inc.handled_reason = "investigating", who, False, None
+        text = f"Status: {before} → investigating, assigned to {who} (AI proposal to escalate accepted). {reason}"
+    db.add(IncidentNote(incident_id=iid, author=who, kind="status", ts=now, text=text[:4000]))
+    inc.ai_proposal_state, inc.ai_proposal_by, inc.ai_proposal_at, inc.updated_at = "accepted", who, now, now
+    _audit(db, request, p, "incident.ai_proposal_accept", iid,
+           {"proposal": kind, "reason": reason[:300], "status": [before, inc.status], "ai_score": inc.ai_score,
+            "ai_model": inc.ai_model})
+    db.commit()
+    db.refresh(inc)
+    return _out(inc)
+
+
+@router.post("/{iid}/ai-proposal/reject", response_model=IncidentOut)
+def reject_ai_proposal(iid: int, request: Request, p: Principal = Depends(require("incidents.write")),
+                       db: Session = Depends(get_db)):
+    """A person rejects the proposal: nothing changes, and the AI does not propose that again for this incident."""
+    inc = _pending(db, iid)
+    now = datetime.now(UTC)
+    kind = inc.ai_proposal
+    inc.ai_proposal_rejected = sorted({*(inc.ai_proposal_rejected or []), kind})
+    inc.ai_proposal_state, inc.ai_proposal_by = "rejected", p.user.username
+    inc.ai_proposal_at, inc.updated_at = now, now
+    db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="system", ts=now,
+                        text=f"Rejected the AI proposal to {PROPOSAL_LABEL.get(kind, kind)}."))
+    _audit(db, request, p, "incident.ai_proposal_reject", iid,
+           {"proposal": kind, "reason": (inc.ai_proposal_reason or "")[:300], "ai_score": inc.ai_score})
+    db.commit()
+    db.refresh(inc)
+    return _out(inc)
 
 
 @router.post("/{iid}/needs-action", response_model=IncidentOut)
@@ -98,6 +163,30 @@ def incident_rules(p: Principal = Depends(require("incidents.read"))):
     return {"min_level": get_settings().incident_min_level, "correlation": incidents.CORRELATION_RULES}
 
 
+def _policy_out(pol: dict) -> dict:
+    return {"enabled": pol["enabled"], **pol["minutes"], "updated_at": pol.get("updated_at"),
+            "levels": escalation.LEVELS}
+
+
+@router.get("/escalation")
+def get_escalation_policy(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """Escalation timers: minutes per severity before an incident nobody picked up is escalated (0 = no timer)."""
+    return _policy_out(escalation.policy(db))
+
+
+@router.put("/escalation")
+def set_escalation_policy(body: EscalationPolicyIn, request: Request,
+                          p: Principal = Depends(require("detections.manage")), db: Session = Depends(get_db)):
+    minutes = {s: getattr(body, s) for s in escalation.SEVERITIES}
+    old, new = escalation.save(db, body.enabled, minutes, p.user.id)
+    if old != new:
+        audit.record(db, "incident.escalation_policy", actor_id=p.user.id, actor=p.user.username,
+                     object_type="setting", object_id=escalation.KEY, ip=client_ip(request),
+                     trace_id=getattr(request.state, "trace_id", None), details={"from": old, "to": new})
+    db.commit()
+    return _policy_out(escalation.policy(db))
+
+
 def _facts(alerts: list) -> dict:
     """Plain evidence from an incident's alerts for the Evidence panel: hosts, addresses, countries, rules."""
     from collections import Counter
@@ -118,7 +207,7 @@ def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db
     notes = db.execute(select(IncidentNote).where(IncidentNote.incident_id == iid)
                        .order_by(IncidentNote.ts, IncidentNote.id)).scalars()
     return {
-        "incident": _out(inc),
+        "incident": _out(inc, escalation.policy(db)),
         "playbooks": playbooks.for_incident(db, iid),
         "evidence": m365.evidence(list(alerts)),
         "about": rulebook.about(inc.code),

@@ -1,12 +1,12 @@
 """AI assistance (modules 5 and 6): incident summaries, knowledge questions, runbooks, the AI audit trail."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, audit, knowledge, runbooks
+from .. import ai, ai_digest, analyst, audit, knowledge, runbooks
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -108,18 +108,23 @@ def ask(body: AiQuestionIn, request: Request, tasks: BackgroundTasks,
     st = ai.status()
     if not st["available"]:
         raise Problem(409, f"AI is not available: {st['detail']}")
-    if not st.get("embed_model"):
+    allowed = analyst.allowed_for(p.permissions)
+    if not st.get("embed_model") and not allowed:
         raise Problem(409, "Knowledge search needs the embedding model: run deploy step 33")
-    prompt, refs = ai.question_prompt(db, body.question.strip())
+    question = body.question.strip()
+    if st.get("embed_model"):        # knowledge search: past incidents, KEV, runbooks
+        prompt, refs = ai.question_prompt(db, question)
+    else:                            # live data only
+        prompt, refs = ai._json_block("question", question) + "\n<reference_data>[]</reference_data>", []
     row = ai.start(db, user_id=p.user.id, username=p.user.username, purpose=ai.PURPOSE_QUESTION,
                    object_type=None, object_id=None, prompt=prompt, refs=refs)
     audit.record(db, "ai.request", actor_id=p.user.id, actor=p.user.username, ip=client_ip(request),
                  trace_id=getattr(request.state, "trace_id", None),
                  details={"ai_request_id": row.id, "purpose": row.purpose, "prompt_sha256": row.prompt_sha256,
-                          "references": [r["label"] for r in refs]})
+                          "references": [r["label"] for r in refs], "live_queries_allowed": allowed})
     db.commit()
-    tasks.add_task(ai.run, row.id)
-    return _out(row) | {"question": body.question.strip()}
+    tasks.add_task(analyst.run, row.id, allowed)
+    return _out(row) | {"question": question}
 
 
 def _question(r: AiRequest) -> dict:
@@ -159,7 +164,106 @@ def ai_admin(p: Principal = Depends(require("ai.providers.manage")), db: Session
         "knowledge": knowledge.stats(db),
         "usage_24h": [{"purpose": pu, "trigger": t, "status": st, "count": n,
                        "avg_seconds": round(float(avg) / 1000, 1) if avg else None} for pu, t, st, n, avg in usage],
+        "coverage": _coverage(db),
+        "proposals_30d": _proposals(db),
+        "errors": [{"id": r.id, "created_at": r.created_at, "purpose": r.purpose, "object_id": r.object_id,
+                    "error": r.error, "completion_tokens": r.completion_tokens,
+                    "seconds": round(r.duration_ms / 1000, 1) if r.duration_ms else None}
+                   for r in db.execute(select(AiRequest).where(AiRequest.status == "error")
+                                       .order_by(AiRequest.id.desc()).limit(10)).scalars()],
     }
+
+
+def _coverage(db: Session) -> dict:
+    """How much of the open work the AI has read: scored on the current evidence, summarised, proposals waiting."""
+    from .. import ai_risk, incidents
+    open_rows = db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN))).scalars().all()
+    summarised = set(db.execute(select(AiRequest.object_id).where(
+        AiRequest.object_type == "incident", AiRequest.purpose == ai.PURPOSE_INCIDENT_SUMMARY,
+        AiRequest.status == "ok", AiRequest.object_id.in_([str(i.id) for i in open_rows] or ["-"]))).scalars())
+    return {"open": len(open_rows),
+            "judged": sum(1 for i in open_rows if i.verdict),
+            "scored_current": sum(1 for i in open_rows if i.verdict and i.ai_basis == ai_risk.basis(i)),
+            "scored_ever": sum(1 for i in open_rows if i.ai_score is not None),
+            "summarised": sum(1 for i in open_rows if str(i.id) in summarised),
+            "proposals_pending": sum(1 for i in open_rows if i.ai_proposal_state == "pending"),
+            "raised_by_ai": sum(1 for i in open_rows if ai_risk.held_by_ai(i))}
+
+
+def _proposals(db: Session) -> dict:
+    """What people did with the AI's proposals in the last 30 days (from the audit log)."""
+    from ..models import AuditLog
+    since = func.now() - text("interval '30 days'")
+    rows = db.execute(select(AuditLog.action, func.count()).where(
+        AuditLog.ts >= since, AuditLog.action.in_(("incident.ai_proposal", "incident.ai_proposal_accept",
+                                                   "incident.ai_proposal_reject")))
+        .group_by(AuditLog.action)).all()
+    n = {a.removeprefix("incident.ai_proposal").lstrip("_") or "made": c for a, c in rows}
+    return {"made": n.get("made", 0), "accepted": n.get("accept", 0), "rejected": n.get("reject", 0)}
+
+
+# --- Daily SOC briefing and report executive summaries (ai_digest.py) ---------------------------------------------
+
+def _can_start(db: Session) -> None:
+    _expire_stale(db)
+    if db.execute(select(func.count()).select_from(AiRequest)
+                  .where(AiRequest.status == "running")).scalar_one() >= MAX_RUNNING:
+        raise Problem(429, "The local model is busy with other requests; try again in a minute")
+    st = ai.status()
+    if not st["available"]:
+        raise Problem(409, f"AI is not available: {st['detail']}")
+
+
+@router.get("/ai/briefing")
+def get_briefing(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The latest daily SOC briefing (written automatically once a day when the model is idle)."""
+    _expire_stale(db)
+    return ai_digest.briefing_out(db) | {"enabled": get_settings().ai_enabled}
+
+
+@router.post("/ai/briefing", status_code=202)
+def new_briefing(request: Request, tasks: BackgroundTasks, p: Principal = Depends(require("ai.investigate")),
+                 db: Session = Depends(get_db)):
+    _can_start(db)
+    last = ai_digest.latest(db, ai_digest.BRIEFING, "daily")
+    if last is not None and last.status == "running":
+        return ai_digest.briefing_out(db)
+    row = ai_digest.start(db, purpose=ai_digest.BRIEFING, object_type="briefing", object_id="daily",
+                          prompt=ai_digest.briefing_prompt(db), user_id=p.user.id, username=p.user.username,
+                          trigger="user", ip=client_ip(request))
+    db.commit()
+    tasks.add_task(ai.run, row.id)
+    return ai_digest.briefing_out(db)
+
+
+@router.get("/reports/ai-summary")
+def get_report_summary(report: str = Query(..., pattern="^(posture|activity)$"), days: int = Query(30, ge=1, le=90),
+                       p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The latest AI executive summary for a report (written within the last 7 days), or null."""
+    _expire_stale(db)
+    row = ai_digest.latest(db, ai_digest.REPORT, ai_digest.report_id(report, days))
+    if row is not None and row.created_at < datetime.now(UTC) - timedelta(days=7):
+        row = None
+    return ai_digest.report_out(row)
+
+
+@router.post("/reports/ai-summary", status_code=202)
+def new_report_summary(request: Request, tasks: BackgroundTasks,
+                       report: str = Query(..., pattern="^(posture|activity)$"), days: int = Query(30, ge=1, le=90),
+                       p: Principal = Depends(require("ai.investigate")), db: Session = Depends(get_db)):
+    if "incidents.read" not in p.permissions:
+        raise Problem(403, "Reading this report needs incident access")
+    _can_start(db)
+    oid = ai_digest.report_id(report, days)
+    last = ai_digest.latest(db, ai_digest.REPORT, oid)
+    if last is not None and last.status == "running":
+        return ai_digest.report_out(last)
+    row = ai_digest.start(db, purpose=ai_digest.REPORT, object_type="report", object_id=oid,
+                          prompt=ai_digest.report_prompt(db, report, days), user_id=p.user.id,
+                          username=p.user.username, trigger="user", ip=client_ip(request))
+    db.commit()
+    tasks.add_task(ai.run, row.id)
+    return ai_digest.report_out(row)
 
 
 RUNBOOK_PERMS = ("ai.providers.manage", "detections.manage")   # AI administrators and SOC leads

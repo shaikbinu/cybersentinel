@@ -10,6 +10,7 @@ labelled as AI-generated, never acted on automatically.
 import hashlib
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -266,13 +267,31 @@ def render_answer(raw: str) -> str | None:
     if not isinstance(d, dict) or not str(d.get("answer", "")).strip():
         return None
     src = [str(x).strip() for x in d.get("sources") or [] if str(x).strip()]
-    return str(d["answer"]).strip() + ("\n\nSources: " + "; ".join(src[:8]) if src else "")
+    answer = str(d["answer"]).strip()
+    # the model sometimes repeats its sources inside the answer: keep only the list added below
+    cut = re.search(r"\s*\bSources?:", answer)
+    if src and cut and cut.start() > 0:
+        answer = answer[:cut.start()].rstrip()
+    return answer + ("\n\nSources: " + "; ".join(src[:8]) if src else "")
 
 
 PURPOSES = {
     PURPOSE_INCIDENT_SUMMARY: (SYSTEM_INCIDENT, SUMMARY_SCHEMA, render_summary, 900),
     PURPOSE_QUESTION: (SYSTEM_ASK, ASK_SCHEMA, render_answer, 700),
 }
+
+
+def unusable(r: dict, max_tokens: int) -> str:
+    """Why an answer could not be used, as precisely as the gateway's figures allow (shown in the AI usage page)."""
+    used = r.get("completion_tokens") or 0
+    raw = str(r.get("content") or "").strip()
+    if used and used >= max_tokens * 0.95:
+        why = f"the answer was cut off at the {max_tokens}-token limit"
+    elif not raw:
+        why = "the answer was empty"
+    else:
+        why = f"the answer was not in the requested format ({len(raw)} characters)"
+    return f"The model did not return a usable summary: {why}; try again"
 
 
 def run(request_id: int, system: str | None = None, schema: dict | None = None) -> None:
@@ -299,7 +318,7 @@ def run(request_id: int, system: str | None = None, schema: dict | None = None) 
             row.prompt_tokens, row.completion_tokens = r.get("prompt_tokens"), r.get("completion_tokens")
             row.duration_ms = r.get("duration_ms")
             if not row.response.strip():
-                row.status, row.error = "error", "The model did not return a usable summary; try again"
+                row.status, row.error = "error", unusable(r, max_tokens)
         except AiUnavailable as e:
             row.status, row.error = "error", str(e)[:500]
         except Exception as e:  # never leave a request "running"
@@ -315,7 +334,10 @@ def fail_stale(db: Session, older_than_seconds: int) -> int:
     """Requests left 'running' by a restarted API process are marked failed, so the console stops waiting."""
     from datetime import timedelta
     cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
-    rows = db.execute(select(AiRequest).where(AiRequest.status == "running", AiRequest.created_at < cutoff)).scalars()
+    longer = datetime.now(UTC) - timedelta(seconds=2 * older_than_seconds)   # analyst questions make two calls
+    rows = db.execute(select(AiRequest).where(AiRequest.status == "running", AiRequest.created_at < cutoff,
+                                              (AiRequest.purpose != PURPOSE_QUESTION) | (AiRequest.created_at < longer))
+                      ).scalars()
     n = 0
     for row in rows:
         row.status, row.error, row.finished_at = "error", "Interrupted (the API restarted)", datetime.now(UTC)

@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     feed_indicators: bool = False
     # Indicator lookups never send names in these domains (comma-separated, e.g. "tsh.ae,corp.example") to a service.
     internal_domains: str = ""
+    # Address of the console (https://<CS_FQDN>), for the "Open in Cyber Sentinel" link in notifications.
+    console_url: str = ""
     # MISP (module 4, step 32): REST API on the internal network; the worker pulls IDS-flagged indicators.
     misp_url: str = ""
     misp_key_file: str = ""
@@ -68,6 +70,7 @@ class Settings(BaseSettings):
     ollama_url: str = "http://172.31.40.1:11434"
     ai_embed_model: str = ""        # module 6: embedding model for the knowledge search (e.g. qwen3-embedding:0.6b)
     ai_auto_summary: bool = True     # cs-ai-worker summarises new and growing open incidents
+    ai_auto_digest: bool = True      # when idle: daily SOC briefing, report summaries, noise-tuning proposals
 
     # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.
     bao_addr: str = "https://openbao:8200"
