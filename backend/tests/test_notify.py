@@ -192,13 +192,22 @@ def test_high_and_critical_incidents_are_looked_up_automatically(client, login_a
     assert r.json()["settings"]["auto_lookup"] == 0 and r.json()["settings"]["auto_lookup_high"] == 1
     egress.main(["decide", "www.virustotal.com", "approved", "root"])
     high = _alert_incident(db, "203.0.113.60", "high", 1)
-    _alert_incident(db, "203.0.113.61", "medium", 2)
+    handled = _alert_incident(db, "203.0.113.61", "medium", 2)
+    handled.handled_auto = True                                 # medium and handled automatically: not looked up
+    db.commit()
     db.expire_all()
     assert sources.auto_lookups(db) == 2                       # the high incident's address and file hash; internal 10.x never
     got = {(x.kind, x.value, x.incident_id, x.trigger) for x in db.query(Lookup).all()}
     assert got == {("ip", "203.0.113.60", high.id, "auto"), ("sha256", "1" * 64, high.id, "auto")}
     logs = db.query(AuditLog).filter(AuditLog.action == "intel.lookup").all()
     assert {x.details["trigger"] for x in logs} == {"auto_high"}
+    # a medium incident that still needs action is looked up too (its address and file hash)
+    medium = _alert_incident(db, "203.0.113.62", "medium", 3)
+    assert sources.auto_lookups(db) == 2
+    assert {x.value for x in db.query(Lookup).filter(Lookup.incident_id == medium.id)} == {"203.0.113.62", "3" * 64}
+    db.query(Lookup).filter(Lookup.incident_id == medium.id).delete()
+    db.query(Incident).filter(Incident.id == medium.id).update({"status": "resolved"})
+    db.commit()
     # a failed automatic lookup is not queued again for 6 hours
     for x in db.query(Lookup).all():
         x.status, x.done_at = "error", datetime.now(UTC)

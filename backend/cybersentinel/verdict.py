@@ -27,6 +27,7 @@ log = logging.getLogger("cybersentinel.verdict")
 LABELS = {"confirmed": "Confirmed malicious", "likely": "Likely malicious", "check": "Needs check",
           "patch": "Patch needed", "expected": "Expected / handled", "false_positive": "False positive"}
 # Risk 0-100 behind each verdict, used with the AI score to sort the Needs action queue
+REP_STRONG = 2      # reputation services that must call an indicator malicious before it changes a verdict
 SCORE = {"confirmed": 95, "likely": 80, "check": 55, "patch": 40, "expected": 10, "false_positive": 0}
 # Wazuh groups that mean an attack tool or malware, not routine noise (logon failures, application errors)
 STRONG_WAZUH = {"malware", "virus", "rootkit", "trojan", "ransomware", "exploit", "attack", "web_attack",
@@ -117,6 +118,42 @@ class Context:
         except ValueError:
             return None
 
+    def labels(self) -> dict[str, str]:
+        if not hasattr(self, "_labels"):
+            from . import integrations as ig
+            self._labels = {r.name: r.label or ig.BY_NAME[r.template].label
+                            for r in ig.added(self.db) if r.template in ig.BY_NAME}
+        return self._labels
+
+    def reputation(self, inc: Incident, alerts: list[Alert]) -> tuple[list[dict], list[str]]:
+        """Evidence lines from the reputation services (VirusTotal, AbuseIPDB, OTX, abuse.ch) about the outside
+        indicators of this incident, and the indicators that REP_STRONG or more services call malicious."""
+        from .lookups import indicators, known
+        found = indicators(inc, alerts)
+        rows = known(self.db, [v for _k, v in found])
+        lines, strong = [], []
+        for _kind, value in found:
+            done = rows.get(value) or []
+            if not done:
+                continue
+            name = self.labels()
+            bad = sorted(name.get(r.provider, r.provider) for r in done if r.verdict == "malicious")
+            sus = sorted(name.get(r.provider, r.provider) for r in done if r.verdict == "suspicious")
+            if bad:
+                detail = "; ".join(r.summary for r in done if r.verdict == "malicious" and r.summary)[:200]
+                lines.append({"source": "Reputation", "weight": "against", "rep": True,
+                              "text": f"{value} is malicious per {', '.join(bad)} ({len(bad)} of {len(done)} "
+                                      f"services)" + (f": {detail}" if detail else "")})
+                if len(bad) >= REP_STRONG:
+                    strong.append(value)
+            elif sus:
+                lines.append({"source": "Reputation", "weight": "neutral", "rep": True,
+                              "text": f"{value} is suspicious per {', '.join(sus)} ({len(done)} services)"})
+            else:
+                lines.append({"source": "Reputation", "weight": "for", "rep": True,
+                              "text": f"{value}: no service lists it as malicious ({len(done)} services)"})
+        return lines[:8], strong
+
     def host_evidence(self, ips: set[str], names: set[str]) -> list[dict]:
         """Endpoint, network and firewall evidence about these computers in the last 24 hours."""
         if not ips and not names:
@@ -202,6 +239,7 @@ def _hosts(inc: Incident, alerts: list[Alert], ctx: Context) -> tuple[set[str], 
 
 
 def judge(inc: Incident, alerts: list[Alert], ctx: Context) -> Verdict:
+    from .incidents import blocked
     from .rulebook import THREATS
     ips, names, who_ev = _hosts(inc, alerts, ctx)
     host_ev = ctx.host_evidence(ips - {ip for ip in ips if ctx.who.get(ip).dns_server}, names)
@@ -216,6 +254,16 @@ def judge(inc: Incident, alerts: list[Alert], ctx: Context) -> Verdict:
     strong = [e for e in host_ev if e.get("strong")]
     if v.verdict in ("patch", "false_positive"):
         return v
+    rep_lines, rep_bad = ctx.reputation(inc, alerts)
+    v.evidence = [*v.evidence, *rep_lines]
+    # Traffic that got through to or from an indicator several services call malicious: likely, not just a check.
+    # Fully blocked traffic stays as the rules judged it (the firewall did its job); one service alone is not enough.
+    if rep_bad and v.verdict == "check" and not all(blocked(a) for a in alerts[:200]):
+        return Verdict("likely", 80, v.reason + f" {', '.join(rep_bad[:3])} is listed as malicious by "
+                       f"{REP_STRONG} or more reputation services and the traffic was not blocked.",
+                       "Treat the computer as possibly infected: check it with SentinelOne, look for other "
+                       "connections to the same address or domain, and block it on the firewall. " + v.action,
+                       v.evidence)
     if strong and v.verdict in ("expected", "check"):
         return Verdict("likely", 75, v.reason + " However, SentinelOne or Wazuh reports a serious detection on the "
                        "same computer (see evidence).", "Check this computer now with SentinelOne (Deep Visibility, "

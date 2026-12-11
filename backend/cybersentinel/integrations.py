@@ -67,9 +67,10 @@ _LOOKUP_FIELDS = (
           help="Analysts can look up an IP, domain or file hash from an incident. Only the indicator is sent."),
     Field("auto_lookup", "Look up new incidents automatically", kind="bool", required=False, default=0,
           help="Public IP addresses of new incidents are looked up without a click, within the limits below."),
-    Field("auto_lookup_high", "Look up high and critical incidents automatically", kind="bool", required=False,
-          default=1, help="Every public IP address and file hash in open high and critical incidents (at most 5 per "
-                          "incident) is looked up without a click, within the limits below. Only the indicator is sent."),
+    Field("auto_lookup_high", "Look up incidents needing action automatically", kind="bool", required=False,
+          default=1, help="Every outside IP address, domain and file hash (at most 8 per incident) of open high and "
+                          "critical incidents and of those still needing action is looked up without a click, "
+                          "within the limits below, and the answers feed the verdicts. Only the indicator is sent."),
 )
 
 

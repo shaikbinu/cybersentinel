@@ -10,7 +10,7 @@ import ipaddress
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from . import audit, exposure, intel, lookups, providers
@@ -257,7 +257,8 @@ def auto_lookups(db: Session, limit: int = 10) -> int:
     return queued + _auto_high(db, since, limit - queued)
 
 
-PER_INCIDENT = 5          # indicators of one high or critical incident looked up automatically, at most
+PER_INCIDENT = 8          # indicators of one incident looked up automatically, at most
+ACTIVE = timedelta(days=3)
 
 
 def _auto_high(db: Session, since: datetime, limit: int) -> int:
@@ -265,10 +266,12 @@ def _auto_high(db: Session, since: datetime, limit: int) -> int:
     if limit <= 0 or not any(lookups.providers(db, k, auto=True, high=True) for k in lookups.KINDS):
         return 0
     queued = 0
-    for inc in db.execute(select(Incident).where(Incident.status.in_(incidents.OPEN),
-                                                 Incident.severity.in_(("critical", "high")),
-                                                 Incident.last_seen >= since)
-                          .order_by(Incident.last_seen.desc()).limit(50)).scalars().all():
+    risk = func.coalesce(func.greatest(Incident.verdict_score, Incident.ai_score), -1)
+    # open incidents that are high or critical, or still need action (not handled automatically): highest risk first
+    for inc in db.execute(select(Incident).where(
+            Incident.status.in_(incidents.OPEN), Incident.last_seen >= datetime.now(UTC) - ACTIVE,
+            or_(Incident.severity.in_(("critical", "high")), Incident.handled_auto.is_(False)))
+            .order_by(risk.desc(), Incident.last_seen.desc()).limit(50)).scalars().all():
         for kind, value in lookups.observables(db, inc.id)[:PER_INCIDENT]:
             queued += _auto_request(db, inc.id, kind, value, "auto_high")
         db.commit()
