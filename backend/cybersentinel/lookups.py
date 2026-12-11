@@ -111,29 +111,58 @@ def out(r: Lookup, label: str | None = None) -> dict:
             "requested_at": r.requested_at, "done_at": r.done_at, "trigger": r.trigger}
 
 
-def observables(db: Session, incident_id: int) -> list[tuple[str, str]]:
-    """Public indicators in an incident's alerts: source IP addresses and file hashes (Wazuh file integrity)."""
-    alerts = db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
-                        .where(IncidentAlert.incident_id == incident_id).order_by(Alert.ts.desc()).limit(200)).scalars()
-    inc = db.get(Incident, incident_id)
-    found: dict[tuple[str, str], None] = {}
-    candidates = [inc.src_ip] if inc and inc.src_ip else []
+def _get(d: dict, *path):
+    for k in path:
+        if isinstance(d, list):
+            d = d[0] if d else None
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def indicators(inc: Incident | None, alerts: list[Alert], limit: int = 20) -> list[tuple[str, str]]:
+    """Public indicators in an incident's alerts, file hashes and domains first: source and destination addresses,
+    web and TLS host names, DNS queries, file hashes (Wazuh file integrity, SentinelOne). Internal ones are left out.
+    Pure apart from the internal-domain setting."""
+    hashes, names, ips = [], [], [inc.src_ip] if inc and inc.src_ip else []
     for a in alerts:
-        candidates.append(a.src_ip)
-        sc = (a.raw or {}).get("syscheck") or {}
-        candidates += [sc.get("sha256_after"), sc.get("md5_after")]
-        data = (a.raw or {}).get("data") or {}
-        candidates += [data.get("dstip"), data.get("dst_ip")]
-    for c in candidates:
+        raw = a.raw or {}
+        ips += [a.src_ip, raw.get("dest_ip"), raw.get("dstip"), _get(raw, "data", "dstip"), _get(raw, "data", "dst_ip")]
+        hashes += [_get(raw, "syscheck", "sha256_after"), _get(raw, "syscheck", "md5_after"),
+                   _get(raw, "threatInfo", "sha256")]
+        names += [raw.get("hostname"), _get(raw, "http", "hostname"), _get(raw, "tls", "sni"),
+                  _get(raw, "dns", "rrname"), _get(raw, "dns", "query", "rrname")]
+    found: dict[tuple[str, str], None] = {}
+    for c in hashes + names + ips:
         if not c or not isinstance(c, str):
             continue
         try:
             found.setdefault(classify(c), None)
         except NotAllowed:
             continue
-        if len(found) >= 20:
+        if len(found) >= limit:
             break
     return list(found)
+
+
+def observables(db: Session, incident_id: int) -> list[tuple[str, str]]:
+    """Public indicators of one incident (see indicators)."""
+    alerts = list(db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
+                             .where(IncidentAlert.incident_id == incident_id).order_by(Alert.ts.desc())
+                             .limit(200)).scalars())
+    return indicators(db.get(Incident, incident_id), alerts)
+
+
+def known(db: Session, values: list[str]) -> dict[str, list[Lookup]]:
+    """Finished lookups (latest per service) of these indicator values, for the verdicts."""
+    if not values:
+        return {}
+    out: dict[str, dict[str, Lookup]] = {}
+    for r in db.execute(select(Lookup).where(Lookup.value.in_(values), Lookup.status == "ok")
+                        .order_by(Lookup.done_at.desc()).limit(500)).scalars():
+        out.setdefault(r.value, {}).setdefault(r.provider, r)
+    return {v: list(rows.values()) for v, rows in out.items()}
 
 
 RAISE_AT = 2   # services that must call an indicator malicious before an incident's severity is raised
