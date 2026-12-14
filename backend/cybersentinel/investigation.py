@@ -256,10 +256,12 @@ def checks(db: Session, inc: Incident, alerts: list[Alert], ent: dict, tl: dict,
 
     if shorts:
         s1_connected = db.get(ConnectorStatus, "sentinelone") is not None
-        seen = dict(db.execute(select(func.lower(func.split_part(Endpoint.name, ".", 1)), func.max(Endpoint.last_seen))
-                               .where(Endpoint.source == "sentinelone",
-                                      func.lower(func.split_part(Endpoint.name, ".", 1)).in_(shorts))
-                               .group_by(func.lower(func.split_part(Endpoint.name, ".", 1)))).all())
+        seen: dict[str, datetime | None] = {}
+        for name, last in db.execute(select(Endpoint.name, Endpoint.last_seen).where(
+                Endpoint.source == "sentinelone", func.lower(func.split_part(Endpoint.name, ".", 1)).in_(shorts))):
+            k = _short(name)
+            if k not in seen or (last and (seen[k] is None or last > seen[k])):
+                seen[k] = last
         missing = [n for n in shorts if n not in seen]
         stale = [n for n in shorts if n in seen and seen[n] and now - seen[n] > AGENT_STALE]
         if not s1_connected:
