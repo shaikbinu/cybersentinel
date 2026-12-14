@@ -4,16 +4,16 @@ import { useAuth } from "../auth";
 import { ROLE_NAMES, visibleNav } from "../nav";
 import { Icon } from "./Icon";
 import { Brand } from "./Logo";
-import { getTheme, setTheme, type Theme } from "../theme";
+import { getTheme, nextTheme, setTheme, THEME_NAMES, type Theme } from "../theme";
 import { displayZone, fmtDate, fmtTime, now as serverNow } from "../time";
 
 function ThemeSwitch() {
   const [theme, set] = useState<Theme>(getTheme);
-  const next: Theme = theme === "glass" ? "classic" : "glass";
+  const next = nextTheme(theme);
   return (
     <button className="ghost theme-btn" onClick={() => { setTheme(next); set(next); }}
-      title="Switch between the glass and the classic look (saved in this browser)">
-      {next === "classic" ? "Classic look" : "Glass look"}
+      title="Switch between the command, glass and classic looks (saved in this browser)">
+      {THEME_NAMES[next]}
     </button>
   );
 }

@@ -4,6 +4,7 @@ import { App } from "./App";
 import { applyTheme, getTheme } from "./theme";
 import "./styles.css";
 import "./glass.css";
+import "./command.css";
 
 applyTheme(getTheme());
 
