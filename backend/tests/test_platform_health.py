@@ -65,8 +65,9 @@ def test_sealed_vault_stale_source_and_silent_agents(db, bao):
     assert keys == ["vault", "source:fortigate", "agents"]
     assert probs[0]["severity"] == "critical" and "sealed" in probs[0]["title"]
     assert "No data from FortiGate for 90 min" == probs[1]["title"]
-    assert "most likely because OpenBao is sealed" in probs[1]["detail"]
-    assert "PC-FINANCE-01" in probs[2]["detail"] and "PC-OLD" not in probs[2]["detail"]
+    assert "Most likely because OpenBao is sealed" in probs[1]["detail"]
+    assert probs[2]["title"] == "1 agent stopped reporting"
+    assert "PC-FINANCE-01: Wazuh, 30 h" in probs[2]["detail"] and "PC-OLD" not in probs[2]["detail"]
 
 
 def test_switched_off_source_and_healthy_platform(db, bao):
@@ -155,11 +156,11 @@ def test_run_announces_once_and_reports_recovery(db, bao):
 
 def test_platform_card_and_no_channel(db):
     from cybersentinel import notify
-    new = [{"key": "agents", "severity": "medium", "title": "2 agent(s) stopped reporting", "detail": "PC-1, PC-2"}]
+    new = [{"key": "agents", "severity": "medium", "title": "2 agents stopped reporting", "detail": "PC-1; PC-2"}]
     rec = [{"title": "OpenBao is sealed", "first_seen": "2026-12-13T15:18:00+00:00",
             "ended": "2026-12-14T10:02:00+00:00"}]
     text = str(notify.platform_card(new, rec))
-    assert "Problem: 2 agent(s) stopped reporting" in text and "PC-1" in text
+    assert "Problem: 2 agents stopped reporting" in text and "PC-1" in text
     assert "Resolved: OpenBao is sealed" in text and "2026-12-13 15:18 UTC" in text
     assert "PC-1" not in str(notify.platform_card(new, rec, minimal=True))
     assert notify.post_platform(db, new, rec) is True     # no Teams channel: nothing to wait for
