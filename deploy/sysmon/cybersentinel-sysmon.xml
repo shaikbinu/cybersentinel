@@ -1,0 +1,90 @@
+<!--
+  Cyber Sentinel Sysmon configuration (Sysmon 15 or later). Records only what the Cyber Sentinel Wazuh rules use, so
+  the Wazuh agent forwards a modest volume:
+  - every process start, with its command line and parent (event 1), except the Wazuh and SentinelOne agents' own;
+  - programs opening LSASS, the process that keeps Windows passwords in memory (event 10), except known security
+    and system components;
+  - files created in Startup folders (event 11);
+  - Run and RunOnce registry values (event 13).
+  Sysmon also always logs its own start and configuration changes (events 4 and 16): the coverage heartbeat.
+  Everything else is switched off (empty include lists).
+
+  Install or update (as administrator):  Sysmon64.exe -accepteula -i cybersentinel-sysmon.xml   (first time)
+                                          Sysmon64.exe -c cybersentinel-sysmon.xml                (update)
+  Steps for Group Policy and Intune: docs/runbooks/sysmon-rollout.md.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation>False</CheckRevocation>
+  <EventFiltering>
+
+    <RuleGroup name="process start" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <ParentImage condition="begin with">C:\Program Files (x86)\ossec-agent\</ParentImage>
+        <ParentImage condition="begin with">C:\Program Files\ossec-agent\</ParentImage>
+        <ParentImage condition="begin with">C:\Program Files\SentinelOne\</ParentImage>
+        <Image condition="begin with">C:\Program Files (x86)\ossec-agent\</Image>
+        <Image condition="begin with">C:\Program Files\ossec-agent\</Image>
+        <Image condition="begin with">C:\Program Files\SentinelOne\</Image>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <RuleGroup name="lsass access" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage condition="end with">\lsass.exe</TargetImage>
+      </ProcessAccess>
+    </RuleGroup>
+    <RuleGroup name="lsass access, known components" groupRelation="or">
+      <ProcessAccess onmatch="exclude">
+        <SourceImage condition="end with">\MsMpEng.exe</SourceImage>
+        <SourceImage condition="end with">\MsSense.exe</SourceImage>
+        <SourceImage condition="end with">\NisSrv.exe</SourceImage>
+        <SourceImage condition="begin with">C:\Program Files\SentinelOne\</SourceImage>
+        <SourceImage condition="begin with">C:\Program Files (x86)\ossec-agent\</SourceImage>
+        <SourceImage condition="is">C:\Windows\system32\csrss.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\system32\wininit.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\system32\svchost.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\system32\wbem\WmiPrvSE.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\system32\lsm.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\system32\taskmgr.exe</SourceImage>
+        <SourceImage condition="is">C:\Program Files\VMware\VMware Tools\vmtoolsd.exe</SourceImage>
+      </ProcessAccess>
+    </RuleGroup>
+
+    <RuleGroup name="startup folder" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="contains">\Start Menu\Programs\Startup\</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <RuleGroup name="run keys" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <TargetObject condition="contains">\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="contains">\Policies\Explorer\Run</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- Not used by the Cyber Sentinel rules: switched off to keep the volume low -->
+    <RuleGroup name="off" groupRelation="or">
+      <FileCreateTime onmatch="include" />
+      <NetworkConnect onmatch="include" />
+      <ProcessTerminate onmatch="include" />
+      <DriverLoad onmatch="include" />
+      <ImageLoad onmatch="include" />
+      <CreateRemoteThread onmatch="include" />
+      <RawAccessRead onmatch="include" />
+      <FileCreateStreamHash onmatch="include" />
+      <PipeEvent onmatch="include" />
+      <WmiEvent onmatch="include" />
+      <DnsQuery onmatch="include" />
+      <FileDelete onmatch="include" />
+      <ClipboardChange onmatch="include" />
+      <ProcessTampering onmatch="include" />
+      <FileDeleteDetected onmatch="include" />
+      <FileBlockExecutable onmatch="include" />
+      <FileBlockShredding onmatch="include" />
+      <FileExecutableDetected onmatch="include" />
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>

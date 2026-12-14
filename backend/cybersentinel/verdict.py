@@ -312,6 +312,11 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                        "IT admin tools and software deployment do this too, so a person must confirm; it is never "
                        "handled automatically.", default_action, evidence)
 
+    if rule == "sysmon":
+        return Verdict("check", 65, "Sysmon recorded program activity that attackers use (the alerts name the program "
+                       "and its command line). Admin tools and scripts can do the same, so a person must confirm; it "
+                       "is never handled automatically.", default_action, evidence)
+
     if any(a.rule_id == "fgt-vpn-login-ok" for a in alerts):
         ok = [a for a in alerts if a.rule_id == "fgt-vpn-login-ok"]
         remote = str((ok[0].raw or {}).get("remip") or ok[0].src_ip or "")

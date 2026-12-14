@@ -79,6 +79,22 @@ THREATS = {
     "EP-06": ("Computer in use without SentinelOne", "An Active Directory computer that logged on in the last 30 "
               "days, or a host with a Wazuh agent seen in that time, has no SentinelOne agent.",
               ["Install the SentinelOne agent, or disable the computer object if it is no longer used."]),
+    "EP-13": ("Suspicious program activity (Sysmon)",
+              "Sysmon recorded something on this Windows computer that attackers do and normal work rarely does: an "
+              "Office document starting PowerShell or a command shell, an encoded or downloading PowerShell command, "
+              "a program reading the memory of LSASS (where Windows keeps passwords), backups or shadow copies being "
+              "deleted, security tools being switched off, a new administrator, or a program set to start at "
+              "sign-in from a user folder. The alerts below show the program and its command line.",
+              ["Read the command line in the alerts: does an IT tool or a known script explain it?",
+               "If not: isolate the computer in SentinelOne and look at the process tree there (Deep Visibility).",
+               "For LSASS access or a new administrator: assume passwords on this computer are stolen; reset the "
+               "accounts that signed in to it, starting with administrators.",
+               "For backup deletion: treat it as ransomware starting; isolate first, investigate second."]),
+    "EP-14": ("Windows computer without Sysmon",
+              "Once Sysmon is rolled out, every Windows computer with a Wazuh agent should run it and Wazuh should "
+              "read its log. Without it, which program did what on that computer is not recorded.",
+              ["Check that the computer gets the Sysmon Group Policy or Intune app.",
+               "If Sysmon runs but Wazuh does not read it, put the agent in the Sysmon agent group."]),
     "VU-01": ("Actively exploited vulnerability", "A host has a vulnerability that CISA lists as exploited in real "
               "attacks (Known Exploited Vulnerabilities catalogue). These are the ones to patch first.",
               ["Update the affected package on every listed host (Vulnerabilities page).",

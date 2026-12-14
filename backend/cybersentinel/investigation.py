@@ -105,7 +105,8 @@ def classify(a: Alert) -> set[str]:
         cats.add("auth_ok")
     if g & PRIV_GROUPS or "Privilege Escalation" in tactics:
         cats.add("privilege")
-    if a.source == "sentinelone" or (a.source == "wazuh" and (a.level >= 12 or g & STRONG_WAZUH)):
+    if a.source == "sentinelone" or (a.source == "wazuh" and (a.level >= 12 or g & STRONG_WAZUH
+                                                              or ("cybersentinel_sysmon" in g and a.level >= 10))):
         cats.add("detection")
     if a.source == "fortigate" and ("malicious_site" in g or "malware" in g):
         cats.add("bad_site")
@@ -276,6 +277,24 @@ def checks(db: Session, inc: Incident, alerts: list[Alert], ent: dict, tl: dict,
         else:
             out.append(_check("edr", "Is the computer protected by SentinelOne?", "clear",
                               f"Yes: {', '.join(shorts)} reported to SentinelOne in the last 7 days."))
+
+    if shorts:
+        from . import sysmon
+        cov = sysmon.coverage(db, now)
+        states = sysmon.by_host(cov) if cov["started"] else {}
+        if any(n in states for n in shorts):     # Windows computers with a Wazuh agent only
+            gaps = [f"{n}: {sysmon.STATES[states[n]].lower()}" for n in shorts if states.get(n) in
+                    ("missing", "not_collected")]
+            ok = [n for n in shorts if states.get(n) == "ok"]
+            q = "Is program activity on the computer recorded (Sysmon)?"
+            if gaps:
+                out.append(_check("sysmon", q, "found", "; ".join(gaps) + ". Which program did what is not "
+                                  "recorded there."))
+            elif ok:
+                out.append(_check("sysmon", q, "clear", f"Yes: Sysmon events from {', '.join(ok)} reach Wazuh, so "
+                                  "program activity appears in the timeline."))
+            else:
+                out.append(_check("sysmon", q, "unknown", "Not checked yet: the Sysmon check runs every 6 hours."))
 
     det = [g for g in groups if "detection" in g["kinds"]]
     if shorts or ent["internal_addresses"]:

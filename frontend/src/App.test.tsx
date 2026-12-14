@@ -653,6 +653,8 @@ describe("console", () => {
         open_incidents: [{ id: 7, code: "EP-05", severity: "high", title: "SentinelOne: pup.exe on WS-9", status: "new", subject: "WS-9", last_seen: t, alerts: 1 }],
         top_alerts: [{ source: "sentinelone", rule_id: "s1-pua", rule: "SentinelOne: pup.exe", host: "WS-9", level: 8, count: 1, last: t }],
         missing_edr: [{ name: "pc-03", os: "Windows 11 Pro", seen: t, why: "Active Directory logon" }],
+        sysmon: { checked_at: t, error: null, started: true, counts: { ok: 1, not_collected: 0, missing: 1, unknown: 0 },
+          computers: [{ name: "PC-01", ip: null, os: "Windows 11", state: "ok", detail: "x", last_event: t }, { name: "PC-07", ip: null, os: "Windows 10", state: "missing", detail: "x", last_event: null }] },
         connectors: [
           { source: "wazuh", label: "Wazuh", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 0, latest_version: "Wazuh v4.14.1", agents_updated: t, threats: null, threats_last_pass: null, new_last_pass: null, console: null },
           { source: "sentinelone", label: "SentinelOne", state: "connected", problem: null, configured: true, enabled: true, last_success: t, last_attempt: t, agents: 2, active: 2, stale: 0, outdated: 1, latest_version: "25.1.4.434", agents_updated: t, threats: 0, threats_last_pass: 0, new_last_pass: 0, console: "https://x.sentinelone.net",
@@ -681,6 +683,9 @@ describe("console", () => {
     expect(agents).toHaveTextContent("PC-01");
     expect(agents).toHaveTextContent("(older)");
     expect(agents).not.toHaveTextContent("srv-db");
+    const sm = screen.getByRole("region", { name: "Sysmon coverage" });
+    expect(sm).toHaveTextContent("1 of 2 Windows computer(s) run Sysmon and Wazuh collects it; 1 without Sysmon.");
+    expect(within(sm).getAllByRole("row")[1]).toHaveTextContent("PC-07Not running");
   });
 
   it("lists threats and findings on Alerts and opens a threat with its evidence", async () => {

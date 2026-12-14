@@ -45,6 +45,8 @@ CODE_IMPACT = {
     "DW-01": "A password in clear text in a public breach is tried automatically against your sign-in pages.",
     "EP-06": "A computer in use without endpoint protection is invisible to the SOC and unprotected against ransomware.",
     "EP-05": "A threat detected on an endpoint that is not resolved may still be active.",
+    "EP-13": "Programs behaving like an attacker (stealing passwords, deleting backups, switching off protection) are the last warning before data theft or ransomware.",
+    "EP-14": "Without Sysmon, the SOC cannot see which program did what on these computers, which slows every investigation.",
     "VU-01": "This weakness is being exploited in real attacks today; it is one of the first things attackers try.",
     "VU-02": "Critical vulnerabilities can give an attacker full control of the affected systems.",
     "PS-01": "Without MFA for everyone, a single phished password gives full access to the account.",

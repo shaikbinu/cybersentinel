@@ -1,0 +1,158 @@
+<!--
+  Cyber Sentinel detections on Sysmon events (Windows), for the Wazuh manager.
+
+  Install: copy to /var/ossec/etc/rules/cybersentinel_sysmon_rules.xml on the Wazuh server (owner wazuh, mode 0660),
+  check with /var/ossec/bin/wazuh-analysisd -t, then restart the manager. Steps: docs/runbooks/sysmon-rollout.md.
+
+  - Rule ids 100800 to 100849 (custom range). Change them only if they clash with rules you already have.
+  - Every detection is in the rule group "cybersentinel_sysmon" at level 10 to 15: Cyber Sentinel opens one incident
+    per computer for them (EP-13). Level 3 heartbeat events (Sysmon started, configuration changed) prove that a
+    computer's Sysmon events reach Wazuh; they open nothing.
+  - The rules hang off any Wazuh Sysmon rule (if_group sysmon) and test the Sysmon event id themselves, so they do not
+    depend on the names of the per-event rule groups of a Wazuh version.
+  - Paths are matched with [\\/] (a backslash or a slash), so the doubled backslashes in Windows event data do not
+    matter.
+-->
+<!-- Not in the "sysmon" group themselves: these rules are children of it (if_group), never parents of each other. -->
+<group name="cybersentinel_sysmon,">
+
+  <!-- Heartbeat: Sysmon service state (4) or configuration change (16). Coverage only. -->
+  <rule id="100800" level="3">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^4$|^16$</field>
+    <description>Sysmon started or its configuration changed (Cyber Sentinel heartbeat)</description>
+    <options>no_full_log</options>
+    <group>cybersentinel_sysmon_heartbeat,</group>
+  </rule>
+
+  <!-- Event 1: process creation -->
+  <rule id="100801" level="12">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)(winword|excel|powerpnt|outlook|msaccess|mspub|onenote|visio)\.exe$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)[\\/](powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|wmic|msbuild|installutil)\.exe$</field>
+    <description>Office program started a script or command shell</description>
+    <mitre><id>T1204.002</id><id>T1059</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100802" level="12">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)[\\/](powershell|pwsh)\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)\s[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedcommand)\s+[A-Za-z0-9+/=]{20,}</field>
+    <description>PowerShell ran an encoded (hidden) command</description>
+    <mitre><id>T1059.001</id><id>T1027</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100803" level="10">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)[\\/](powershell|pwsh)\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(downloadstring|downloadfile|downloaddata|net\.webclient|invoke-webrequest|\biwr\s|start-bitstransfer|invoke-restmethod).*(iex|invoke-expression)|(iex|invoke-expression).*(downloadstring|net\.webclient|invoke-webrequest|\biwr\s|invoke-restmethod)</field>
+    <description>PowerShell downloaded and ran code from the internet</description>
+    <mitre><id>T1105</id><id>T1059.001</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100804" level="12">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(certutil(\.exe)?\s.*(-urlcache|-decode|-decodehex)|bitsadmin(\.exe)?\s.*/transfer|mshta(\.exe)?\s+["']?(https?:|javascript:|vbscript:)|regsvr32(\.exe)?\s.*/i:\s*https?:|rundll32(\.exe)?\s.*javascript:)</field>
+    <description>Windows tool misused to download or run code (certutil, bitsadmin, mshta, regsvr32, rundll32)</description>
+    <mitre><id>T1218</id><id>T1105</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100805" level="14">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(delete\s+shadows|shadowcopy\s+delete|shadowstorage.*/maxsize=\d+(b|kb)?\b|wbadmin(\.exe)?\s+delete\s+(catalog|systemstatebackup|backup)|recoveryenabled\s+(no|false)|bootstatuspolicy\s+ignoreallfailures)</field>
+    <description>Backups or shadow copies deleted, or Windows recovery switched off (ransomware preparation)</description>
+    <mitre><id>T1490</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100806" level="14">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(sekurlsa::|lsadump::|kerberos::(ptt|golden)|privilege::debug|procdump(64)?(\.exe)?\s.*lsass|comsvcs(\.dll)?["',\s]+(#24|minidump)|ntdsutil(\.exe)?\s.*\bifm\b|reg(\.exe)?\s+save\s+["']?hklm[\\/](sam|security|system)\b)</field>
+    <description>Password theft tool or technique (Mimikatz, LSASS dump, copy of the password database)</description>
+    <mitre><id>T1003.001</id><id>T1003.002</id><id>T1003.003</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100807" level="12">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(set-mppreference\s.*-disable\w*\s+(\$true|1)|add-mppreference\s.*-exclusion(path|process|extension)|\bsc(\.exe)?\s+(stop|delete|config)\s+["']?(windefend|sense|wdboot|wdfilter|sentinelagent|sentinelstaticengine|wazuhsvc|sysmon64|sysmon)\b|netsh(\.exe)?\s+(advfirewall\s+set\s+\w+\s+state\s+off|firewall\s+set\s+opmode\s+(mode=)?disable)|wevtutil(\.exe)?\s+(cl|clear-log)\s|clear-eventlog\s)</field>
+    <description>Security protection switched off or logs cleared (Defender, firewall, SentinelOne, Wazuh, Sysmon, event logs)</description>
+    <mitre><id>T1562.001</id><id>T1070.001</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100808" level="10">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)[\\/]net1?\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(\suser\s+\S+\s+\S+.*\s/add\b|\slocalgroup\s+["']?(administrators|administrateurs|administratoren|remote desktop users)["']?\s+\S+.*\s/add\b|\sgroup\s+["']?(domain admins|enterprise admins)["']?\s+\S+.*\s/add\b)</field>
+    <description>Account created or added to an administrators group from the command line</description>
+    <mitre><id>T1136.001</id><id>T1098</id></mitre>
+    <options>no_full_log</options>
+    <group>adduser,account_changed,</group>
+  </rule>
+
+  <rule id="100809" level="10">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)[\\/]schtasks\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)\s/create\s.*([\\/](appdata|temp|downloads|users[\\/]public|programdata)[\\/]|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|cmd(\.exe)?\s+/c|https?:)</field>
+    <description>Scheduled task created to run a script or a program from a user folder</description>
+    <mitre><id>T1053.005</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100810" level="12">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^1$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(wmic(\.exe)?\s+/node:\S+\s+process\s+call\s+create|invoke-wmimethod\s.*-computername|invoke-command\s.*-computername\s.*-scriptblock|psexec(64)?(\.exe)?\s+\\\\|[\\/]psexesvc\.exe)</field>
+    <description>Command run on another computer (PsExec, WMI, PowerShell remoting)</description>
+    <mitre><id>T1569.002</id><id>T1047</id><id>T1021.006</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Event 10: a process opened LSASS (password memory) with rights a memory dump needs -->
+  <rule id="100820" level="15">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^10$</field>
+    <field name="win.eventdata.targetImage" type="pcre2">(?i)[\\/]lsass\.exe$</field>
+    <field name="win.eventdata.grantedAccess" type="pcre2">(?i)^0x(1010|1038|1410|1438|143a|1fffff|1f3fff|1f0fff|40)$</field>
+    <field name="win.eventdata.sourceImage" type="pcre2" negate="yes">(?i)[\\/](msmpeng|mssense|nissrv|sentinelagent|sentinelhelperservice|sentinelservicehost|sentinelstaticengine\w*|wazuh-agent|ossec-agent|csrss|wininit|lsm|svchost|wmiprvse|taskmgr|mrt|vmtoolsd|smartscreen)\.exe$</field>
+    <description>A program read the memory of LSASS, where Windows keeps passwords</description>
+    <mitre><id>T1003.001</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Event 11: file created in a Startup folder -->
+  <rule id="100830" level="10">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^11$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)[\\/]start menu[\\/]programs[\\/]startup[\\/].*\.(exe|dll|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|lnk|url)$</field>
+    <description>Program or script placed in a Startup folder (runs at every sign-in)</description>
+    <mitre><id>T1547.001</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Event 13: Run keys pointing at a user folder or a script host -->
+  <rule id="100831" level="10">
+    <if_group>sysmon</if_group>
+    <field name="win.system.eventID">^13$</field>
+    <field name="win.eventdata.targetObject" type="pcre2">(?i)[\\/]currentversion[\\/](run|runonce|runservices|policies[\\/]explorer[\\/]run)[\\/]</field>
+    <field name="win.eventdata.details" type="pcre2">(?i)([\\/](appdata[\\/](local[\\/]temp|roaming)|temp|downloads|users[\\/]public)[\\/]|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|cmd(\.exe)?\s+/c)</field>
+    <description>Program set to start at sign-in from a user folder or through a script host (Run key)</description>
+    <mitre><id>T1547.001</id></mitre>
+    <options>no_full_log</options>
+  </rule>
+
+</group>

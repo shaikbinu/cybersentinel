@@ -523,3 +523,7 @@ td.num-bar .bar-fill { height: 100%; background: var(--accent); border-radius: 0
 .top-countries .tc-bar span { display: block; height: 100%; background: var(--sev-critical); border-radius: 2px; }
 .top-countries .tc-sub { grid-area: sub; font-size: 0.72rem; color: var(--muted); }
 @media (max-width: 900px) { .top-countries { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.state-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.8rem; border: 1px solid var(--line); }
+.state-chip.status-ok { border-color: var(--good); }
+.state-chip.status-degraded { border-color: var(--warn); }
+.state-chip.status-down { border-color: var(--bad); }
