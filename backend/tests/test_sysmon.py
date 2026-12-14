@@ -104,12 +104,13 @@ def _alert(db, n, minutes_ago, rule, level, groups, agent="PC-1", raw=None):
 def test_sysmon_detections_make_one_incident_per_computer(db):
     _agents(db)
     _collect(db)
-    image = "C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe"     # doubled, as Wazuh stores it
-    ev = {"data": {"win": {"eventdata": {"image": image, "commandLine": "powershell.exe -enc SQBFAFgAIAAoAE4AZQB3AC0A"}}}}
+    image = "C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe"   # doubled, as Wazuh stores it
+    cmd = "powershell.exe -enc SQBFAFgAIAAoAE4AZQB3AC0A"
+    ev = {"data": {"win": {"eventdata": {"image": image, "commandLine": cmd}}}}
     _alert(db, 2, 20, "PowerShell ran an encoded (hidden) command", 12, ["cybersentinel_sysmon"], raw=ev)
     lsass = {"data": {"win": {"eventdata": {"sourceImage": "C:\\Users\\bob\\AppData\\Local\\Temp\\x.exe"}}}}
-    _alert(db, 20, 10, "A program read the memory of LSASS, where Windows keeps passwords", 15, ["cybersentinel_sysmon"],
-           raw=lsass)
+    _alert(db, 20, 10, "A program read the memory of LSASS, where Windows keeps passwords", 15,
+           ["cybersentinel_sysmon"], raw=lsass)
     _alert(db, 0, 30, "Sysmon started or its configuration changed (Cyber Sentinel heartbeat)", 3,
            ["cybersentinel_sysmon", "cybersentinel_sysmon_heartbeat"])
     _alert(db, 30, 5, "Integrity checksum changed", 12, ["ossec", "syscheck"])       # not Sysmon: its own EP-01
