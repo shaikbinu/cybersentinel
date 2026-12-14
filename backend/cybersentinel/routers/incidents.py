@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import ai_risk, audit, escalation, incidents, playbooks, rulebook
+from .. import ai_risk, audit, escalation, incidents, investigation, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -217,6 +217,13 @@ def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db
                     "tactics": a.mitre_tactics, "location": a.location} for a in alerts],
         "notes": [{"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "text": n.text} for n in notes],
     }
+
+
+@router.get("/{iid}/investigation")
+def get_investigation(iid: int, p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The automatic investigation: who is involved, everything they did across all sources 24 hours either side,
+    attack-chain patterns and the checklist for this kind of incident. Computed live, read-only."""
+    return investigation.investigate(db, _get(db, iid))
 
 
 @router.patch("/{iid}", response_model=IncidentOut)

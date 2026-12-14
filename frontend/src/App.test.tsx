@@ -1183,3 +1183,46 @@ describe("platform health alerts", () => {
     expect(within(form).getByRole("button", { name: "Start again" })).toBeInTheDocument();
   });
 });
+
+describe("incident investigation", () => {
+  it("shows the checklist, attack chains and timeline from every source", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 31, title: "Suspicious sign-in", severity: "high", status: "new", rule: "m365_account",
+      summary: "x", agent_name: null, src_ip: "45.83.12.7", mitre_ids: [], alert_count: 1, first_seen: t, last_seen: t,
+      assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null };
+    const group = (rule: string, source_label: string, extra = {}) => ({ source: "m365", source_label, rule_id: "r", rule, host: "45.83.12.7",
+      account: "sara@example.com", count: 3, first: t, last: t, level: 5, severity: "medium", in_incident: false, tactics: [], kinds: [], ...extra });
+    const inv = {
+      incident_id: 31, generated_at: t,
+      entities: { computers: [], internal_addresses: [], outside_addresses: ["45.83.12.7"], accounts: ["sara@example.com"] },
+      timeline: { start: t, end: t, total_alerts: 5, truncated: false, by_source: { "Microsoft 365": 4, Wazuh: 1 },
+        groups: [group("Microsoft 365 sign-in failed", "Microsoft 365"), group("Sign-in succeeded", "Microsoft 365", { in_incident: true, count: 1 })] },
+      chains: [{ id: "guess_then_success", severity: "high", name: "Failed sign-ins, then a successful one", meaning: "Confirm with the user.",
+        steps: [{ ts: t, source: "Microsoft 365", text: "Microsoft 365 sign-in failed (3x)" }] }],
+      checks: [
+        { id: "leaked", question: "Is the account's password known to be leaked?", status: "found", answer: "in public breach data: sara@example.com." },
+        { id: "related", question: "Other open incidents?", status: "clear", answer: "None." },
+      ],
+      summary: { found: 1, clear: 1, unknown: 0 },
+    };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 1, handled: 0, proposals: 0 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/31": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [], playbooks: [] } }),
+      "GET /api/v1/incidents/31/investigation": () => ({ status: 200, body: inv }),
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "#31 Suspicious sign-in" }));
+    const checklist = await screen.findByRole("list", { name: "Investigation checklist" });
+    expect(checklist).toHaveTextContent("Found Is the account's password known to be leaked?");
+    expect(checklist).toHaveTextContent("Clear Other open incidents?");
+    expect(screen.getByRole("list", { name: "Attack chains" })).toHaveTextContent("Failed sign-ins, then a successful one");
+    const timeline = screen.getByRole("table", { name: "Investigation timeline" });
+    expect(within(timeline).getAllByRole("row")).toHaveLength(3);
+    expect(timeline).toHaveTextContent("in this incident");
+    expect(screen.getByRole("region", { name: "Investigation" })).toHaveTextContent("Microsoft 365 4, Wazuh 1");
+  });
+});

@@ -329,6 +329,14 @@ tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent);
 .row .grow { flex: 1; min-width: 14rem; }
 .ai-summary { border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
 .ai-summary h3 { margin: 0.25rem 0; }
+.ai-summary h4 { margin: 0.25rem 0; }
+.investigation { border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
+.investigation h4 { margin: 0.9rem 0 0.35rem; }
+.checklist, .chains { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; }
+.chains > li { padding-left: 0.6rem; border-left: 3px solid var(--warn); }
+.chains > li.chain-critical, .chains > li.chain-high { border-left-color: var(--bad); }
+.chains ol { margin: 0.25rem 0 0; padding-left: 1.2rem; }
+tr.in-incident td { background: rgba(34, 211, 197, 0.06); }
 .ai-badge { font-size: 0.7rem; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
   padding: 0.05rem 0.5rem; margin-left: 0.5rem; vertical-align: middle; }
 .ai-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; margin: 0.5rem 0; }

@@ -6,7 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, ai_digest, analyst, audit, knowledge, runbooks
+from .. import ai, ai_digest, analyst, audit, investigation, knowledge, runbooks
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -78,6 +78,49 @@ def latest_incident_summary(iid: int, p: Principal = Depends(require("incidents.
     r = db.execute(select(AiRequest).where(
         AiRequest.object_type == "incident", AiRequest.object_id == str(iid),
         AiRequest.purpose == ai.PURPOSE_INCIDENT_SUMMARY).order_by(AiRequest.id.desc()).limit(1)).scalars().first()
+    return _out(r) if r else None
+
+
+@router.post("/incidents/{iid}/ai-investigation", status_code=202)
+def request_investigation_writeup(iid: int, request: Request, tasks: BackgroundTasks,
+                                  p: Principal = Depends(require("ai.investigate")), db: Session = Depends(get_db)):
+    """The local AI writes up the automatic investigation (timeline, chains, checklist). Advice only."""
+    inc = db.get(Incident, iid)
+    if inc is None:
+        raise Problem(404, "Incident not found")
+    _expire_stale(db)
+    running = db.execute(select(AiRequest).where(
+        AiRequest.object_type == "incident", AiRequest.object_id == str(iid),
+        AiRequest.purpose == investigation.PURPOSE, AiRequest.status == "running")).scalars().first()
+    if running:
+        return _out(running)
+    if db.execute(select(func.count()).select_from(AiRequest)
+                  .where(AiRequest.status == "running")).scalar_one() >= MAX_RUNNING:
+        raise Problem(429, "The local model is busy with other requests; try again in a minute")
+    st = ai.status()
+    if not st["available"]:
+        raise Problem(409, f"AI is not available: {st['detail']}")
+    result = investigation.investigate(db, inc)
+    row = ai.start(db, user_id=p.user.id, username=p.user.username, purpose=investigation.PURPOSE,
+                   object_type="incident", object_id=str(iid), prompt=investigation.prompt(inc, result),
+                   alert_count=inc.alert_count)
+    audit.record(db, "ai.request", actor_id=p.user.id, actor=p.user.username, object_type="incident",
+                 object_id=str(iid), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
+                 details={"ai_request_id": row.id, "purpose": row.purpose, "prompt_sha256": row.prompt_sha256,
+                          "prompt_chars": len(row.prompt), "checks": result["summary"],
+                          "chains": [c["id"] for c in result["chains"]]})
+    db.commit()
+    tasks.add_task(ai.run, row.id)
+    return _out(row)
+
+
+@router.get("/incidents/{iid}/ai-investigation")
+def latest_investigation_writeup(iid: int, p: Principal = Depends(require("incidents.read")),
+                                 db: Session = Depends(get_db)):
+    _expire_stale(db)
+    r = db.execute(select(AiRequest).where(
+        AiRequest.object_type == "incident", AiRequest.object_id == str(iid),
+        AiRequest.purpose == investigation.PURPOSE).order_by(AiRequest.id.desc()).limit(1)).scalars().first()
     return _out(r) if r else None
 
 
