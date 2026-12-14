@@ -4,6 +4,7 @@ import { api, type AiProposal, type AiRequestRow, type AiStatus, type Escalation
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
+import { InvestigationPanel } from "../components/InvestigationPanel";
 
 // Incidents are opened automatically only by level 12+ alerts and by the correlation rules; suppressed alerts never
 // open one. Analysts triage them here: status, owner, notes. Every change is written to the audit log.
@@ -334,6 +335,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
             <ol>{d.about.steps.map((x, n) => <li key={n}>{x}</li>)}</ol>
           </section>
         )}
+        <InvestigationPanel id={id} key={id} />
         <dl className="facts">
           <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
           <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>

@@ -158,6 +158,21 @@ export interface EscalationPolicy {
 }
 export type AiProposal = "close_benign" | "close_false_positive" | "escalate";
 export type Verdict = "confirmed" | "likely" | "check" | "patch" | "expected" | "false_positive";
+export type CheckStatus = "found" | "clear" | "unknown";
+export interface InvestigationGroup {
+  source: string; source_label: string; rule_id: string; rule: string; host: string | null; account: string | null;
+  count: number; first: string; last: string; level: number; severity: string; in_incident: boolean;
+  tactics: string[]; kinds: string[];
+}
+export interface Investigation {
+  incident_id: number; generated_at: string;
+  entities: { computers: string[]; internal_addresses: string[]; outside_addresses: string[]; accounts: string[] };
+  timeline: { start: string; end: string; total_alerts: number; groups: InvestigationGroup[]; truncated: boolean; by_source: Record<string, number> };
+  chains: { id: string; severity: string; name: string; meaning: string; steps: { ts: string; source: string; text: string }[] }[];
+  checks: { id: string; question: string; status: CheckStatus; answer: string }[];
+  summary: Record<CheckStatus, number>;
+}
+
 export interface IncidentDetail {
   incident: Incident;
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
