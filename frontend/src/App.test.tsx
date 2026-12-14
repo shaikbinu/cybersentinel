@@ -151,6 +151,43 @@ describe("console", () => {
     expect(document.documentElement.classList.contains("wall")).toBe(false);
   });
 
+  it("shows the command center: incident queue, security area panels and coverage gauges for the user's role", async () => {
+    const t = new Date(now).toISOString();
+    const body = {
+      ...OVERVIEW,
+      sources: [{ key: "wazuh", name: "Wazuh", kind: "Endpoint and log events", status: "connected" }],
+      severity: { critical: 1, high: 3, medium: 5, low: 0 },
+      incidents: [{ id: 179, title: "PowerShell ran an encoded command on FILESRV", severity: "critical", status: "new", created_at: t, last_seen: t, asset: "FILESRV", alert_count: 2 }],
+    };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body }),
+      "GET /api/v1/endpoints/summary": () => ({ status: 200, body: {
+        tiles: { hosts: 30, agents: 25, active: 24, offline: 1, outdated: 2, edr_coverage: 92 }, threats: [], attention: [],
+        sysmon: { started: true, counts: { ok: 3, missing: 19 } } } }),
+      "GET /api/v1/network/summary": () => ({ status: 200, body: {
+        totals: { fortigate: { alerts: 900, blocked: 18400, critical: 0, high: 2 } },
+        trend: { fortigate: { key: "fortigate", label: "FortiGate", points: [{ ts: t, value: 4 }, { ts: t, value: 9 }] } },
+        kpis: { vpn_failed: 41, vpn_ok_after_fail: 0, web_blocked: 3, ips: 312, bad_sources: 5 } } }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 1, handled: 3 } }),
+    };
+    render(<App />);
+    expect(await screen.findByText("Threat level · High")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Open incidents" })).toHaveTextContent("PowerShell ran an encoded command on FILESRV");
+    const ep = await screen.findByRole("region", { name: "Endpoints" });
+    expect(ep).toHaveTextContent("24/25");
+    expect(ep).toHaveTextContent("Watch");   // one agent offline
+    const nw = await screen.findByRole("region", { name: "Network" });
+    expect(nw).toHaveTextContent("18.4k");
+    expect(within(nw).getByRole("img", { name: "FortiGate events per hour" })).toBeInTheDocument();
+    const gauges = screen.getByLabelText("Coverage and automation");
+    expect(gauges).toHaveTextContent("3 of 22");
+    expect(gauges).toHaveTextContent("75%");   // 3 of 4 open incidents handled automatically
+    // An analyst without assessments.read never asks for the assessment summaries
+    expect(calls.some((c) => c.url.startsWith("/api/v1/vulnerabilities/summary"))).toBe(false);
+    expect(screen.queryByRole("region", { name: "Vulnerabilities" })).not.toBeInTheDocument();
+  });
+
   it("shows Wazuh data once the connector is connected", async () => {
     const wazuh = {
       ...OVERVIEW,
@@ -805,7 +842,7 @@ describe("console", () => {
     expect(screen.getByRole("list", { name: "Live data queries", hidden: true })).toHaveTextContent("incident_counts (days=7, group_by=severity) · 3 rows");
   });
 
-  it("switches between the glass and the classic look and remembers it", async () => {
+  it("switches between the command, glass and classic looks and remembers it", async () => {
     localStorage.removeItem("cs-theme");
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
@@ -814,12 +851,14 @@ describe("console", () => {
     };
     window.history.pushState({}, "", "/ai");
     render(<App />);
-    await userEvent.click(await screen.findByRole("button", { name: "Classic look" }));   // glass is the default
-    expect(document.documentElement.dataset.theme).toBe("classic");
-    expect(localStorage.getItem("cs-theme")).toBe("classic");
-    await userEvent.click(screen.getByRole("button", { name: "Glass look" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Glass look" }));   // command is the default
     expect(document.documentElement.dataset.theme).toBe("glass");
     expect(localStorage.getItem("cs-theme")).toBe("glass");
+    await userEvent.click(screen.getByRole("button", { name: "Classic look" }));
+    expect(document.documentElement.dataset.theme).toBe("classic");
+    await userEvent.click(screen.getByRole("button", { name: "Command look" }));
+    expect(document.documentElement.dataset.theme).toBe("command");
+    expect(localStorage.getItem("cs-theme")).toBe("command");
     localStorage.removeItem("cs-theme");
   });
 
