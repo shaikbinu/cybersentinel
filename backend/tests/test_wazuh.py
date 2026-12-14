@@ -66,6 +66,25 @@ def test_pull_alerts_is_idempotent_and_starts_from_a_recent_window(db):
     assert db.query(Alert).count() == 2
 
 
+def test_newest_alert_reads_any_level_up_to_now():
+    class Agg(FakeClient):
+        def __init__(self, value):
+            super().__init__([])
+            self.value = value
+
+        def request(self, method, path, headers, body=None):
+            self.calls.append((method, path, body))
+            return 200, {"hits": {"hits": []}, "aggregations": {"newest": {"value": self.value}}}
+    now = datetime(2026, 12, 14, 18, 0, tzinfo=UTC)
+    fake = Agg(datetime(2026, 12, 14, 17, 58, tzinfo=UTC).timestamp() * 1000)
+    assert wazuh.newest_alert(fake, "Basic x", now) == datetime(2026, 12, 14, 17, 58, tzinfo=UTC)
+    method, path, body = fake.calls[0]
+    assert path.startswith("/wazuh-alerts-4.x-2026.12.13,wazuh-alerts-4.x-2026.12.14/_search")
+    assert body["size"] == 0 and "rule.level" not in json.dumps(body)   # every level counts
+    assert body["query"]["range"]["timestamp"]["lte"] == now.isoformat()  # agents with clocks ahead are ignored
+    assert wazuh.newest_alert(Agg(None), "Basic x", now) is None
+
+
 def test_pull_alerts_refused_account_raises(db):
     class Refused(FakeClient):
         def request(self, *a, **k):

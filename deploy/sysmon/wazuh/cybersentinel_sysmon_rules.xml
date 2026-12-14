@@ -4,7 +4,7 @@
   Install: copy to /var/ossec/etc/rules/cybersentinel_sysmon_rules.xml on the Wazuh server (owner wazuh, mode 0660),
   check with /var/ossec/bin/wazuh-analysisd -t, then restart the manager. Steps: docs/runbooks/sysmon-rollout.md.
 
-  - Rule ids 100800 to 100849 (custom range). Change them only if they clash with rules you already have.
+  - Rule ids 119800 to 119849 (custom range; 100800-100849 is taken by local FortiGate rules on the TSH Wazuh server).
   - Every detection is in the rule group "cybersentinel_sysmon" at level 10 to 15: Cyber Sentinel opens one incident
     per computer for them (EP-13). Level 3 heartbeat events (Sysmon started, configuration changed) prove that a
     computer's Sysmon events reach Wazuh; they open nothing.
@@ -17,7 +17,7 @@
 <group name="cybersentinel_sysmon,">
 
   <!-- Heartbeat: Sysmon service state (4) or configuration change (16). Coverage only. -->
-  <rule id="100800" level="3">
+  <rule id="119800" level="3">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^4$|^16$</field>
     <description>Sysmon started or its configuration changed (Cyber Sentinel heartbeat)</description>
@@ -26,7 +26,7 @@
   </rule>
 
   <!-- Event 1: process creation -->
-  <rule id="100801" level="12">
+  <rule id="119801" level="12">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.parentImage" type="pcre2">(?i)(winword|excel|powerpnt|outlook|msaccess|mspub|onenote|visio)\.exe$</field>
@@ -36,7 +36,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100802" level="12">
+  <rule id="119802" level="12">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.image" type="pcre2">(?i)[\\/](powershell|pwsh)\.exe$</field>
@@ -46,7 +46,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100803" level="10">
+  <rule id="119803" level="10">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.image" type="pcre2">(?i)[\\/](powershell|pwsh)\.exe$</field>
@@ -56,7 +56,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100804" level="12">
+  <rule id="119804" level="12">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.commandLine" type="pcre2">(?i)(certutil(\.exe)?\s.*(-urlcache|-decode|-decodehex)|bitsadmin(\.exe)?\s.*/transfer|mshta(\.exe)?\s+["']?(https?:|javascript:|vbscript:)|regsvr32(\.exe)?\s.*/i:\s*https?:|rundll32(\.exe)?\s.*javascript:)</field>
@@ -65,7 +65,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100805" level="14">
+  <rule id="119805" level="14">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.commandLine" type="pcre2">(?i)(delete\s+shadows|shadowcopy\s+delete|shadowstorage.*/maxsize=\d+(b|kb)?\b|wbadmin(\.exe)?\s+delete\s+(catalog|systemstatebackup|backup)|recoveryenabled\s+(no|false)|bootstatuspolicy\s+ignoreallfailures)</field>
@@ -74,7 +74,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100806" level="14">
+  <rule id="119806" level="14">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.commandLine" type="pcre2">(?i)(sekurlsa::|lsadump::|kerberos::(ptt|golden)|privilege::debug|procdump(64)?(\.exe)?\s.*lsass|comsvcs(\.dll)?["',\s]+(#24|minidump)|ntdsutil(\.exe)?\s.*\bifm\b|reg(\.exe)?\s+save\s+["']?hklm[\\/](sam|security|system)\b)</field>
@@ -83,7 +83,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100807" level="12">
+  <rule id="119807" level="12">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.commandLine" type="pcre2">(?i)(set-mppreference\s.*-disable\w*\s+(\$true|1)|add-mppreference\s.*-exclusion(path|process|extension)|\bsc(\.exe)?\s+(stop|delete|config)\s+["']?(windefend|sense|wdboot|wdfilter|sentinelagent|sentinelstaticengine|wazuhsvc|sysmon64|sysmon)\b|netsh(\.exe)?\s+(advfirewall\s+set\s+\w+\s+state\s+off|firewall\s+set\s+opmode\s+(mode=)?disable)|wevtutil(\.exe)?\s+(cl|clear-log)\s|clear-eventlog\s)</field>
@@ -92,7 +92,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100808" level="10">
+  <rule id="119808" level="10">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.image" type="pcre2">(?i)[\\/]net1?\.exe$</field>
@@ -103,7 +103,7 @@
     <group>adduser,account_changed,</group>
   </rule>
 
-  <rule id="100809" level="10">
+  <rule id="119809" level="10">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.image" type="pcre2">(?i)[\\/]schtasks\.exe$</field>
@@ -113,7 +113,7 @@
     <options>no_full_log</options>
   </rule>
 
-  <rule id="100810" level="12">
+  <rule id="119810" level="12">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^1$</field>
     <field name="win.eventdata.commandLine" type="pcre2">(?i)(wmic(\.exe)?\s+/node:\S+\s+process\s+call\s+create|invoke-wmimethod\s.*-computername|invoke-command\s.*-computername\s.*-scriptblock|psexec(64)?(\.exe)?\s+\\\\|[\\/]psexesvc\.exe)</field>
@@ -123,7 +123,7 @@
   </rule>
 
   <!-- Event 10: a process opened LSASS (password memory) with rights a memory dump needs -->
-  <rule id="100820" level="15">
+  <rule id="119820" level="15">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^10$</field>
     <field name="win.eventdata.targetImage" type="pcre2">(?i)[\\/]lsass\.exe$</field>
@@ -135,7 +135,7 @@
   </rule>
 
   <!-- Event 11: file created in a Startup folder -->
-  <rule id="100830" level="10">
+  <rule id="119830" level="10">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^11$</field>
     <field name="win.eventdata.targetFilename" type="pcre2">(?i)[\\/]start menu[\\/]programs[\\/]startup[\\/].*\.(exe|dll|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|lnk|url)$</field>
@@ -145,7 +145,7 @@
   </rule>
 
   <!-- Event 13: Run keys pointing at a user folder or a script host -->
-  <rule id="100831" level="10">
+  <rule id="119831" level="10">
     <if_group>sysmon</if_group>
     <field name="win.system.eventID">^13$</field>
     <field name="win.eventdata.targetObject" type="pcre2">(?i)[\\/]currentversion[\\/](run|runonce|runservices|policies[\\/]explorer[\\/]run)[\\/]</field>

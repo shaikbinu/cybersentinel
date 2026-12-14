@@ -79,6 +79,28 @@ def test_switched_off_source_and_healthy_platform(db, bao):
     assert platform_health.problems(db) == []
 
 
+def test_wazuh_running_but_storing_no_alerts(db, bao):
+    bao.sealed = False
+    now = datetime.now(UTC)
+    db.add(ConnectorStatus(name="wazuh", last_attempt=now, last_success=now,
+                           detail={"new_alerts": 0, "newest_alert": (now - timedelta(hours=5)).isoformat()}))
+    db.commit()
+    probs = platform_health.problems(db, now)
+    assert [p["key"] for p in probs] == ["quiet:wazuh"]
+    assert probs[0]["severity"] == "high" and probs[0]["title"] == "Wazuh has stored no new alerts for 5 h"
+    assert "Filebeat" in probs[0]["detail"] and not any(c in probs[0]["detail"] for c in "()[]{}*_")
+    row = db.get(ConnectorStatus, "wazuh")
+    row.detail = {"new_alerts": 0, "newest_alert": None}               # nothing in yesterday's or today's index
+    db.commit()
+    assert platform_health.problems(db, now)[0]["title"] == "Wazuh has stored no alerts since yesterday"
+    row.detail = {"new_alerts": 3, "newest_alert": (now - timedelta(minutes=4)).isoformat()}
+    db.commit()
+    assert platform_health.problems(db, now) == []
+    row.detail = {"new_alerts": 0}                                     # not measured this pass: no guess
+    db.commit()
+    assert platform_health.problems(db, now) == []
+
+
 def test_vault_unreachable_is_reported(db, monkeypatch):
     def down(*a, **k):
         raise vault.VaultError("OpenBao not reachable: timed out")

@@ -5,6 +5,8 @@ A SOC that has gone blind looks exactly like a quiet day, so these conditions ar
     a VM reboot, until three key custodians unseal it),
   - a data source (Wazuh, FortiGate, SentinelOne, Clear NDR, Microsoft 365, Active Directory) that has delivered
     nothing for longer than its limit, unless it was switched off on the Integrations page,
+  - Wazuh running but storing no alerts at any level for over two hours (its indexer refused them, for example when
+    the shard limit or the disk was full: on 9 December 2026 this went unnoticed for four and a half days),
   - agents that stopped reporting (last seen 24 hours to 30 days ago; older ones are treated as retired).
 
 The API computes the problems live for the console (Overview banner, Platform health page), so they show even when a
@@ -32,6 +34,7 @@ AGENT_SILENT = timedelta(hours=24)
 AGENT_RETIRED = timedelta(days=30)
 AGENT_SOURCES = {"wazuh": "Wazuh", "sentinelone": "SentinelOne"}
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2}
+WAZUH_QUIET = timedelta(hours=2)            # Wazuh writes alerts every few seconds; two silent hours mean none are kept
 
 
 def vault_state() -> dict:
@@ -56,6 +59,25 @@ def _age(delta: timedelta) -> str:
 def _problem(key: str, severity: str, title: str, detail: str, since: datetime | None) -> dict:
     return {"key": key, "severity": severity, "title": title, "detail": detail,
             "since": since.isoformat() if since else None}
+
+
+def _wazuh_quiet(row: ConnectorStatus, now: datetime) -> dict | None:
+    """The connector runs, but the newest alert in the Wazuh indexer is old: Wazuh is not storing alerts."""
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    if "newest_alert" not in detail:
+        return None                     # not measured this pass (older connector, or the check itself failed)
+    try:
+        newest = datetime.fromisoformat(detail["newest_alert"]) if detail["newest_alert"] else None
+    except (TypeError, ValueError):
+        return None
+    if newest is not None and now - newest <= WAZUH_QUIET:
+        return None
+    title = (f"Wazuh has stored no new alerts for {_age(now - newest)}" if newest
+             else "Wazuh has stored no alerts since yesterday")
+    return _problem("quiet:wazuh", "high", title,
+                    "The connector runs, but the Wazuh indexer holds no recent alerts at any level, so Wazuh and "
+                    "Cyber Sentinel see nothing new. On the Wazuh server, check the Filebeat log for a shard limit "
+                    "or disk watermark error, and the indexer disk space.", newest)
 
 
 def problems(db: Session, now: datetime | None = None, vault_now: dict | None = None) -> list[dict]:
@@ -85,6 +107,9 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
             limit = timedelta(hours=hours + 2)
         last = row.last_success
         if last is not None and now - last <= limit:
+            quiet = _wazuh_quiet(row, now) if row.name == "wazuh" else None
+            if quiet:
+                out.append(quiet)
             continue
         stale_sources.add(row.name)
         label = CONNECTORS[row.name]
