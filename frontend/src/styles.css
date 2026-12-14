@@ -150,6 +150,11 @@ td.mono { max-width: 380px; overflow-wrap: anywhere; }
 .banner .icon { color: var(--accent); flex: none; }
 .banner span { flex: 1; }
 .banner .btn-link { padding: 0.35rem 0.8rem; }
+.banner.banner-bad { align-items: flex-start; border-color: rgba(248, 81, 73, 0.55); background: rgba(248, 81, 73, 0.08); }
+.banner-text { flex: 1; }
+.platform-problems { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.4rem; }
+.platform-problems li { padding-left: 0.6rem; border-left: 3px solid var(--warn); }
+.platform-problems li.pp-critical, .platform-problems li.pp-high { border-left-color: #f85149; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.75rem; margin-bottom: 0.75rem; }
 .kpi { background: linear-gradient(180deg, var(--panel-2), var(--panel)); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.8rem 1rem; display: flex; flex-direction: column; gap: 0.15rem; position: relative; overflow: hidden; }
 .kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }

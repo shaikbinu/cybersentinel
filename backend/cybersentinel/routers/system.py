@@ -3,20 +3,21 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import and_, case, func, literal, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.types import Text
 
-from .. import __version__, ai, attack_map, incidents, noise
+from .. import __version__, ai, attack_map, audit, incidents, noise, platform_health, vault
 from ..config import get_settings
 from ..connectors.wazuh import severity_for
 from ..db import get_db
-from ..deps import Principal, require
+from ..deps import Principal, client_ip, require
+from ..errors import Problem
 from ..models import Alert, AuditLog, ConnectorStatus, Endpoint, FeedItem, FeedStatus, Incident, SessionRow
-from ..schemas import ComponentHealth, DataSource, HealthOut, Kpi, OverviewOut, Series, TrendPoint
+from ..schemas import ComponentHealth, DataSource, HealthOut, Kpi, OverviewOut, Series, TrendPoint, UnsealIn
 
 log = logging.getLogger("cybersentinel.system")
 router = APIRouter(tags=["system"])
@@ -162,7 +163,52 @@ def dashboard_health(p: Principal = Depends(require("dashboard.read")), db: Sess
     f_state, f_detail = _feed_state(db, datetime.now(UTC))
     comps.append(ComponentHealth(name="Threat intelligence", status=_health_status(f_state), detail=f_detail))
     comps.append(_ai_health())
+    v = platform_health.vault_state()
+    comps.append(ComponentHealth(
+        name="OpenBao (secrets)", status="ok" if v["reachable"] and not v["sealed"] else "down",
+        detail=None if v["reachable"] and not v["sealed"] else
+        (f"Sealed: unseal progress {v['progress']} of {v['threshold']}" if v["reachable"] else v["detail"])))
     return HealthOut(status="ok" if ok else "degraded", version=__version__, components=comps)
+
+
+UNSEAL_PERMS = ("settings.manage", "connectors.manage")
+
+
+@router.get("/dashboard/platform")
+def platform_problems(p: Principal = Depends(require("dashboard.read")), db: Session = Depends(get_db)):
+    """Is the platform itself able to see? OpenBao seal state and current problems, computed live."""
+    v = platform_health.vault_state()
+    return {"vault": v, "problems": platform_health.problems(db, vault_now=v),
+            "can_unseal": bool(p.permissions.intersection(UNSEAL_PERMS)), "checked_at": datetime.now(UTC)}
+
+
+@router.post("/dashboard/platform/unseal")
+def unseal(body: UnsealIn, request: Request, p: Principal = Depends(require(*UNSEAL_PERMS)),
+           db: Session = Depends(get_db)):
+    """One custodian's unseal key share, passed straight to OpenBao (sys/unseal), or a reset of the progress.
+
+    The share is never stored, logged or audited; only who submitted one and the progress are recorded. OpenBao
+    itself decides: three valid shares out of five unseal it."""
+    before = platform_health.vault_state()
+    if not before["reachable"]:
+        raise Problem(503, f"OpenBao is not reachable: {before['detail']}")
+    if not before["sealed"] and not body.reset:
+        return {"vault": before}
+    try:
+        vault._call("POST", "sys/unseal", body={"reset": True} if body.reset else {"key": (body.key or "").strip()})
+        result = "reset" if body.reset else "accepted"
+    except vault.VaultError:
+        result = "rejected"
+    after = platform_health.vault_state()
+    audit.record(db, "vault.unseal", outcome="success" if result != "rejected" else "failure",
+                 actor_id=p.user.id, actor=p.user.username, object_type="vault", object_id="openbao",
+                 ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
+                 details={"result": result, "progress": after["progress"], "threshold": after["threshold"],
+                          "sealed": after["sealed"]})
+    db.commit()
+    if result == "rejected":
+        raise Problem(400, "OpenBao did not accept that key share; check it and try again")
+    return {"vault": after}
 
 
 @router.get("/dashboard/overview", response_model=OverviewOut)

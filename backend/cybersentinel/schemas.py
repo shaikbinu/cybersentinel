@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 USERNAME_RE = r"^[a-z0-9][a-z0-9._-]{1,63}$"
 Username = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=USERNAME_RE)]
@@ -264,6 +264,18 @@ class EscalationPolicyIn(In):
     high: int = Field(ge=0, le=1440)
     medium: int = Field(ge=0, le=1440)
     low: int = Field(ge=0, le=1440)
+
+
+class UnsealIn(In):
+    """One OpenBao unseal key share (never stored or logged), or reset=true to start the progress again."""
+    key: str | None = Field(default=None, min_length=8, max_length=200, repr=False)
+    reset: bool = False
+
+    @model_validator(mode="after")
+    def _one(self):
+        if not self.reset and not self.key:
+            raise ValueError("enter your key share")
+        return self
 
 
 class AiQuestionIn(In):

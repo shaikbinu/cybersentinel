@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, type Health, type Overview as OverviewData } from "../api";
 import { can, useAuth } from "../auth";
 import { HourlyBars, SeverityDonut } from "../components/Charts";
+import { PlatformBanner, PlatformProblems, UnsealForm, usePlatform } from "../components/PlatformAlerts";
 import { Icon } from "../components/Icon";
 import { SocBriefing } from "../components/SocBriefing";
 import { ThreatTicker } from "../components/ThreatTicker";
@@ -122,6 +123,8 @@ export function Overview() {
       </div>
 
       <ThreatTicker items={data.threat_feed} status={feedSource?.status ?? "not_connected"} />
+
+      <PlatformBanner />
 
       {noSoc && (
         <div className="banner">
@@ -299,14 +302,25 @@ export function Overview() {
 export function PlatformHealth() {
   const [health, setHealth] = useState<Health | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => {
+  const loadHealth = useCallback(() => {
     api<Health>("/dashboard/health").then(setHealth).catch((e: Error) => setError(e.message));
   }, []);
+  const [platform, reloadPlatform] = usePlatform();
+  useEffect(loadHealth, [loadHealth]);
+  const reload = () => { reloadPlatform(); loadHealth(); };
+  const sealed = platform?.vault.reachable && platform.vault.sealed !== false;
   return (
     <>
       <h1>Platform health</h1>
       <p className="muted">Service status of this deployment. Infrastructure metrics are in the operations monitor for administrators.</p>
       {error && <p role="alert" className="error">{error}</p>}
+      {platform && (platform.problems.length > 0
+        ? <section className="card notice"><h2>Problems</h2><PlatformProblems status={platform} /></section>
+        : <p className="ok">No platform problems: OpenBao is unsealed, every data source delivered recently and no agent has gone quiet.</p>)}
+      {platform && sealed && platform.can_unseal && <UnsealForm vault={platform.vault} onChange={reload} />}
+      {platform && sealed && !platform.can_unseal && (
+        <p className="muted">OpenBao is sealed. A platform administrator who is a key custodian can unseal it here.</p>
+      )}
       {health && (
         <div className="tiles">
           {health.components.map((c) => (
