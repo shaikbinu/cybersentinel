@@ -36,21 +36,21 @@ chmod 660 /var/ossec/etc/rules/cybersentinel_sysmon_rules.xml
 ```
 
 `wazuh-analysisd -t` checks the rules before the restart; if it prints an error, do not restart, send the error to
-the SOC. Rule ids 100800 to 100849 must be free: `grep -r 'id="1008[0-4][0-9]"' /var/ossec/etc/rules/` should list
-only this file.
+the SOC. Rule ids 119800 to 119849 must be free: `grep -rl 'id="1198[0-4][0-9]"' /var/ossec/etc/rules/ /var/ossec/ruleset/rules/`
+should list only this file, and `wazuh-analysisd -t` must print no "duplicated" warning for them.
 
-## 2. Check one rule with wazuh-logtest
+## 2. Check that the rules loaded
 
-`/var/ossec/bin/wazuh-logtest`, paste this one line (a Sysmon event of PowerShell with an encoded command) and
-press Enter:
-
-```
-{"win":{"system":{"providerName":"Microsoft-Windows-Sysmon","eventID":"1","channel":"Microsoft-Windows-Sysmon/Operational","computer":"TEST-PC","severityValue":"INFORMATION"},"eventdata":{"image":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","parentImage":"C:\\Windows\\explorer.exe","commandLine":"powershell.exe -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA"}}}
+```bash
+grep -c '<rule id="1198' /var/ossec/etc/rules/cybersentinel_sysmon_rules.xml
+systemctl is-active wazuh-manager
 ```
 
-Phase 3 should show **id 100802, level 12**, "PowerShell ran an encoded (hidden) command". If it shows a Wazuh
-rule instead (an id in the 92000s), the Wazuh built-in Sysmon rule won: send the output to the SOC so the rule can
-be adjusted. Ctrl+C to leave.
+The first line should print **14** and the second **active**.
+
+Do not test these rules with `wazuh-logtest`: it reads a pasted event as plain JSON, not as a Windows event log
+record, so no Windows or Sysmon rule (Wazuh's or these) can match there, and an unrelated rule answers instead.
+The real test is the end-to-end check on a pilot computer in step 5.
 
 ## 3. Wazuh agent group: read the Sysmon log
 
@@ -104,8 +104,11 @@ To see a detection end to end on a pilot computer (harmless; it prints the date)
 powershell.exe -NoProfile -EncodedCommand RwBlAHQALQBEAGEAdABlAA==
 ```
 
-Within a few minutes an incident "PowerShell ran an encoded (hidden) command on <computer>" (EP-13) opens. Close it
-as a false positive with the note "Sysmon pilot test".
+Within a few minutes Wazuh dashboard > **Threat Hunting** (or Discover) with the filter `rule.id:119802` shows the
+alert "PowerShell ran an encoded (hidden) command", and in Cyber Sentinel an incident "PowerShell ran an encoded
+(hidden) command on <computer>" (EP-13) opens. Close it as a false positive with the note "Sysmon pilot test".
+If Wazuh shows the event under a Wazuh rule instead (an id in the 92000s), the Wazuh built-in Sysmon rule won: send
+the alert to the SOC so the rule can be adjusted.
 
 ## Volume
 

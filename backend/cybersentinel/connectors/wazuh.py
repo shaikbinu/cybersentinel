@@ -322,6 +322,22 @@ def pull_alerts(db: Session, client: PinnedClient, auth: str) -> int:
     return new
 
 
+def newest_alert(client: PinnedClient, auth: str, now: datetime | None = None) -> datetime | None:
+    """Time of the newest alert at any level in yesterday's and today's index, or None if there is none.
+
+    Wazuh writes alerts every few seconds, so a gap here while the connector itself runs means Wazuh stopped
+    storing them (indexer shard limit reached, disk full, Filebeat down) and is blind in its own dashboard too."""
+    now = now or datetime.now(UTC)
+    index = urllib.parse.quote(daily_indices(now - timedelta(days=1), now), safe="*,-.")
+    status, body = client.request("POST", f"/{index}/_search?ignore_unavailable=true", {"Authorization": auth},
+                                  {"size": 0, "query": {"range": {"timestamp": {"lte": now.isoformat()}}},
+                                   "aggs": {"newest": {"max": {"field": "timestamp"}}}})
+    if status != 200:
+        raise RuntimeError(f"Wazuh indexer answered {status}")
+    value = (((body or {}).get("aggregations") or {}).get("newest") or {}).get("value")
+    return datetime.fromtimestamp(value / 1000, UTC) if value is not None else None
+
+
 def api_token(client: PinnedClient, user: str, password: str) -> str:
     status, body = client.request("POST", "/security/user/authenticate", {"Authorization": _basic(user, password)})
     if status != 200:
@@ -425,6 +441,11 @@ def run_once(creds: dict, agents: bool = True) -> dict:
         indexer = PinnedClient(s.wazuh_indexer_url, creds["indexer_fingerprint"])
         new = pull_alerts(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         detail: dict[str, Any] = {"new_alerts": new}
+        try:   # for platform health: are alerts still being stored? A failure here never stops the feed
+            newest = newest_alert(indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
+            detail["newest_alert"] = newest.isoformat() if newest else None
+        except (RuntimeError, ValueError, OSError) as exc:
+            log.warning("wazuh newest alert: %s", exc)
         _vulns(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         if agents:
             api = PinnedClient(s.wazuh_api_url, creds["api_fingerprint"])
