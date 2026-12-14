@@ -316,6 +316,9 @@ CATALOGUE: tuple[Kind, ...] = (
           Field("new_incidents", "Post new incidents", kind="bool", required=False, default=1),
           Field("escalations", "Post escalations", kind="bool", required=False, default=1,
                 help="Incidents nobody picked up within the escalation timers (Incidents page)."),
+          Field("platform", "Post platform problems", kind="bool", required=False, default=1,
+                help="Cyber Sentinel itself going blind: OpenBao sealed, a data source silent, agents that stopped "
+                     "reporting, and when each is resolved."),
           Field("content", "Message content", kind="select", required=False, default="title",
                 options=("title", "minimal"),
                 help="title = severity, number, incident title, asset and rule code; minimal = severity, number and "

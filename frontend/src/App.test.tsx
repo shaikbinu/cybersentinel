@@ -1134,3 +1134,52 @@ describe("console", () => {
     expect(screen.queryByRole("button", { name: "Run assessment now" })).not.toBeInTheDocument();
   });
 });
+
+describe("platform health alerts", () => {
+  const SEALED = { reachable: true, sealed: true, progress: 0, threshold: 3, detail: null };
+  const PROBLEMS = [
+    { key: "vault", severity: "critical", title: "OpenBao is sealed: connectors cannot read their credentials", detail: "Unseal progress 0 of 3.", since: null },
+    { key: "source:fortigate", severity: "high", title: "No data from FortiGate for 90 min", detail: "OpenBao is sealed", since: new Date(now - 5400e3).toISOString() },
+  ];
+
+  it("warns on the Overview when the platform has gone blind", async () => {
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/dashboard/overview": () => ({ status: 200, body: OVERVIEW }),
+      "GET /api/v1/dashboard/platform": () => ({ status: 200, body: { vault: SEALED, problems: PROBLEMS, can_unseal: false, checked_at: new Date().toISOString() } }),
+    };
+    render(<App />);
+    const list = await screen.findByLabelText("Platform problems");
+    expect(list).toHaveTextContent("OpenBao is sealed");
+    expect(list).toHaveTextContent("No data from FortiGate for 90 min");
+    // Without the admin permission there is no unseal link, only the health page
+    const banner = list.closest("[role=alert]") as HTMLElement;
+    expect(within(banner).queryByRole("link", { name: "Unseal OpenBao" })).not.toBeInTheDocument();
+    expect(within(banner).getByRole("link", { name: "Platform health" })).toBeInTheDocument();
+  });
+
+  it("lets an administrator enter a key share, which never stays on the page", async () => {
+    let progress = 0;
+    const admin = { ...ME, roles: ["platform_admin"], permissions: ["dashboard.read", "settings.manage", "connectors.manage"] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: admin }),
+      "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
+      "GET /api/v1/dashboard/platform": () => ({ status: 200, body: { vault: { ...SEALED, progress }, problems: PROBLEMS, can_unseal: true, checked_at: new Date().toISOString() } }),
+      "POST /api/v1/dashboard/platform/unseal": () => { progress += 1; return { status: 200, body: { vault: { ...SEALED, progress } } }; },
+    };
+    window.history.pushState({}, "", "/admin/health");
+    const user = userEvent.setup();
+    render(<App />);
+    const form = await screen.findByRole("form", { name: "Unseal OpenBao" });
+    expect(form).toHaveTextContent("Progress: 0 of 3 shares");
+    const input = within(form).getByLabelText("Your unseal key share");
+    expect(input).toHaveAttribute("type", "password");
+    await user.type(input, "share-one-abcdef");
+    await user.click(within(form).getByRole("button", { name: "Submit share" }));
+    expect(await within(form).findByText("Progress: 1 of 3 shares")).toBeInTheDocument();
+    expect(input).toHaveValue("");
+    const sent = calls.find((c) => c.url === "/api/v1/dashboard/platform/unseal");
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({ key: "share-one-abcdef" });
+    expect(within(form).getByRole("button", { name: "Start again" })).toBeInTheDocument();
+  });
+});

@@ -169,6 +169,10 @@ export interface IncidentDetail {
   facts?: { first: string | null; last: string | null; hosts: string[]; addresses: string[]; countries: string[]; rules: { rule: string; count: number }[] };
 }
 
+export interface VaultState { reachable: boolean; sealed: boolean | null; progress: number; threshold: number; detail: string | null }
+export interface PlatformProblem { key: string; severity: "critical" | "high" | "medium"; title: string; detail: string; since: string | null }
+export interface PlatformStatus { vault: VaultState; problems: PlatformProblem[]; can_unseal: boolean; checked_at: string }
+
 export interface AiStatus { enabled: boolean; available: boolean; models: string[]; embed_model?: string | null; detail: string | null }
 
 export interface AiRequestRow {

@@ -214,6 +214,62 @@ def run(db: Session) -> dict[str, int]:
     return {"escalated": escalated, "queued": collect(db), "sent": send(db)}
 
 
+def _when(iso: str) -> str:
+    try:
+        return datetime.fromisoformat(iso).astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError):
+        return "?"
+
+
+def platform_card(new: list[dict], recovered: list[dict], minimal: bool = False) -> dict:
+    """One message about the platform itself (platform_health.py): new problems and recoveries. minimal leaves out
+    the details (host names, error text), like the channel's "minimal" content setting does for incidents."""
+    body: list[dict] = [{"type": "TextBlock", "text": "Cyber Sentinel platform", "weight": "Bolder", "size": "Medium",
+                         "wrap": True}]
+    for p in new:
+        body.append({"type": "TextBlock", "wrap": True, "weight": "Bolder",
+                     "color": "Attention" if p.get("severity") in ("critical", "high") else "Warning",
+                     "text": f"Problem: {_plain(p.get('title'), 200)}"})
+        if p.get("detail") and not minimal:
+            body.append({"type": "TextBlock", "wrap": True, "isSubtle": True, "text": _plain(p["detail"], 400)})
+    for r in recovered:
+        body.append({"type": "TextBlock", "wrap": True, "weight": "Bolder", "color": "Good",
+                     "text": f"Resolved: {_plain(r.get('title'), 200)}"})
+        body.append({"type": "TextBlock", "wrap": True, "isSubtle": True,
+                     "text": f"From {_when(r.get('first_seen'))} to {_when(r.get('ended'))}"})
+    actions = []
+    base = (get_settings().console_url or "").rstrip("/")
+    if base.startswith("https://"):
+        actions.append({"type": "Action.OpenUrl", "title": "Open Platform health", "url": f"{base}/admin/health"})
+    content = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
+               "version": "1.4", "body": body, "actions": actions}
+    return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
+                                                "contentUrl": None, "content": content}]}
+
+
+def post_platform(db: Session, new: list[dict], recovered: list[dict]) -> bool:
+    """Post platform problems and recoveries to every channel with "Post platform problems" on. True when the
+    message reached at least one channel, or when no channel wants it (nothing to wait for)."""
+    from . import sources
+    from .providers import ServiceError
+    wanted = [r for r in channels(db) if ig.settings(db, r.name).get("platform", 1)]
+    if not wanted:
+        return True
+    delivered = False
+    for r in wanted:
+        if not ig.egress_ready(db, r.name)[0]:
+            continue
+        minimal = ig.settings(db, r.name).get("content") == "minimal"
+        try:
+            url = str(sources.creds(db, r.name).get("webhook_url") or "")
+            if url:
+                post(url, platform_card(new, recovered, minimal))
+                delivered = True
+        except (ServiceError, ValueError) as exc:
+            _status(db, r.name, success=False, error=clean(str(exc), 500))
+    return delivered
+
+
 def test(creds: dict, settings: dict) -> str:
     """Connection test: post a short test message to the channel."""
     from .providers import ServiceError

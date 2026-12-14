@@ -335,7 +335,7 @@ def main(argv: list[str]) -> int:
         for k, v in result.items():
             print(f"{k}: {v}")
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
-    from . import integrations, notify, sources
+    from . import integrations, notify, platform_health, sources
     last: dict[str, float] = {}      # monotonic time of each integration's last fetch (failed ones retry sooner)
     last_auto = 0.0
     while True:
@@ -358,6 +358,10 @@ def main(argv: list[str]) -> int:
             done = _safe(notify.run, "escalation timers and notifications")
             if done and any(done.values()):
                 log.info("escalation and notifications: %s", done)
+            # The platform itself: OpenBao sealed, silent sources and agents, posted when new or resolved
+            ph = _safe(platform_health.run, "platform health")
+            if ph and (ph["announced"] or ph["recovered"]):
+                log.info("platform health: %s", ph)
         integrations.wait(30, None, step=2, lookups=True)
 
 
