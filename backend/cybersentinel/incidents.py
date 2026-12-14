@@ -51,7 +51,7 @@ class Finding:
 
 
 RULE_CODES = {"known_bad_ip": "NET-01", "web_threat": "NET-02", "lateral_movement": "NET-17",
-              "password_spray": "EP-02", "attack_chain": "EP-03",
+              "password_spray": "EP-02", "attack_chain": "EP-03", "sysmon": "EP-13",
               "spread": "EP-04", "cloud_spray": "ID-04"}
 HIGH_LEVEL_CODES = {"wazuh": "EP-01", "sentinelone": "EP-05", "fortigate": "NET-03", "clear_ndr": "NET-04",
                     "m365": "ID-05"}
@@ -92,6 +92,42 @@ def _high_level(alerts: list[Alert], min_level: int) -> Iterable[Finding]:
             summary=f"{SOURCE_LABELS.get(top.source, top.source)} rule {rule_id} at level {top.level} "
                     f"(opens an incident on its own at level {min_level}+).",
             alerts=rows, agent_name=agent, src_ip=top.src_ip)
+
+
+SYSMON_GROUP = "cybersentinel_sysmon"   # Cyber Sentinel ruleset on the Wazuh server (deploy/sysmon/wazuh)
+SYSMON_MIN_LEVEL = 10
+
+
+def is_sysmon(a: Alert) -> bool:
+    return a.source == "wazuh" and SYSMON_GROUP in (a.rule_groups or [])
+
+
+def _sysmon_program(a: Alert) -> str:
+    """The program a Sysmon detection is about, from the Windows event data Wazuh stored."""
+    ev = (((a.raw or {}).get("data") or {}).get("win") or {}).get("eventdata") or {}
+    prog = str(ev.get("image") or ev.get("sourceImage") or "").replace("\\\\", "\\")
+    cmd = " ".join(str(ev.get("commandLine") or "").split())
+    name = prog.rsplit("\\", 1)[-1] if prog else ""
+    return f"{name}: {cmd[:120]}" if name and cmd else name or cmd[:120]
+
+
+def _sysmon(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
+    """Cyber Sentinel Sysmon detections (level 10+): one incident per computer, whatever the detection."""
+    by_host: dict[str, list[Alert]] = defaultdict(list)
+    for a in alerts:
+        if is_sysmon(a) and a.level >= SYSMON_MIN_LEVEL and a.agent_name:
+            by_host[a.agent_name].append(a)
+    for host, rows in by_host.items():
+        top = max(rows, key=lambda a: a.level)
+        kinds = Counter(a.rule_description for a in rows).most_common(4)
+        progs = [p for p in dict.fromkeys(_sysmon_program(a) for a in sorted(rows, key=lambda a: -a.level)) if p]
+        title = (f"{top.rule_description} on {host}" if len(kinds) == 1
+                 else f"Suspicious program activity on {host}: {len(kinds)} kinds")
+        yield Finding(
+            rule="sysmon", key=f"sysmon:{host}", severity=_severity(top.level), agent_name=host, code="EP-13",
+            subject=host, title=title, alerts=rows,
+            summary=f"Sysmon on {host}: " + "; ".join(f"{t} ({c}x)" for t, c in kinds)
+                    + (". Program: " + " | ".join(progs[:3]) if progs else "") + ".")
 
 
 def _password_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
@@ -522,6 +558,10 @@ CORRELATION_RULES = {
     "lateral_movement": ("Clear NDR, one internal computer within 24 hours: remote commands to other computers "
                          "(encoded PowerShell, PsExec, service control) or program files copied to 3+ computers other "
                          "than the domain controllers"),
+    "sysmon": ("Sysmon on a Windows computer (Cyber Sentinel ruleset on the Wazuh server, level 10+): an Office "
+               "program starting a script or shell, encoded or downloading PowerShell, reading LSASS memory, deleting "
+               "backups, switching off security tools, adding an administrator, or starting programs at sign-in. "
+               "One incident per computer"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",
@@ -532,7 +572,9 @@ def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
     s = get_settings()
     out = list(_known_bad_ip(alerts, matcher))  # first, so listed addresses get their own incident
     edr = [a for a in alerts if a.source == "sentinelone"]
-    out += list(_high_level([a for a in alerts if a.source != "sentinelone"], s.incident_min_level))
+    out += list(_sysmon(alerts, now))           # one per computer, not one per rule (EP-01)
+    out += list(_high_level([a for a in alerts if a.source != "sentinelone" and not is_sysmon(a)],
+                            s.incident_min_level))
     # Every SentinelOne threat or detection-rule alert is a genuine EDR detection: it opens an incident (high at least)
     out += list(_high_level(edr, EDR_MIN_LEVEL))
     out += list(_lateral(alerts, now))           # before the attack chain, so these alerts stay together

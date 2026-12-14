@@ -168,7 +168,7 @@ def summary(days: int = Query(30, ge=1, le=90), p: Principal = Depends(require("
                 or ((a.raw or {}).get("alertInfo") or {}).get("incidentStatus"), "file": a.location}
                for a in db.execute(select(Alert).where(Alert.source == "sentinelone", Alert.ts >= since)
                                    .order_by(Alert.ts.desc()).limit(200)).scalars()]
-    from .. import incidents, noise
+    from .. import incidents, noise, sysmon
     from ..models import Incident
     open_inc = [{"id": i.id, "code": i.code, "severity": i.severity, "title": i.title, "status": i.status,
                  "subject": i.subject or i.agent_name, "last_seen": i.last_seen, "alerts": i.alert_count}
@@ -186,7 +186,7 @@ def summary(days: int = Query(30, ge=1, le=90), p: Principal = Depends(require("
     return {
         "days": days, "tiles": tiles, "open_incidents": open_inc, "top_alerts": top,
         "missing_edr": missing_edr(db, now), "connectors": connectors, "breakdown": breakdown, "coverage": coverage,
-        "ad": ad, "attention": _attention(agents, now)[:1000], "threats": threats,
+        "ad": ad, "attention": _attention(agents, now)[:1000], "threats": threats, "sysmon": sysmon.coverage(db, now),
         "agents": [{"source": a.source, "name": a.name, "ip": a.ip, "os": a.os, "status": a.status,
                     "version": a.version, "groups": a.groups or [], "last_seen": a.last_seen,
                     "stale": bool(a.last_seen and now - a.last_seen > STALE),
@@ -230,7 +230,8 @@ def _private(ip: str | None) -> bool:
 
 
 def endpoint_findings(db: Session, now: datetime | None = None) -> list[dict]:
-    """Endpoint posture findings for the Alerts page (codes EP-07 to EP-12). Advice only; nothing is changed."""
+    """Endpoint posture findings for the Alerts page (codes EP-07 to EP-12, and EP-14 for Sysmon). Advice only;
+    nothing is changed."""
     from ..connectors import ad
     now = now or datetime.now(UTC)
     agents = db.execute(select(Endpoint)).scalars().all()
@@ -309,4 +310,5 @@ def endpoint_findings(db: Session, now: datetime | None = None) -> list[dict]:
             add("EP-12", "low", f"{len(dups)} host name(s)", f"{SOURCES[src]}: duplicate agents for "
                 + ", ".join(dups[:15]) + (" …" if len(dups) > 15 else ""),
                 "Remove the older, offline agent of each host from the console (reinstalled or renamed machines).")
-    return out
+    from .. import sysmon
+    return out + sysmon.findings(db, now)

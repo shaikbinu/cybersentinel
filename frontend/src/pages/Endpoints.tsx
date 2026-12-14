@@ -30,6 +30,50 @@ interface Summary {
   open_incidents?: { id: number; code: string | null; severity: string; title: string; status: string; subject: string | null; last_seen: string; alerts: number }[];
   top_alerts?: { source: string; rule_id: string; rule: string; host: string | null; level: number; count: number; last: string }[];
   missing_edr?: { name: string; os: string | null; seen: string | null; why: string }[];
+  sysmon?: SysmonCoverage;
+}
+type SysmonState = "ok" | "not_collected" | "missing" | "unknown";
+interface SysmonCoverage {
+  checked_at: string | null; error: string | null; started: boolean; counts: Record<SysmonState, number>;
+  computers: { name: string; ip: string | null; os: string | null; state: SysmonState; detail: string; last_event: string | null }[];
+}
+const SYSMON: Record<SysmonState, [string, string]> = {
+  ok: ["Running, collected", "status-ok"], not_collected: ["Running, Wazuh does not read the log", "status-degraded"],
+  missing: ["Not running", "status-down"], unknown: ["Not known yet", ""],
+};
+
+function SysmonSection({ s }: { s: SysmonCoverage }) {
+  const order: SysmonState[] = ["missing", "not_collected", "unknown", "ok"];
+  const rows = [...s.computers].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.name.localeCompare(b.name));
+  return (
+    <section aria-label="Sysmon coverage">
+      <h2>Sysmon (Windows process monitoring)</h2>
+      <p className="muted small">Sysmon records which program started which, with its command line, on Windows computers with a Wazuh agent; the Cyber Sentinel rules on the Wazuh server raise the suspicious ones (EP-13). Checked every 6 hours, read-only{s.checked_at ? `, last ${ago(s.checked_at)}` : ""}. Rollout steps: docs/runbooks/sysmon-rollout.md.</p>
+      {s.error && <p className="error small">Last check: {s.error}</p>}
+      {!s.started ? (
+        <p>{s.computers.length === 0 ? "No Windows computer with a Wazuh agent seen this week." : `Not rolled out yet: none of the ${s.computers.length} Windows computer(s) with a Wazuh agent runs Sysmon${s.checked_at ? "" : " (or the first check has not run)"}. Once one does, the others are tracked as findings (EP-14).`}</p>
+      ) : (
+        <>
+          <p><strong>{s.counts.ok}</strong> of {s.computers.length} Windows computer(s) run Sysmon and Wazuh collects it{s.counts.missing ? `; ${s.counts.missing} without Sysmon` : ""}{s.counts.not_collected ? `; ${s.counts.not_collected} where Wazuh does not read the log` : ""}{s.counts.unknown ? `; ${s.counts.unknown} not known yet` : ""}.</p>
+          <div className="table-wrap">
+            <table className="compact" aria-label="Sysmon by computer">
+              <thead><tr><th>Computer</th><th>Sysmon</th><th>Operating system</th><th>Last Sysmon event in Wazuh</th></tr></thead>
+              <tbody>
+                {rows.map((c) => (
+                  <tr key={c.name}>
+                    <td className="mono small">{c.name}</td>
+                    <td><span className={`state-chip ${SYSMON[c.state][1]}`} title={c.detail}>{SYSMON[c.state][0]}</span></td>
+                    <td className="small">{c.os ?? ""}</td>
+                    <td title={c.last_event ? fmtDateTime(c.last_event) : ""}>{c.last_event ? ago(c.last_event) : "none this week"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
 
 const STATE = { connected: "status-ok", degraded: "status-degraded", not_connected: "status-down" } as const;
@@ -119,6 +163,8 @@ export function Endpoints() {
               </div>
             </>
           )}
+
+          {d.sysmon && <SysmonSection s={d.sysmon} />}
 
           <h2>Top endpoint detections (24 hours)</h2>
           {(d.top_alerts?.length ?? 0) === 0 ? <p className="muted">No Wazuh or SentinelOne detection at level 7 or above in the last 24 hours.</p> : (

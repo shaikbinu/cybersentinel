@@ -322,11 +322,15 @@ def pull_alerts(db: Session, client: PinnedClient, auth: str) -> int:
     return new
 
 
-def pull_agents(db: Session, client: PinnedClient, user: str, password: str) -> int:
+def api_token(client: PinnedClient, user: str, password: str) -> str:
     status, body = client.request("POST", "/security/user/authenticate", {"Authorization": _basic(user, password)})
     if status != 200:
         raise PermissionError(f"Wazuh API refused the read-only account ({status})")
-    token = body["data"]["token"]
+    return body["data"]["token"]
+
+
+def pull_agents(db: Session, client: PinnedClient, user: str, password: str) -> int:
+    token = api_token(client, user, password)
     now = datetime.now(UTC)
     count, offset = 0, 0
     while True:
@@ -396,6 +400,23 @@ def _vulns(db: Session, indexer: PinnedClient, auth: str) -> None:
         log.warning("wazuh vulnerabilities: %s", exc)
 
 
+def _sysmon(db: Session, indexer: PinnedClient, auth: str, api: PinnedClient, creds: dict) -> None:
+    """Sysmon coverage, every 6 hours (sysmon.py). A failure is shown on the Endpoint Security page and never stops
+    the alert feed."""
+    from .. import sysmon
+    now = datetime.now(UTC)
+    if not sysmon.due(db, now):
+        return
+    try:
+        token = api_token(api, creds["api_user"], creds["api_password"])
+        n = sysmon.collect(db, api, token, indexer, auth, now)
+        log.info("wazuh: Sysmon coverage checked on %d Windows agent(s)", n)
+    except (PermissionError, PinError, RuntimeError, ValueError, OSError, KeyError) as exc:
+        db.rollback()
+        sysmon.save_error(db, f"{type(exc).__name__}: {exc}", now)
+        log.warning("wazuh sysmon coverage: %s", exc)
+
+
 def run_once(creds: dict, agents: bool = True) -> dict:
     from ..db import _sessionmaker
     s = get_settings()
@@ -408,6 +429,7 @@ def run_once(creds: dict, agents: bool = True) -> dict:
         if agents:
             api = PinnedClient(s.wazuh_api_url, creds["api_fingerprint"])
             detail["agents"] = pull_agents(db, api, creds["api_user"], creds["api_password"])
+            _sysmon(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]), api, creds)
         set_status(db, detail=detail)
     except Exception as exc:
         db.rollback()
