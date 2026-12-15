@@ -1269,4 +1269,26 @@ describe("incident investigation", () => {
     expect(timeline).toHaveTextContent("in this incident");
     expect(screen.getByRole("region", { name: "Investigation" })).toHaveTextContent("Microsoft 365 4, Wazuh 1");
   });
+
+  it("shows the email security grade and what to fix for each domain", async () => {
+    const chk = (state: string, summary: string, fix = "") => ({ state, summary, fix });
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/email/summary": () => ({ status: 200, body: { configured: true, integrations: [{
+        name: "email_dns", enabled: true, last_success: new Date(now).toISOString(), last_error: null, checked_at: new Date(now).toISOString(),
+        domains: [
+          { domain: "corp.example", grade: "A", checks: { spf: chk("good", "SPF lists your senders"), dmarc: chk("good", "DMARC policy reject"), dkim: chk("good", "DKIM keys published"), mx: chk("good", "Mail is received") } },
+          { domain: "weak.example", grade: "D", checks: { spf: chk("warn", "SPF ends with ~all", "Change ~all to -all"), dmarc: chk("warn", "DMARC policy none", "Move to p=quarantine"), dkim: chk("warn", "No DKIM key found"), mx: chk("good", "Mail is received") } },
+        ] }] } }),
+    };
+    window.history.pushState({}, "", "/email");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Email Security" })).toBeInTheDocument();
+    expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Mail security of corp.example" })).toHaveTextContent("Grade A");
+    const weak = screen.getByRole("table", { name: "Checks for weak.example" });
+    expect(weak).toHaveTextContent("Change ~all to -all");
+    expect(weak).toHaveTextContent("Improve");
+    expect(screen.getByText("DMARC not enforcing").parentElement).toHaveTextContent("1");
+  });
 });

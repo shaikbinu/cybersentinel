@@ -22,7 +22,7 @@ log = logging.getLogger("cybersentinel.sources")
 _creds_cache: dict[str, tuple[object, dict]] = {}
 SEVERITIES = ("critical", "high", "medium")
 URL_FEEDS = ("feed", "advisory_feed")   # always import (no separate "feed" switch)
-ALWAYS = (*URL_FEEDS, *exposure.KINDS, "hudsonrock")
+ALWAYS = (*URL_FEEDS, *exposure.KINDS, "hudsonrock", "email_dns")
 
 
 def creds(db: Session, name: str) -> dict:
@@ -77,8 +77,8 @@ def _items(name: str, entries: list[tuple[str, str, str]], severity: str, label:
 
 
 def _dw_test(name: str):
-    from . import darkweb
-    return darkweb.hr_test if name == "hudsonrock" else None
+    from . import darkweb, emailsec
+    return darkweb.hr_test if name == "hudsonrock" else emailsec.test if name == "email_dns" else None
 
 
 def fetch(db: Session, name: str) -> str:
@@ -99,6 +99,9 @@ def fetch(db: Session, name: str) -> str:
         if not doms:
             raise providers.ServiceError("no email domain set")
         return darkweb.run_hr(db, name, st, doms)
+    if k.name == "email_dns":
+        from . import emailsec
+        return emailsec.run(db, name, st)
     if k.name == "advisory_feed":
         from .feeds import store
         severity = st.get("severity") if st.get("severity") in (*SEVERITIES, "info") else "info"
