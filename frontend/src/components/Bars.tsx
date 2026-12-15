@@ -33,7 +33,7 @@ export function SigninTrend({ points }: { points: DayPoint[] }) {
   const ticks = [0, Math.round(max / 2), max];
   return (
     <figure className="trend" aria-label="Sign-in trend">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Failed and flagged sign-ins per day" preserveAspectRatio="none">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Failed and flagged sign-ins per day">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={L} x2={W} y1={y(t)} y2={y(t)} className="grid" />
