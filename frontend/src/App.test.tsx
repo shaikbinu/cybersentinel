@@ -1285,7 +1285,7 @@ describe("incident investigation", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Email Security" })).toBeInTheDocument();
     expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Mail security of corp.example" })).toHaveTextContent("Grade A");
+    expect(await screen.findByRole("region", { name: "Mail security of corp.example" })).toHaveTextContent("Grade A");
     const weak = screen.getByRole("table", { name: "Checks for weak.example" });
     expect(weak).toHaveTextContent("Change ~all to -all");
     expect(weak).toHaveTextContent("Improve");
