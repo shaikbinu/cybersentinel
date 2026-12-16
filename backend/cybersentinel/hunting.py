@@ -107,10 +107,15 @@ def rare_rules(db: Session, since: datetime) -> list[dict]:
 
 
 def off_hours_admin(db: Session, since: datetime) -> list[dict]:
-    """Privileged activity between midnight and 5 in the morning, Gulf time."""
-    hour = func.extract("hour", func.timezone("Asia/Dubai", Alert.ts))
-    return _alerts(db, since, hour < 5, or_(_mitre("T1078", "T1098", "T1136"),
-                                            _text("administrator", "admin", "privilege", "sudo", "domain admins")))
+    """Privileged activity outside the working hours and days set on the Settings page, in the console's time zone."""
+    from . import orgsettings
+    from .config import get_settings
+    org = orgsettings.get(db)
+    local = func.timezone(get_settings().display_timezone or "UTC", Alert.ts)
+    hour, day = func.extract("hour", local), func.extract("isodow", local)
+    outside = or_(hour < org["work_start"], hour >= org["work_end"], ~day.in_(org["work_days"]))
+    return _alerts(db, since, outside, or_(_mitre("T1078", "T1098", "T1136"),
+                                           _text("administrator", "admin", "privilege", "sudo", "domain admins")))
 
 
 def exfiltration(db: Session, since: datetime) -> list[dict]:
@@ -133,7 +138,7 @@ HUNTS: tuple[Hunt, ...] = (
          ("T1071",), "Look up the address on Threat Intelligence and check whether the connection was blocked.", known_bad),
     Hunt("rare_rules", "Rare detections", "A rule that fired once on one computer is often the first sign of something new, and easy to miss among noise.",
          (), "Read each one: expected one-off admin work, or something to investigate.", rare_rules),
-    Hunt("off_hours_admin", "Admin activity at night", "Privileged activity between midnight and 5 am (Gulf time) is unusual for most teams.",
+    Hunt("off_hours_admin", "Admin activity out of hours", "Privileged activity outside working hours and days (set on the Settings page) is unusual for most teams.",
          ("T1078",), "Ask the account owner; if nobody did it, treat the account as compromised.", off_hours_admin),
     Hunt("exfiltration", "Data leaving or command and control", "Large uploads, DNS tunnelling or regular beaconing can mean data theft or remote control.",
          ("T1041", "T1048", "T1567"), "Find the computer and process behind the traffic and check the destination on Threat Intelligence.", exfiltration),

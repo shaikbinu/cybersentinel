@@ -18,6 +18,7 @@ import { Reports } from "./pages/Reports";
 import { Endpoints } from "./pages/Endpoints";
 import { EmailSecurity } from "./pages/EmailSecurity";
 import { Hunting } from "./pages/Hunting";
+import { Settings } from "./pages/Settings";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
@@ -49,6 +50,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/admin/users": Users,
   "/admin/audit": Audit,
   "/admin/health": PlatformHealth,
+  "/admin/settings": Settings,
   "/reports": Reports,
 };
 
