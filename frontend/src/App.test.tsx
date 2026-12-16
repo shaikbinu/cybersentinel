@@ -106,9 +106,9 @@ describe("console", () => {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/compliance");
+    window.history.pushState({}, "", "/attack-surface");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Compliance" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Attack Surface" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -1342,5 +1342,30 @@ describe("incident investigation", () => {
     await userEvent.click(save);
     expect(await within(form).findByRole("status")).toHaveTextContent("Saved");
     expect(puts).toEqual([{ name: "Example Co", work_start: 8, work_end: 18, work_days: [1, 2, 3, 4, 5, 6] }]);
+  });
+
+  it("shows ISO 27001 controls with their evidence and the findings behind a gap", async () => {
+    const res = { standard: "ISO/IEC 27001:2022", annex_a_total: 93, score: 50, checked_at: new Date(now).toISOString(),
+      counts: { met: 1, partial: 0, gap: 1, unknown: 1 },
+      controls: [
+        { id: "A.8.2", title: "Privileged access rights", theme: "Technological", covers: "Administrators use MFA.", state: "gap", evidence: "1 open finding(s), at least one high or critical.", more: 0, link: "/identity",
+          findings: [{ code: "PS-05", severity: "high", title: "2 administrator(s) not registered for MFA", link: "/identity" }] },
+        { id: "A.5.28", title: "Collection of evidence", theme: "Organisational", covers: "Tamper-evident log.", state: "met", evidence: "Hash-chained audit log.", findings: [], more: 0, link: "/admin/audit" },
+        { id: "A.8.13", title: "Information backup", theme: "Technological", covers: "Backups.", state: "unknown", evidence: "Backup Security (Veeam) is not connected yet.", findings: [], more: 0, link: null },
+      ] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/compliance/iso27001": () => ({ status: 200, body: res }),
+    };
+    window.history.pushState({}, "", "/compliance");
+    render(<App />);
+    const table = await screen.findByRole("table", { name: "ISO 27001 controls" });
+    expect(table).toHaveTextContent("A.8.2");
+    expect(table).toHaveTextContent("Gap");
+    await userEvent.click(within(table).getByRole("button", { name: "Show 1 finding(s)" }));
+    expect(within(table).getByRole("link", { name: "2 administrator(s) not registered for MFA" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "No data (1)" }));
+    expect(table).not.toHaveTextContent("A.8.2");
+    expect(table).toHaveTextContent("A.8.13");
   });
 });
