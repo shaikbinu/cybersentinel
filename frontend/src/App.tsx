@@ -17,6 +17,7 @@ import { ActivityReport } from "./pages/ActivityReport";
 import { Reports } from "./pages/Reports";
 import { Endpoints } from "./pages/Endpoints";
 import { EmailSecurity } from "./pages/EmailSecurity";
+import { Hunting } from "./pages/Hunting";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
@@ -38,6 +39,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/darkweb": DarkWeb,
   "/vulnerabilities": Vulnerabilities,
   "/email": EmailSecurity,
+  "/hunting": Hunting,
   "/identity": Identity,
   "/ai": AiAnalyst,
   "/integrations": Integrations,
