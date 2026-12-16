@@ -126,6 +126,9 @@ html.wall .chart-tip, html.wall .map-tip { display: none; }
 @media (prefers-reduced-motion: reduce) { .cc-pulse { animation: none; } }
 @media print { .cc-pulse { animation: none; } .cc .panel, .cc-kpi, .area { background: #fff; box-shadow: none; } }
 
+/* Email Security grade badge (any look) */
+.email-grade { font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace; font-weight: 800; font-size: 1.1rem; padding: 0.15rem 0.7rem; border-radius: 8px; border: 1px solid currentColor; }
+
 /* ---------- "Command" look for the whole console ---------- */
 html[data-theme="command"] {
   --bg: #050912;

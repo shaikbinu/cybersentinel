@@ -212,6 +212,16 @@ CATALOGUE: tuple[Kind, ...] = (
                 "The free data is limited: no list of accounts for the domain, no site per stolen login, passwords "
                 "masked (and never stored here). An infected staff address is a finding on Alerts (DW-03).")),
 
+    Kind("email_dns", "Email domain security (DNS)", "Email security",
+         "Checks the public mail records of your own domains every day: SPF, DKIM, DMARC, MX, MTA-STS and TLS "
+         "reporting, with a grade per domain and what to fix, on the Email Security page. Read-only: nothing is changed.", True,
+         (Field("domains", "Your mail domains", required=False,
+                help="Comma-separated, for example example.com. Empty: the domains of your Microsoft 365 tenant."),
+          _interval(1440)),
+         worker="cs-intel", addable=True, hosts=("cloudflare-dns.com",), feed=True,
+         notes=("Looks up public DNS records through DNS over HTTPS at Cloudflare (cloudflare-dns.com). Sent: only the "
+                "names of your domains' public records, for example _dmarc.example.com. Never mail, addresses or logs.",)),
+
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
