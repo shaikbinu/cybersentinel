@@ -23,7 +23,7 @@ def test_hunts_find_what_they_describe(db):
     _alert(db, "LSASS memory read by unknown process", mitre=["T1003.001"])
     _alert(db, "Encoded PowerShell command", mitre=["T1059.001"])
     _alert(db, "Old encoded PowerShell", mitre=["T1059.001"], ago=24 * 20)      # outside 7 days
-    for i in range(6):
+    for _ in range(6):
         _alert(db, "Logon failure", groups=["authentication_failed"], src="203.0.113.9", agent="DC-01")
     _alert(db, "Successful login", groups=["authentication_success"], src="203.0.113.9", agent="DC-01")
     for host in ("PC-01", "PC-02", "PC-03"):
