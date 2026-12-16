@@ -35,7 +35,7 @@ export const NAV: NavGroup[] = [
       { label: "M365 Security", path: "/identity", icon: "identity", anyOf: ASSESS, live: true, about: "Microsoft 365 / Entra ID: attacked accounts, risky sign-ins, MFA and posture" },
       { label: "Dark Web Monitoring", path: "/darkweb", icon: "globe", anyOf: ASSESS, live: true, about: "Own email accounts found in breaches and dark web leaks" },
       { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: true, about: "AI-assisted investigations using local models first, with every step audited" },
-      { label: "Threat Hunting", path: "/hunting", icon: "hunt", anyOf: ["hunts.run"], live: false, about: "Hypothesis-driven searches across normalised events" },
+      { label: "Threat Hunting", path: "/hunting", icon: "hunt", anyOf: ["hunts.run"], live: true, about: "Hypothesis-driven searches across normalised events" },
       { label: "Response", path: "/response", icon: "response", anyOf: ["response.request", "response.approve"], live: false, about: "Containment actions with human approval" },
     ],
   },

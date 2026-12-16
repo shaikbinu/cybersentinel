@@ -17,6 +17,7 @@ from .routers import (
     darkweb,
     emailsec,
     endpoints,
+    hunting,
     identity,
     incidents,
     integrations,
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     api.include_router(vulnerabilities.router)
     api.include_router(darkweb.router)
     api.include_router(emailsec.router)
+    api.include_router(hunting.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app

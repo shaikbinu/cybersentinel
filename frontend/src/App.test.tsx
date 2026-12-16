@@ -103,12 +103,12 @@ describe("console", () => {
 
   it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "hunts.run"] } }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/hunting");
+    window.history.pushState({}, "", "/compliance");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Threat Hunting" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Compliance" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -1290,5 +1290,32 @@ describe("incident investigation", () => {
     expect(weak).toHaveTextContent("Change ~all to -all");
     expect(weak).toHaveTextContent("Improve");
     expect(screen.getByText("DMARC not enforcing").parentElement).toHaveTextContent("1");
+  });
+
+  it("runs a hunt from the library and shows what matched", async () => {
+    const hunts = { max_days: 90, max_rows: 500, hunts: [
+      { key: "encoded_powershell", title: "Encoded or hidden PowerShell", hypothesis: "Attackers hide commands.", mitre: ["T1059.001"], next_steps: "Decode the command." },
+      { key: "rare_rules", title: "Rare detections", hypothesis: "One-off rules.", mitre: [], next_steps: "Read each one." },
+    ] };
+    let ran = "";
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "hunts.run"] } }),
+      "GET /api/v1/hunting/hunts": () => ({ status: 200, body: hunts }),
+      "POST /api/v1/hunting/hunts/encoded_powershell/run": () => { ran = "encoded_powershell"; return { status: 200, body: { days: 7, capped: false, rows: [
+        { id: 1, ts: new Date(now).toISOString(), source: "wazuh", severity: "high", level: 12, rule_id: "92057", rule: "Encoded PowerShell command", agent: "PC-07", src_ip: null, mitre: ["T1059.001"], note: "" },
+      ] } }; },
+    };
+    window.history.pushState({}, "", "/hunting");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Threat Hunting" })).toBeInTheDocument();
+    expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
+    const card = (await screen.findByText("Encoded or hidden PowerShell")).closest("article")!;
+    await userEvent.click(within(card as HTMLElement).getByRole("button", { name: "Run hunt" }));
+    const table = await screen.findByRole("table", { name: "Results: Encoded or hidden PowerShell" });
+    expect(table).toHaveTextContent("PC-07");
+    expect(ran).toBe("encoded_powershell");
+    expect(screen.getByText(/Decode the command/)).toBeInTheDocument();
+    const run = calls.find((c) => c.url.startsWith("/api/v1/hunting/hunts/encoded_powershell/run"));
+    expect(run?.url).toContain("days=7");
   });
 });

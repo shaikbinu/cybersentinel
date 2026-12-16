@@ -126,6 +126,14 @@ html.wall .chart-tip, html.wall .map-tip { display: none; }
 @media (prefers-reduced-motion: reduce) { .cc-pulse { animation: none; } }
 @media print { .cc-pulse { animation: none; } .cc .panel, .cc-kpi, .area { background: #fff; box-shadow: none; } }
 
+/* Threat Hunting library (any look) */
+.hunt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+.hunt { display: flex; flex-direction: column; gap: 0.4rem; margin: 0; }
+.hunt h3 { margin: 0; font-size: 1rem; }
+.hunt p { margin: 0; flex: 1; }
+.hunt-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.hunt-open { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 18px rgba(34, 211, 238, 0.15); }
+
 /* Email Security grade badge (any look) */
 .email-grade { font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace; font-weight: 800; font-size: 1.1rem; padding: 0.15rem 0.7rem; border-radius: 8px; border: 1px solid currentColor; }
 
