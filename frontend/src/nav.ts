@@ -67,7 +67,7 @@ export const NAV: NavGroup[] = [
   {
     title: "Governance",
     items: [
-      { label: "Compliance", path: "/compliance", icon: "compliance", anyOf: ASSESS, live: false, about: "Control mappings and evidence" },
+      { label: "Compliance", path: "/compliance", icon: "compliance", anyOf: ASSESS, live: true, about: "ISO 27001 controls and the evidence for them" },
       { label: "Reports", path: "/reports", icon: "report", anyOf: ["reports.read"], live: true, about: "Printable PDF reports and CSV exports, with when each was last generated" },
     ],
   },

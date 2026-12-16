@@ -126,6 +126,9 @@ html.wall .chart-tip, html.wall .map-tip { display: none; }
 @media (prefers-reduced-motion: reduce) { .cc-pulse { animation: none; } }
 @media print { .cc-pulse { animation: none; } .cc .panel, .cc-kpi, .area { background: #fff; box-shadow: none; } }
 
+/* Compliance findings list (any look) */
+.compact-list { margin: 0.35rem 0 0; padding-left: 1rem; display: grid; gap: 0.2rem; }
+
 /* Settings page (any look) */
 .settings-links { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.45rem; }
 .settings-links a { font-weight: 600; margin-right: 0.4rem; }
