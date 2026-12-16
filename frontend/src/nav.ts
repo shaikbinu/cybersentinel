@@ -79,7 +79,7 @@ export const NAV: NavGroup[] = [
       { label: "AI providers", path: "/admin/ai", icon: "chip", anyOf: ["ai.providers.manage", "detections.manage"], live: true, about: "Local and external AI models, routing and limits" },
       { label: "Audit log", path: "/admin/audit", icon: "log", anyOf: ["audit.read"], live: true, about: "Tamper-evident record of every action" },
       { label: "Platform health", path: "/admin/health", icon: "health", anyOf: ["dashboard.read"], live: true, about: "Service status" },
-      { label: "Settings", path: "/admin/settings", icon: "settings", anyOf: ["settings.manage"], live: false, about: "Platform settings" },
+      { label: "Settings", path: "/admin/settings", icon: "settings", anyOf: ["settings.manage"], live: true, about: "Organisation, working hours and server settings" },
     ],
   },
 ];

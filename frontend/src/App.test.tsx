@@ -1318,4 +1318,29 @@ describe("incident investigation", () => {
     const run = calls.find((c) => c.url.startsWith("/api/v1/hunting/hunts/encoded_powershell/run"));
     expect(run?.url).toContain("days=7");
   });
+
+  it("saves the organisation's working hours and shows the server settings", async () => {
+    const page = { site_env: "/etc/cybersentinel/site.env",
+      organisation: { name: "", work_start: 8, work_end: 18, work_days: [1, 2, 3, 4, 5], updated_at: null },
+      platform: [{ group: "Display", label: "Time zone", value: "Asia/Dubai", env: "CS_DISPLAY_TIMEZONE" },
+                 { group: "Sign-in", label: "Longest session", value: "8 hours", env: "" }] };
+    const puts: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "settings.manage"] } }),
+      "GET /api/v1/settings": () => ({ status: 200, body: page }),
+      "PUT /api/v1/settings/organisation": (init) => { const b = JSON.parse(String(init?.body)); puts.push(b); return { status: 200, body: { ...page, organisation: { ...b, updated_at: new Date(now).toISOString() } } }; },
+    };
+    window.history.pushState({}, "", "/admin/settings");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Server settings" })).toHaveTextContent("Asia/Dubai");
+    const form = screen.getByRole("form", { name: "Organisation settings" });
+    const save = within(form).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await userEvent.type(within(form).getByLabelText("Organisation name"), "Example Co");
+    await userEvent.click(within(form).getByLabelText("Sat"));
+    await userEvent.click(save);
+    expect(await within(form).findByRole("status")).toHaveTextContent("Saved");
+    expect(puts).toEqual([{ name: "Example Co", work_start: 8, work_end: 18, work_days: [1, 2, 3, 4, 5, 6] }]);
+  });
 });
