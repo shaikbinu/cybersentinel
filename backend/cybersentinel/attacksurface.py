@@ -85,12 +85,18 @@ def _issuer(dn: str) -> str:
     return m.group(1).strip().strip('"') if m else dn
 
 
+INTERNAL = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16"))
+
+
 def _private(ip: str) -> bool:
+    """An internal address (RFC 1918, carrier-grade NAT, loopback, link-local). Python's is_private also counts the
+    documentation ranges, which are not internal networks."""
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    return a.is_private or a.is_loopback or a.is_link_local
+    return a.version == 4 and any(a in n for n in INTERNAL)
 
 
 def _exposure(name: str, domain: str) -> str | None:
