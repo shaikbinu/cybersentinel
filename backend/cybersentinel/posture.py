@@ -25,7 +25,7 @@ AREAS = [
     ("endpoints", "Endpoints (computers and servers)", 20, ("EP-",), ("sentinelone", "wazuh")),
     ("ad", "Active Directory", 15, ("AD-",), ("active_directory",)),
     ("vulns", "Vulnerabilities and patching", 15, ("VU-",), ("feed:wazuh_vulns",)),
-    ("network", "Network and firewall", 10, ("NET-",), ("fortigate", "clear_ndr")),
+    ("network", "Network and firewall", 10, ("NET-",), ("fortigate", "clear_ndr", "paloalto")),
     ("exposure", "Dark web and exposure", 15, ("DW-",), ("integration:xposedornot", "integration:hibp", "integration:hudsonrock")),
 ]
 

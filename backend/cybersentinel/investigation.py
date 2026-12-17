@@ -54,7 +54,7 @@ STAGES = ["Reconnaissance", "Resource Development", "Initial Access", "Execution
           "Privilege Escalation", "Defense Evasion", "Credential Access", "Discovery", "Lateral Movement", "Collection",
           "Command and Control", "Exfiltration", "Impact"]
 SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne",
-                 "m365": "Microsoft 365", "active_directory": "Active Directory"}
+                 "m365": "Microsoft 365", "active_directory": "Active Directory", "paloalto": "Palo Alto"}
 
 
 def _is_ip(v) -> bool:

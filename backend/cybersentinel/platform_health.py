@@ -28,7 +28,7 @@ log = logging.getLogger("cybersentinel.platform_health")
 
 KEY = "platform_health"
 CONNECTORS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "sentinelone": "SentinelOne", "clear_ndr": "Clear NDR",
-              "m365": "Microsoft 365", "active_directory": "Active Directory"}
+              "m365": "Microsoft 365", "active_directory": "Active Directory", "paloalto": "Palo Alto"}
 DEFAULT_STALE = timedelta(minutes=30)       # every source polls each 1 to 2 minutes; AD uses its own schedule
 AGENT_SILENT = timedelta(hours=24)
 AGENT_RETIRED = timedelta(days=30)

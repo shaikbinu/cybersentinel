@@ -1414,4 +1414,32 @@ describe("incident investigation", () => {
     expect(card).toHaveTextContent("Blind spot");
     expect(card).toHaveTextContent("It needs Clear NDR.");
   });
-});
+
+  it("shows the Palo Alto firewall page", async () => {
+    const at = new Date(now).toISOString();
+    const body = {
+      hours: 24,
+      device: { configured: true, enabled: true, last_success: at, last_error: null, address: "172.16.30.2:443", unavailable: [],
+        device: { hostname: "PA-HQ", model: "PA-3220", version: "11.1.4", serial: "0123" },
+        snapshot: { at, sessions: { active: 1200, max: 2000000, per_second: 40 }, ha: { enabled: true, local: "active", peer: "passive", peer_connection: "up" },
+          globalprotect: [{ user: "alice", from: "198.51.100.7", tunnel_ip: "10.8.0.2", since: "", computer: "LT-01" }], ipsec: [], management: { cpu: 12.5, memory: 40 },
+          denied: { sessions: 3, sources: [{ value: "203.0.113.9", count: 3 }], source_countries: [], destinations: [], applications: [], rules: [] } } },
+      kpis: { alerts: 5, blocked: 2, critical: 1, high: 1, gp_failed: 4, gp_ok_after_fail: 1, config_changes: 1 },
+      categories: [{ key: "ips", label: "IPS (exploits)", count: 1, allowed: 1 }],
+      rules: [{ rule_id: "pan-ips-30001", description: "IPS: Exploit (alert)", level: 12, count: 1, blocked: 0, last: at }],
+      sources: [{ ip: "203.0.113.9", count: 1, blocked: 0, last: at, listed_by: "Spamhaus DROP" }],
+      globalprotect: { failed: 4, sources: [{ value: "198.51.100.7", count: 4 }], users: [{ value: "alice", count: 4 }] },
+      admin: [{ id: 9, ts: at, severity: "medium", rule: "Firewall configuration changed: edit rulebase security rules Allow-RDP", admin: "netadmin", client: "Web", from: "172.16.30.99", command: "edit", path: "x" }],
+      recent: [], trend: [{ ts: at, value: 5 }],
+    };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/paloalto/summary": () => ({ status: 200, body }),
+    };
+    window.history.pushState({}, "", "/paloalto");
+    render(<App />);
+    expect(await screen.findByText(/PA-HQ \(PA-3220, PAN-OS 11\.1\.4\)/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Palo Alto summary")).toHaveTextContent("Failed GlobalProtect logins4");
+    expect(screen.getByRole("region", { name: "Administrator activity" })).toHaveTextContent("netadmin");
+    expect(screen.getByRole("region", { name: "Sources" })).toHaveTextContent("Spamhaus DROP");
+  });});

@@ -120,6 +120,7 @@ def _grouped_alerts(db: Session, since: datetime, limit: int = 10) -> list[dict]
 _SOURCES = [
     ("wazuh", "Wazuh", "Endpoint and log events"),
     ("fortigate", "FortiGate", "Firewall"),
+    ("paloalto", "Palo Alto", "Firewall"),
     ("sentinelone", "SentinelOne", "EDR"),
     ("clear_ndr", "Clear NDR", "Network detection"),
     ("public_feeds", "CISA KEV and NVD", "Public vulnerability feeds"),
@@ -302,7 +303,8 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
     health.append(ComponentHealth(name="Wazuh connector", status=_health_status(w_state), detail=w_detail))
     health.append(ComponentHealth(name="Threat intelligence", status=_health_status(feed_status), detail=feed_detail))
     for key, label in (("fortigate", "FortiGate connector"), ("clear_ndr", "Clear NDR connector"),
-                       ("sentinelone", "SentinelOne connector"), ("m365", "Microsoft 365 connector")):
+                       ("sentinelone", "SentinelOne connector"), ("m365", "Microsoft 365 connector"),
+                       ("paloalto", "Palo Alto connector")):
         st, detail = connector_state(db, key, now)
         if st != "not_connected" or detail:
             health.append(ComponentHealth(name=label, status=_health_status(st), detail=detail))
@@ -311,7 +313,8 @@ def dashboard_overview(p: Principal = Depends(require("dashboard.read")), db: Se
              "indicator_feeds": _feed_state(db, now, ("feodo", "spamhaus_drop")),
              "misp": _feed_state(db, now, ("misp",)),
              "fortigate": connector_state(db, "fortigate", now), "clear_ndr": connector_state(db, "clear_ndr", now),
-             "sentinelone": connector_state(db, "sentinelone", now), "m365": connector_state(db, "m365", now)}
+             "sentinelone": connector_state(db, "sentinelone", now), "m365": connector_state(db, "m365", now),
+             "paloalto": connector_state(db, "paloalto", now)}
     return OverviewOut(
         generated_at=now,
         kpis=kpis,

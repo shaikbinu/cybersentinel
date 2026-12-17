@@ -138,6 +138,9 @@ html[data-theme] button.attack-blind, html button.attack-blind, .attack-key.atta
 html[data-theme] button.attack-sel, html button.attack-sel { box-shadow: 0 0 0 2px var(--accent); }
 .attack-key { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 3px; border: 1px solid var(--line); border-left-width: 4px; vertical-align: middle; }
 
+/* Palo Alto and switches pages (any look) */
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+
 /* Compliance findings list (any look) */
 .compact-list { margin: 0.35rem 0 0; padding-left: 1rem; display: grid; gap: 0.2rem; }
 

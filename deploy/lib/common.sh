@@ -21,6 +21,7 @@ CS_WAZUH_CONN_IP=172.31.10.20   # Wazuh connector (module 2): the only container
 CS_AD_CONN_IP=172.31.10.21      # AD collector (module 7): the only container allowed to reach the domain controllers
 CS_FGT_CONN_IP=172.31.10.22     # FortiGate connector (module 8): only to the FortiGate address(es) set in the console
 CS_NDR_CONN_IP=172.31.10.23     # Clear NDR connector (module 8): only to the Clear NDR address set in the console
+CS_PAN_CONN_IP=172.31.10.24     # Palo Alto connector: only to the Palo Alto firewall address(es) set in the console
 CS_MISP_CORE_IP=172.31.20.40   # MISP core (module 4): the only MISP container allowed to use Squid (CIRCL feed)
 CS_NET_APP=172.31.20.0/24
 CS_NET_DATA=172.31.30.0/24
