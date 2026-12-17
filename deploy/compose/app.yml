@@ -263,7 +263,8 @@ services:
     mem_limit: 512m
     pids_limit: 128
 
-  clear-ndr:    <<: *hardening
+  clear-ndr:
+    <<: *hardening
     image: cybersentinel/api:local
     container_name: cs-ndr
     profiles: [network]
