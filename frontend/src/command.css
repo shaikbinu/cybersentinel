@@ -126,6 +126,18 @@ html.wall .chart-tip, html.wall .map-tip { display: none; }
 @media (prefers-reduced-motion: reduce) { .cc-pulse { animation: none; } }
 @media print { .cc-pulse { animation: none; } .cc .panel, .cc-kpi, .area { background: #fff; box-shadow: none; } }
 
+/* Security Validation ATT&CK map (any look) */
+.attack-map { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0.6rem; margin-bottom: 1rem; }
+.attack-col { display: flex; flex-direction: column; gap: 0.3rem; }
+.attack-col h3 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 0.2rem; color: var(--muted); }
+html button.attack-cell, html[data-theme] button.attack-cell { box-sizing: border-box; cursor: pointer; display: block; width: 100%; text-align: left; font: inherit; font-size: 0.78rem; font-weight: normal; line-height: 1.25; color: inherit; padding: 0.35rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); border-left-width: 4px; background: none; box-shadow: none; }
+html button.attack-cell:focus-visible { outline: 2px solid var(--accent); }
+html[data-theme] button.attack-detected, html button.attack-detected, .attack-key.attack-detected { border-left-color: var(--good); background: rgba(34, 197, 94, 0.12); }
+html[data-theme] button.attack-covered, html button.attack-covered, .attack-key.attack-covered { border-left-color: var(--warn); background: rgba(234, 179, 8, 0.08); }
+html[data-theme] button.attack-blind, html button.attack-blind, .attack-key.attack-blind { border-left-color: var(--bad); background: rgba(239, 68, 68, 0.1); }
+html[data-theme] button.attack-sel, html button.attack-sel { box-shadow: 0 0 0 2px var(--accent); }
+.attack-key { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 3px; border: 1px solid var(--line); border-left-width: 4px; vertical-align: middle; }
+
 /* Compliance findings list (any look) */
 .compact-list { margin: 0.35rem 0 0; padding-left: 1rem; display: grid; gap: 0.2rem; }
 

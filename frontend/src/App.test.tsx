@@ -1393,4 +1393,25 @@ describe("incident investigation", () => {
     await userEvent.click(screen.getByRole("button", { name: "All" }));
     expect(table).toHaveTextContent("www.corp.example");
   });
+
+  it("shows the ATT&CK coverage map and explains a technique", async () => {
+    const body = { tactics: ["Execution", "Lateral Movement"], counts: { detected: 1, covered: 0, blind: 1 }, visibility: 50, connected: ["Wazuh", "Sysmon"],
+      best_next: { source: "Clear NDR", closes: 1 }, window_days: 90, checked_at: new Date(now).toISOString(),
+      techniques: [
+        { id: "T1059.001", name: "PowerShell", tactic: "Execution", state: "detected", alerts: 3, last_seen: new Date(now).toISOString(), seen_by: ["wazuh"], sources: ["Sysmon", "SentinelOne"], connected: ["Sysmon"], missing: ["SentinelOne"], hunts: ["Encoded or hidden PowerShell"], url: "https://attack.mitre.org/techniques/T1059/001/" },
+        { id: "T1570", name: "Lateral tool transfer", tactic: "Lateral Movement", state: "blind", alerts: 0, last_seen: null, seen_by: [], sources: ["Clear NDR"], connected: [], missing: ["Clear NDR"], hunts: [], url: "https://attack.mitre.org/techniques/T1570/" },
+      ] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/validation/coverage": () => ({ status: 200, body }),
+    };
+    window.history.pushState({}, "", "/validation");
+    render(<App />);
+    const map = await screen.findByRole("list", { name: "ATT&CK coverage map" });
+    expect(screen.getByText(/would close 1 blind spot/)).toBeInTheDocument();
+    await userEvent.click(within(map).getByRole("button", { name: /T1570/ }));
+    const card = screen.getByRole("region", { name: "Technique T1570" });
+    expect(card).toHaveTextContent("Blind spot");
+    expect(card).toHaveTextContent("It needs Clear NDR.");
+  });
 });

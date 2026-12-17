@@ -61,7 +61,7 @@ export const NAV: NavGroup[] = [
       { label: "Attack Surface", path: "/attack-surface", icon: "globe", anyOf: ASSESS, live: true, about: "Internet-facing names from certificate logs and DNS (passive)" },
       { label: "Email Security", path: "/email", icon: "mail", anyOf: ASSESS, live: true, about: "SPF, DKIM, DMARC and mail threat posture" },
       { label: "Backup Security", path: "/backup", icon: "backup", anyOf: ASSESS, live: false, about: "Backup coverage, immutability and restore evidence" },
-      { label: "Security Validation", path: "/validation", icon: "check", anyOf: ASSESS, live: false, about: "ATT&CK-based detection coverage tests" },
+      { label: "Security Validation", path: "/validation", icon: "check", anyOf: ASSESS, live: true, about: "ATT&CK coverage map: what you can and cannot see" },
     ],
   },
   {
