@@ -28,6 +28,7 @@ from .routers import (
     reports,
     settings,
     system,
+    validation,
     vulnerabilities,
 )
 
@@ -84,6 +85,7 @@ def create_app() -> FastAPI:
     api.include_router(settings.router)
     api.include_router(compliance.router)
     api.include_router(attacksurface.router)
+    api.include_router(validation.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app

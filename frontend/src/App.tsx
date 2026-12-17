@@ -21,6 +21,7 @@ import { Hunting } from "./pages/Hunting";
 import { Settings } from "./pages/Settings";
 import { Compliance } from "./pages/Compliance";
 import { AttackSurface } from "./pages/AttackSurface";
+import { Validation } from "./pages/Validation";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
@@ -45,6 +46,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/hunting": Hunting,
   "/compliance": Compliance,
   "/attack-surface": AttackSurface,
+  "/validation": Validation,
   "/identity": Identity,
   "/ai": AiAnalyst,
   "/integrations": Integrations,
