@@ -13,6 +13,7 @@ from .routers import (
     admin,
     ai,
     alerts,
+    attacksurface,
     auth,
     compliance,
     darkweb,
@@ -82,6 +83,7 @@ def create_app() -> FastAPI:
     api.include_router(hunting.router)
     api.include_router(settings.router)
     api.include_router(compliance.router)
+    api.include_router(attacksurface.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app

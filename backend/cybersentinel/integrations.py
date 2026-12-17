@@ -222,6 +222,16 @@ CATALOGUE: tuple[Kind, ...] = (
          notes=("Looks up public DNS records through DNS over HTTPS at Cloudflare (cloudflare-dns.com). Sent: only the "
                 "names of your domains' public records, for example _dmarc.example.com. Never mail, addresses or logs.",)),
 
+    Kind("attack_surface", "Attack surface (passive)", "Attack surface",
+         "Finds your internet-facing names every day from public certificate-transparency logs and public DNS: where "
+         "each points, certificates about to expire, possible subdomain takeovers, internal addresses in public DNS, "
+         "and remote-access or test systems visible to anyone. Passive: nothing is ever sent to your hosts, no scans.", True,
+         (Field("domains", "Your domains", required=False,
+                help="Comma-separated, for example example.com. Empty: the domains of your Microsoft 365 tenant."),
+          _interval(1440)),
+         worker="cs-intel", addable=True, hosts=("crt.sh", "cloudflare-dns.com"), feed=True,
+         notes=("Reads certificate-transparency logs at crt.sh (sent: your domain names) and resolves each name found "
+                "through DNS over HTTPS at Cloudflare (sent: the names). Your own hosts are never contacted.",)),
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
