@@ -21,6 +21,7 @@ Run:  python -m cybersentinel.connectors.paloalto            (loop)
 """
 
 import http.client
+import ipaddress
 import json
 import logging
 import re
@@ -202,13 +203,18 @@ def local_text(dt: datetime, offset: int) -> str:
 
 # -- Classification ---------------------------------------------------------------------------------------------------
 
+INTERNAL = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+                                              "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128")]
+
+
 def _private_ip(ip: str) -> bool:
-    import ipaddress
+    """Internal (RFC 1918, CGNAT, loopback, link-local, IPv6 ULA) or unreadable. Documentation ranges such as
+    198.51.100.0/24 count as internet addresses here, unlike ipaddress.is_private."""
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return True
-    return a.is_private or a.is_loopback or a.is_link_local
+    return any(a.version == n.version and a in n for n in INTERNAL)
 
 
 _FROM = re.compile(r"[Ff]rom:?\s*([0-9a-fA-F:.]{3,45}[0-9a-fA-F])")
