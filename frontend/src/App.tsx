@@ -20,6 +20,7 @@ import { EmailSecurity } from "./pages/EmailSecurity";
 import { Hunting } from "./pages/Hunting";
 import { Settings } from "./pages/Settings";
 import { Compliance } from "./pages/Compliance";
+import { AttackSurface } from "./pages/AttackSurface";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
@@ -43,6 +44,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/email": EmailSecurity,
   "/hunting": Hunting,
   "/compliance": Compliance,
+  "/attack-surface": AttackSurface,
   "/identity": Identity,
   "/ai": AiAnalyst,
   "/integrations": Integrations,

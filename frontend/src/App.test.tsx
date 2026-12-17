@@ -106,9 +106,9 @@ describe("console", () => {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/attack-surface");
+    window.history.pushState({}, "", "/backup");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Attack Surface" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Backup Security" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -1367,5 +1367,30 @@ describe("incident investigation", () => {
     await userEvent.click(screen.getByRole("button", { name: "No data (1)" }));
     expect(table).not.toHaveTextContent("A.8.2");
     expect(table).toHaveTextContent("A.8.13");
+  });
+
+  it("lists internet-facing names with takeover and certificate issues first", async () => {
+    const soon = new Date(now + 5 * 86400000).toISOString();
+    const later = new Date(now + 80 * 86400000).toISOString();
+    const body = { configured: true, integrations: [{ name: "attack_surface", enabled: true, last_success: new Date(now).toISOString(), last_error: null, checked_at: new Date(now).toISOString(),
+      domains: [{ domain: "corp.example", names: 3, skipped: 0, hosts: [
+        { name: "www.corp.example", ips: ["203.0.113.10"], cname: null, resolves: true, expires: later, issuer: "Let's Encrypt", exposure: null, issues: [] },
+        { name: "old-app.corp.example", ips: [], cname: "old-app.azurewebsites.net", resolves: false, expires: later, issuer: "DigiCert", exposure: null,
+          issues: [{ code: "AS-01", severity: "high", title: "old-app.corp.example points to old-app.azurewebsites.net, which no longer exists", steps: "Delete the DNS record." }] },
+        { name: "vpn.corp.example", ips: ["203.0.113.20"], cname: null, resolves: true, expires: soon, issuer: "Let's Encrypt", exposure: "remote access",
+          issues: [{ code: "AS-02", severity: "high", title: "Certificate for vpn.corp.example expires in 5 day(s)", steps: "Renew it." }] },
+      ] }] }] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/attack-surface/summary": () => ({ status: 200, body }),
+    };
+    window.history.pushState({}, "", "/attack-surface");
+    render(<App />);
+    const table = await screen.findByRole("table", { name: "Names under corp.example" });
+    expect(table).toHaveTextContent("old-app.azurewebsites.net");
+    expect(table).not.toHaveTextContent("www.corp.example");
+    expect(screen.getByLabelText("Attack surface summary")).toHaveTextContent("Takeover risk1");
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(table).toHaveTextContent("www.corp.example");
   });
 });

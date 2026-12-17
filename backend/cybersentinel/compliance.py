@@ -190,8 +190,8 @@ CONTROLS: tuple[Control, ...] = (
     Control("A.8.15", "Logging", TECH, "Security logs arrive from every source and agent.", log_sources),
     Control("A.8.16", "Monitoring activities", TECH, "Process monitoring (Sysmon) and unknown devices on the network.",
             _f(("EP-11", "EP-14"), ("wazuh",), "Monitoring covers the computers in use.", "Wazuh is not connected yet.", "/endpoints")),
-    Control("A.8.20", "Networks security", TECH, "Suspicious network behaviour seen by the NDR.",
-            _f(("NET-",), ("clear_ndr", "fortigate"), "No open network findings.", "No network source (Clear NDR or FortiGate) is connected yet.", "/network")),
+    Control("A.8.20", "Networks security", TECH, "Suspicious network behaviour and exposed internet-facing names.",
+            _f(("NET-", "AS-"), ("clear_ndr", "fortigate"), "No open network or internet-exposure findings.", "No network source (Clear NDR or FortiGate) is connected yet.", "/network")),
 )
 
 
