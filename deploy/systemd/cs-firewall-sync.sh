@@ -48,6 +48,7 @@ print("\n".join(sorted(out)))')
 }
 lan_sync fgt_targets fortigate 2 FortiGate
 lan_sync ndr_targets clear_ndr 1 "Clear NDR"
+lan_sync pan_targets paloalto 2 "Palo Alto"
 
 nft list set inet cs_guard ad_dcs >/dev/null 2>&1 || exit 0          # step 14 not run with module 7 yet
 raw=$(timeout 60 docker exec cs-api python -m cybersentinel.egress ad-dcs) || { log "could not read the DC list"; exit 0; }

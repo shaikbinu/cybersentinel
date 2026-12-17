@@ -22,6 +22,7 @@ import { Settings } from "./pages/Settings";
 import { Compliance } from "./pages/Compliance";
 import { AttackSurface } from "./pages/AttackSurface";
 import { Validation } from "./pages/Validation";
+import { PaloAlto } from "./pages/PaloAlto";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
@@ -39,6 +40,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/incidents": Incidents,
   "/intel": Intel,
   "/network": Network,
+  "/paloalto": PaloAlto,
   "/endpoints": Endpoints,
   "/darkweb": DarkWeb,
   "/vulnerabilities": Vulnerabilities,

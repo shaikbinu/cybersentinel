@@ -33,7 +33,7 @@ SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 AUTH_GROUPS = ("authentication_failed", "authentication_failures", "invalid_login", "brute_force")
 MERGE_WINDOW = timedelta(hours=24)
 SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne",
-                 "m365": "Microsoft 365"}
+                 "m365": "Microsoft 365", "paloalto": "Palo Alto"}
 
 
 @dataclass
@@ -54,7 +54,7 @@ RULE_CODES = {"known_bad_ip": "NET-01", "web_threat": "NET-02", "lateral_movemen
               "password_spray": "EP-02", "attack_chain": "EP-03", "sysmon": "EP-13",
               "spread": "EP-04", "cloud_spray": "ID-04"}
 HIGH_LEVEL_CODES = {"wazuh": "EP-01", "sentinelone": "EP-05", "fortigate": "NET-03", "clear_ndr": "NET-04",
-                    "m365": "ID-05"}
+                    "m365": "ID-05", "paloalto": "NET-03"}
 
 
 def code_subject(f: "Finding") -> tuple[str, str | None]:

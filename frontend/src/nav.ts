@@ -44,6 +44,7 @@ export const NAV: NavGroup[] = [
     items: [
       { label: "Threat Intelligence", path: "/intel", icon: "intel", anyOf: SOC, live: true, about: "MISP, CISA KEV, NVD and ATT&CK, matched against your events" },
       { label: "Network Security", path: "/network", icon: "network", anyOf: SOC, live: true, about: "FortiGate and network detection activity" },
+      { label: "Palo Alto", path: "/paloalto", icon: "network", anyOf: SOC, live: true, about: "Palo Alto firewall threats, GlobalProtect and administrator activity" },
       { label: "Endpoint Security", path: "/endpoints", icon: "endpoint", anyOf: SOC, live: true, about: "Wazuh and SentinelOne agents, coverage and EDR threats" },
     ],
   },
@@ -74,7 +75,7 @@ export const NAV: NavGroup[] = [
   {
     title: "Administration",
     items: [
-      { label: "Integrations", path: "/integrations", icon: "plug", anyOf: ["connectors.manage"], live: true, about: "Connect Wazuh, FortiGate, SentinelOne, Clear NDR, MISP and Microsoft 365" },
+      { label: "Integrations", path: "/integrations", icon: "plug", anyOf: ["connectors.manage"], live: true, about: "Connect Wazuh, FortiGate, Palo Alto, SentinelOne, Clear NDR, MISP and Microsoft 365" },
       { label: "Users and roles", path: "/admin/users", icon: "users", anyOf: ["users.manage", "users.manage.customer"], live: true, about: "Accounts, roles and MFA" },
       { label: "AI providers", path: "/admin/ai", icon: "chip", anyOf: ["ai.providers.manage", "detections.manage"], live: true, about: "Local and external AI models, routing and limits" },
       { label: "Audit log", path: "/admin/audit", icon: "log", anyOf: ["audit.read"], live: true, about: "Tamper-evident record of every action" },

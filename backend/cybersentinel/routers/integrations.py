@@ -30,7 +30,7 @@ router = APIRouter(prefix="/integrations", tags=["integrations"])
 _AD_USER = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,200}|[A-Za-z0-9.-]{1,64}\\[A-Za-z0-9._-]{1,64}")
 PERM = "connectors.manage"
 # LAN devices polled over HTTPS; the server firewall follows their address (connectors/lan.py)
-_LAN = ("fortigate", "clear_ndr")
+_LAN = ("fortigate", "clear_ndr", "paloalto")
 
 
 def _field(f: ig.Field) -> dict:

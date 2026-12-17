@@ -25,6 +25,7 @@ from .routers import (
     integrations,
     intel,
     network,
+    paloalto,
     reports,
     settings,
     system,
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
     api.include_router(compliance.router)
     api.include_router(attacksurface.router)
     api.include_router(validation.router)
+    api.include_router(paloalto.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app

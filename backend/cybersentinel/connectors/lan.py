@@ -1,5 +1,5 @@
 """Shared plumbing for connectors that poll a device on the customer's LAN over HTTPS (module 8: FortiGate,
-Clear NDR). Read-only by design: these connectors only send GET requests.
+Clear NDR, Palo Alto). Read-only by design: these connectors only send GET requests.
 
 - Address: set on the Integrations page as "IP" or "IP:port" (private IPv4 only, never this server's container
   networks). Changing it needs an administrator and a fresh MFA code, because the server firewall follows it: the
@@ -45,6 +45,7 @@ class Target:
 TARGETS = {
     "fortigate": Target("fortigate", "FortiGate", "fgt_targets", 443, 2, "172.31.10.22"),
     "clear_ndr": Target("clear_ndr", "Clear NDR", "ndr_targets", 443, 1, "172.31.10.23"),
+    "paloalto": Target("paloalto", "Palo Alto", "pan_targets", 443, 2, "172.31.10.24"),
 }
 
 

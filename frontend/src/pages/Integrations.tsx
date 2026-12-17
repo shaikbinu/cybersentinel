@@ -13,7 +13,7 @@ interface FieldDef {
   default: string | number | null; options: string[];
 }
 // "indexer_fingerprint" -> "indexer"; "cert_172_16_30_20" -> "DC 172.16.30.20"
-const LAN = ["fortigate", "clear_ndr"];   // devices on the LAN: the server firewall follows their address
+const LAN = ["fortigate", "clear_ndr", "paloalto"];   // devices on the LAN: the server firewall follows their address
 
 function certLabel(k: string, template = "active_directory"): string {
   if (!k.startsWith("cert_")) return k.replace("_fingerprint", "");

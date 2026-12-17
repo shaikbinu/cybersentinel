@@ -277,6 +277,28 @@ CATALOGUE: tuple[Kind, ...] = (
                 "VPN, administrator and firewall logins. Traffic logs stay on the FortiGate.",
                 "The certificate is pinned: a test shows the certificate the FortiGate presents, and an administrator trusts it.",
                 "The firewall lets only this connector reach the FortiGate address, over TCP to that port only.")),
+    Kind("paloalto", "Palo Alto firewall", "Network",
+         "Threat, URL filtering, WildFire, GlobalProtect, authentication and configuration events from a Palo Alto "
+         "Networks firewall's own logs, read-only through the PAN-OS XML API.", True,
+         (Field("address", "Firewall management address", help="Private IP address of the firewall's HTTPS "
+                "management interface, with :port if not 443 (for example 172.16.30.2). Add the HA partner's address "
+                "after a comma. Changing it asks for your authentication code; the server firewall follows within a "
+                "minute."),
+          Field("api_key", "XML API key", secret=True, kind="password",
+                help="Device, Administrators, Add: an account with the role Superuser (read-only), or a custom role "
+                     "whose XML API allows only Log and Operational Requests and whose web interface is off. Generate "
+                     "that account's key once with the API keygen request (type=keygen) and paste it here."),
+          Field("min_severity", "Lowest threat severity copied", kind="select", required=False, default="high",
+                options=("critical", "high", "medium"),
+                help="For IPS, spyware and scan detections. Malware, WildFire and malicious sites are always copied.")),
+         worker="cs-paloalto",
+         notes=("Read-only: only log queries and show commands are sent; nothing is configured or committed.",
+                "Kept as alerts: IPS, spyware and C2, malware and WildFire verdicts, malicious and phishing sites, "
+                "failed GlobalProtect and firewall logins, administrator sign-ins and configuration changes. Traffic "
+                "logs stay on the firewall.",
+                "The certificate is pinned: a test shows the certificate the firewall presents, and an administrator "
+                "trusts it.",
+                "The server firewall lets only this connector reach the Palo Alto address, over TCP to that port only.")),
     Kind("sentinelone", "SentinelOne", "Endpoint and SIEM",
          "EDR threats and agent status from the SentinelOne management console, read-only through its API.", True,
          (Field("console_url", "Management console address", kind="url",

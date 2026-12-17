@@ -146,7 +146,7 @@ def backup(ctx: Ctx) -> dict:
 
 
 LOG_SOURCES = {"wazuh": "Wazuh", "fortigate": "FortiGate", "sentinelone": "SentinelOne", "clear_ndr": "Clear NDR",
-               "m365": "Microsoft 365"}
+               "m365": "Microsoft 365", "paloalto": "Palo Alto"}
 
 
 def _f(prefixes: tuple[str, ...], sources: tuple[str, ...], ok: str, missing: str, link: str) -> Callable[[Ctx], dict]:
@@ -191,7 +191,7 @@ CONTROLS: tuple[Control, ...] = (
     Control("A.8.16", "Monitoring activities", TECH, "Process monitoring (Sysmon) and unknown devices on the network.",
             _f(("EP-11", "EP-14"), ("wazuh",), "Monitoring covers the computers in use.", "Wazuh is not connected yet.", "/endpoints")),
     Control("A.8.20", "Networks security", TECH, "Suspicious network behaviour and exposed internet-facing names.",
-            _f(("NET-", "AS-"), ("clear_ndr", "fortigate"), "No open network or internet-exposure findings.", "No network source (Clear NDR or FortiGate) is connected yet.", "/network")),
+            _f(("NET-", "AS-"), ("clear_ndr", "fortigate", "paloalto"), "No open network or internet-exposure findings.", "No network source (Clear NDR or FortiGate) is connected yet.", "/network")),
 )
 
 

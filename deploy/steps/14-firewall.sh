@@ -22,7 +22,7 @@ fi
 # AD collector (module 7): only to the domain controllers set on the Integrations page, TCP 636 (LDAPS) and 389.
 # The addresses live in the nftables set "ad_dcs"; the root helper cs-firewall-sync updates it every minute and keeps
 # the last applied list in /etc/cybersentinel/ad-dcs.txt (re-validated here: private IPv4 only, at most 4).
-conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP, $CS_FGT_CONN_IP, $CS_NDR_CONN_IP"
+conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP, $CS_FGT_CONN_IP, $CS_NDR_CONN_IP, $CS_PAN_CONN_IP"
 ad_elements=""
 if [[ -f /etc/cybersentinel/ad-dcs.txt ]]; then
   ad_list=$(valid_dc_list < /etc/cybersentinel/ad-dcs.txt) || { warn "ad-dcs.txt invalid; starting with no DC allowed"; ad_list=""; }
@@ -42,6 +42,7 @@ lan_elements() { # set-name max
 }
 fgt_elements=$(lan_elements fgt_targets 2)
 ndr_elements=$(lan_elements ndr_targets 1)
+pan_elements=$(lan_elements pan_targets 2)
 
 install -d /etc/cybersentinel
 cat > /etc/cybersentinel/cs-guard.nft <<NFT
@@ -60,6 +61,10 @@ table inet cs_guard {
   set ndr_targets {
     type ipv4_addr . inet_service
     $ndr_elements
+  }
+  set pan_targets {
+    type ipv4_addr . inet_service
+    $pan_elements
   }
   chain forward {
     # priority -1 runs before Docker's own filter rules; this chain only drops.
@@ -86,6 +91,9 @@ table inet cs_guard {
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_FGT_CONN_IP ip daddr . tcp dport != @fgt_targets ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_NDR_CONN_IP meta l4proto != tcp ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_NDR_CONN_IP ip daddr . tcp dport != @ndr_targets ct state new counter drop
+    # Palo Alto connector: only the address and port pairs in @pan_targets, TCP only
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_PAN_CONN_IP meta l4proto != tcp ct state new counter drop
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_PAN_CONN_IP ip daddr . tcp dport != @pan_targets ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr != { $conn_set } ct state new counter drop
   }
 }
