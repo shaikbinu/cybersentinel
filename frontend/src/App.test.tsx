@@ -1434,7 +1434,7 @@ describe("incident investigation", () => {
     };
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
-      "GET /api/v1/paloalto/summary?hours=24": () => ({ status: 200, body }),
+      "GET /api/v1/paloalto/summary": () => ({ status: 200, body }),
     };
     window.history.pushState({}, "", "/paloalto");
     render(<App />);
