@@ -154,6 +154,14 @@ def normalise(hit: dict) -> dict | None:
         src = {k: src.get(k) for k in ("timestamp", "rule", "agent", "location", "decoder", "full_log") if k in src}
         if isinstance(src.get("full_log"), str):
             src["full_log"] = src["full_log"][:8000]
+    groups = _strs(rule.get("groups"))
+    if SWITCH_GROUP in groups:
+        # Syslog from a switch arrives through the Wazuh server itself: name the alert after the switch, not the server
+        from ..switches import device_name
+        loc = str(src.get("location") or "").split("->")[-1].strip()
+        name = device_name(src.get("full_log"), loc)
+        if name:
+            agent = {"name": name, "ip": loc if re.fullmatch(r"[0-9.]{7,15}", loc) else None}
     return {
         "source": NAME,
         "external_id": clean(f"{hit.get('_index', '')}/{hit.get('_id', '')}", 200),
@@ -162,7 +170,7 @@ def normalise(hit: dict) -> dict | None:
         "level": max(0, min(level, 16)),
         "rule_id": clean(rule.get("id"), 32) or "unknown",
         "rule_description": clean(rule.get("description"), 300) or "Wazuh alert",
-        "rule_groups": _strs(rule.get("groups")),
+        "rule_groups": groups,
         "mitre_ids": _strs(mitre.get("id")),
         "mitre_tactics": _strs(mitre.get("tactic")),
         "agent_id": clean(agent.get("id"), 32) or None,
@@ -188,15 +196,26 @@ def daily_indices(since: datetime, now: datetime | None = None) -> str:
     return ",".join(names[-8:])
 
 
+SWITCH_GROUP = "cybersentinel_switch"     # switches.GROUP (deploy/switches/wazuh/cybersentinel_switch_rules.xml)
+SWITCH_MIN_LEVEL = 3
+
+
 def alert_query(since: datetime, min_level: int, offset: int = 0) -> dict:
     return {
         "size": PAGE,
         "from": offset,
         "sort": [{"timestamp": {"order": "asc"}}],
-        "query": {"bool": {"filter": [
-            {"range": {"timestamp": {"gte": since.isoformat()}}},
-            {"range": {"rule.level": {"gte": min_level}}},
-        ]}},
+        # Everything from the chosen level, plus the switch events of the Cyber Sentinel ruleset from level 3
+        # (logins, commands, ports): they are records for the Switches page, kept at low severity.
+        "query": {"bool": {
+            "filter": [{"range": {"timestamp": {"gte": since.isoformat()}}}],
+            "should": [
+                {"range": {"rule.level": {"gte": min_level}}},
+                {"bool": {"filter": [{"term": {"rule.groups": SWITCH_GROUP}},
+                                     {"range": {"rule.level": {"gte": SWITCH_MIN_LEVEL}}}]}},
+            ],
+            "minimum_should_match": 1,
+        }},
     }
 
 

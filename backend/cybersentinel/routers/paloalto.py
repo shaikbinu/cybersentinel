@@ -51,7 +51,8 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
     categories = [{"key": k, "label": label, "count": n(Alert.rule_id.like(pat)),
                    "allowed": n(Alert.rule_id.like(pat), ~blocked)} for k, label, pat in CATEGORIES]
     kpis = {"alerts": total, "blocked": n_blocked, "critical": n(Alert.severity == "critical"),
-            "high": n(Alert.severity == "high"), "gp_failed": n(Alert.rule_id.in_(GP_FAIL)),
+            "high": n(Alert.severity == "high"), "gp_failed": n(Alert.rule_id == "pan-gp-login-fail"),
+            "auth_failed": n(Alert.rule_id == "pan-auth-fail"),
             "gp_ok_after_fail": n(Alert.rule_id == GP_OK), "config_changes": n(Alert.rule_id == "pan-config-change")}
 
     rules = [{"rule_id": r[0], "description": r[1], "level": r[2], "count": r[3], "blocked": r[4], "last": r[5]}

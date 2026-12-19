@@ -56,7 +56,9 @@ def test_pull_alerts_is_idempotent_and_starts_from_a_recent_window(db):
     query = fake.calls[0][2]
     start = datetime.fromisoformat(query["query"]["bool"]["filter"][0]["range"]["timestamp"]["gte"])
     assert now - start <= timedelta(hours=1, minutes=1)              # no full-history backfill
-    assert query["query"]["bool"]["filter"][1]["range"]["rule.level"]["gte"] == 7
+    assert query["query"]["bool"]["should"][0]["range"]["rule.level"]["gte"] == 7
+    assert query["query"]["bool"]["should"][1]["bool"]["filter"][0] == {"term": {"rule.groups": "cybersentinel_switch"}}
+    assert query["query"]["bool"]["minimum_should_match"] == 1
     assert "ignore_unavailable=true" in fake.calls[0][1]
     # The next pass starts at the newest stored alert; repeats at the boundary are ignored
     fake2 = FakeClient([[hit(2, 13, now - timedelta(minutes=1))]])

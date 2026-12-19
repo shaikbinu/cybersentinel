@@ -1,0 +1,172 @@
+<!--
+  Cyber Sentinel rules for switch syslog (Huawei VRP, HPE Comware, HP/Aruba ProCurve, Aruba CX), for the Wazuh manager.
+
+  Install: copy to /var/ossec/etc/rules/cybersentinel_switch_rules.xml on the Wazuh server (owner wazuh, mode 0660),
+  check with /var/ossec/bin/wazuh-logtest, then restart the manager. Steps: docs/runbooks/switches-syslog.md.
+
+  - Rule ids 119850 to 119899 (custom range, next to the Sysmon rules 119800-119849).
+  - No decoder is needed: the three parent rules recognise the vendor's message format in the raw line, and the
+    children recognise the event. The parents are never written to the alert index (no_log), so routine switch
+    messages that match no child cost no disk space on the Wazuh server.
+  - Every stored event is in the rule group "cybersentinel_switch". Cyber Sentinel copies these at level 3 and above
+    (other Wazuh alerts only from its usual lowest level) and reads the device, user, address and port from the line.
+  - Levels: 3 = record (logins, commands, ports up or down, spanning-tree changes), 5 or 6 = worth a look (failed
+    logins, configuration saved, restart), 8 = problem (BPDU guard, MAC flapping, port security, ARP or DHCP attack
+    protection, hardware, account changes), 10 = act (loop or broadcast storm, many failed logins).
+  - A line that records a command an administrator typed (Huawei CMDRECORD, Comware SHELL_CMD) is only ever a
+    "command entered" record: the other rules skip it, so the words inside a command never raise a problem.
+-->
+<group name="cybersentinel_switch,">
+
+  <!-- Parents: the vendor's format. Huawei VRP "%%01MODULE/4/NAME", HPE Comware "%%10MODULE/4/NAME". -->
+  <rule id="119850" level="3">
+    <regex type="pcre2">%%\d\d[A-Za-z0-9_-]+/\d/[A-Za-z0-9_]+</regex>
+    <description>Switch message (Huawei VRP or HPE Comware)</description>
+    <options>no_log</options>
+  </rule>
+
+  <!-- HP / Aruba ProCurve (ArubaOS-Switch): "00076 ports: port 12 is now on-line" -->
+  <rule id="119851" level="3">
+    <regex type="pcre2">\s\d{5}\s(ports|auth|mgr|system|stp|FFI|chassis|snmp|ssh|ssl|tftp|update|loop-protect|port-security|crypto|dhcp-snoop|arp-protect|fault|lldp|stack|vlan|ip|tacacs|radius|sntp|ntp|lacp|udld|poe|console|telnet|inst-mon|dca|8021x|macsec|connfilt|igmp|dhcp):\s</regex>
+    <description>Switch message (HP / Aruba ProCurve)</description>
+    <options>no_log</options>
+  </rule>
+
+  <!-- Aruba CX (AOS-CX): "Event|404|LOG_INFO|AMM|1/1|Link status for interface 1/1/3 is up" -->
+  <rule id="119852" level="3">
+    <regex type="pcre2">Event\|\d+\|LOG_[A-Z]+\|</regex>
+    <description>Switch message (Aruba CX)</description>
+    <options>no_log</options>
+  </rule>
+
+  <!-- Act: loop or broadcast storm -->
+  <rule id="119880" level="10">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(loop(back)? (is |was |has been )?(detected|exists?|found)|LPDT_LOOPED|LBDT/\d/|LDT/\d/|loop-protect: .*(disabled|loop)|Excessive Broadcasts|broadcast storm|storm.?(control|constrain)\S*.{0,80}(exceed|block|shut|error-?down|detected)|STORMCTRL|STORM_CONSTRAIN)</regex>
+    <description>Switch: network loop or broadcast storm detected</description>
+    <mitre><id>T1498</id></mitre>
+    <group>cs_switch_loop,</group>
+  </rule>
+
+  <!-- Problems -->
+  <rule id="119881" level="8">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(BPDU.?(protection|guard)|STP_BPDU_PROTECTION|BPDU_PROTECTION|ROOT.?(protection|guard)|receiv\S* (a |an )?BPDU.{0,80}(edge|shut|disabled|error-?down))</regex>
+    <description>Switch: spanning-tree protection triggered (unexpected BPDU on an edge port)</description>
+    <group>cs_switch_stp_guard,</group>
+  </rule>
+
+  <rule id="119883" level="8">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(mac.?(address)?.?flap|MFLP|MAC_FLAPPING|mac (address )?move)</regex>
+    <description>Switch: MAC address flapping between ports</description>
+    <group>cs_switch_mac_flap,</group>
+  </rule>
+
+  <rule id="119884" level="8">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(port.?sec\S*.{0,80}(violat|alarm|intrus|exceed|action)|security violation|PORTSEC_VIOLATION|PORTSEC_ACTION|intrusion (detected|protection)|mac.?limit\S*.{0,60}(exceed|alarm)|SECUREMAC)</regex>
+    <description>Switch: port security violation (unknown device on a protected port)</description>
+    <mitre><id>T1200</id></mitre>
+    <group>cs_switch_port_security,</group>
+  </rule>
+
+  <rule id="119885" level="8">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(ARP\S*.{0,60}(attack|spoof|conflict|flood)|DAI_DROP|GATEWAY_CONFLICT|ARP_SRC_MAC_FOUND_ATTACK|ARP_SPEEDLIMIT|ARP_SIP_SPEEDLIMIT|arp-protect: |dhcp.?snoop\S*.{0,80}(drop|untrusted|rogue|violat|attack|illegal)|rogue DHCP|IPSG_DROP|ip source guard.{0,60}(drop|violat))</regex>
+    <description>Switch: ARP or DHCP attack protection triggered</description>
+    <mitre><id>T1557</id></mitre>
+    <group>cs_switch_l2_attack,</group>
+  </rule>
+
+  <rule id="119886" level="8">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*((\bfan|power supply|power module|\bpsu|temperature).{0,60}(fail|fault|abnormal|absent|removed|invalid|exceed|too high|not ok|\bbad\b|lost)|overheat|FANINVALID|POWERINVALID|hwPowerFail|TEMP_HIGH|TEMPERATURE_ALARM|FAN_FAILED|POWER_FAILED|stack.{0,40}(split|member.{0,30}(left|lost|removed)))</regex>
+    <description>Switch: hardware problem (fan, power, temperature or stack)</description>
+    <group>cs_switch_hardware,</group>
+  </rule>
+
+  <rule id="119888" level="8">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(LOCALACCOUNT|LS_(ADD|DEL|PWD)\w*|local.?(account|user) \S+ (is |was |has been )?(creat|add|delet|remov|modif)|password (of|for) .{0,40}(changed|modified))</regex>
+    <description>Switch: local account created, removed or its password changed</description>
+    <mitre><id>T1136.001</id><id>T1098</id></mitre>
+    <group>cs_switch_account,</group>
+  </rule>
+
+  <!-- Worth a look -->
+  <rule id="119866" level="6">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(snmp\S*.{0,80}(auth\S* fail|authentication failure|community.{0,40}(wrong|incorrect|invalid|error))|SNMP_AUTHEN_FAILED|SNMP_ACL_FAILED)</regex>
+    <description>Switch: SNMP request with a wrong community or credentials</description>
+    <mitre><id>T1110</id></mitre>
+    <group>cs_switch_snmp_fail,</group>
+  </rule>
+
+  <rule id="119861" level="5">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(login ?fail|failed to log ?in|fail(ed)? to login|authentication fail|auth\S* failure|invalid user ?name|invalid password|wrong password|SSH_FAIL|SSH_AUTH_FAIL|SSHS_AUTH_FAIL|did(n't| not) pass \S+ authentication|access denied)</regex>
+    <description>Switch: login failed</description>
+    <mitre><id>T1110</id></mitre>
+    <group>cs_switch_login_fail,authentication_failed,</group>
+  </rule>
+
+  <rule id="119862" level="10" frequency="8" timeframe="120">
+    <if_matched_sid>119861</if_matched_sid>
+    <same_location />
+    <description>Switch: many failed logins in two minutes (password guessing)</description>
+    <mitre><id>T1110</id></mitre>
+    <group>cs_switch_brute_force,authentication_failures,</group>
+  </rule>
+
+  <rule id="119865" level="5">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(CFGMAN_CFGCHANGED|CFM/\d/SAVE|CONFIG_CHANGE|config(uration)? (is |was |has been )?(changed|saved|modified)|(running|startup).?config(uration)? (is |was |has been )?(change|saved|updat|modif)|write memory|deciding whether to save)</regex>
+    <description>Switch: configuration changed or saved</description>
+    <group>cs_switch_config,config_change,</group>
+  </rule>
+
+  <rule id="119887" level="5">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(system (is )?(re)?boot|\breboot(ed|ing)?\b|cold ?start|warm ?start|system (re)?started|SYSTEM_REBOOT|device restart)</regex>
+    <description>Switch: restarted</description>
+    <group>cs_switch_restart,</group>
+  </rule>
+
+  <!-- Record -->
+  <rule id="119860" level="3">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(logged in|log(ged)? ?in succe|succeeded in logging in|SHELL_LOGIN\b|/\d/LOGIN\(|SSH_USER_LOGIN|LOGIN_SUCC|(MANAGER|OPERATOR) Mode)</regex>
+    <description>Switch: administrator signed in</description>
+    <group>cs_switch_login,authentication_success,</group>
+  </rule>
+
+  <rule id="119864" level="3">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)(CMDRECORD|SHELL_CMD\b|Recorded command information|Command is )</regex>
+    <description>Switch: command entered by an administrator</description>
+    <group>cs_switch_command,</group>
+  </rule>
+
+  <rule id="119882" level="3">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(topology change|STP_NOTIFIED_TC|TOPOLOGY_CHANGE|PROPORT_ROLE|is Blocked by (STP|LACP))</regex>
+    <description>Switch: spanning-tree topology changed</description>
+    <group>cs_switch_stp_change,</group>
+  </rule>
+
+  <rule id="119870" level="3">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(turned into DOWN|chang\S* (status |state )?to down|is now off-line|link status .{0,60} is down|linkDown|link down)</regex>
+    <description>Switch: port went down</description>
+    <group>cs_switch_port_down,</group>
+  </rule>
+
+  <rule id="119871" level="3">
+    <if_sid>119850, 119851, 119852</if_sid>
+    <regex type="pcre2">(?i)^(?!.*(CMDRECORD|SHELL_CMD\b|Command is )).*(turned into UP|chang\S* (status |state )?to up|is now on-line|link status .{0,60} is up|linkUp|link up)</regex>
+    <description>Switch: port came up</description>
+    <group>cs_switch_port_up,</group>
+  </rule>
+
+</group>

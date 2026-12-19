@@ -1424,7 +1424,7 @@ describe("incident investigation", () => {
         snapshot: { at, sessions: { active: 1200, max: 2000000, per_second: 40 }, ha: { enabled: true, local: "active", peer: "passive", peer_connection: "up" },
           globalprotect: [{ user: "alice", from: "198.51.100.7", tunnel_ip: "10.8.0.2", since: "", computer: "LT-01" }], ipsec: [], management: { cpu: 12.5, memory: 40 },
           denied: { sessions: 3, sources: [{ value: "203.0.113.9", count: 3 }], source_countries: [], destinations: [], applications: [], rules: [] } } },
-      kpis: { alerts: 5, blocked: 2, critical: 1, high: 1, gp_failed: 4, gp_ok_after_fail: 1, config_changes: 1 },
+      kpis: { alerts: 5, blocked: 2, critical: 1, high: 1, gp_failed: 1, auth_failed: 3, gp_ok_after_fail: 1, config_changes: 1 },
       categories: [{ key: "ips", label: "IPS (exploits)", count: 1, allowed: 1 }],
       rules: [{ rule_id: "pan-ips-30001", description: "IPS: Exploit (alert)", level: 12, count: 1, blocked: 0, last: at }],
       sources: [{ ip: "203.0.113.9", count: 1, blocked: 0, last: at, listed_by: "Spamhaus DROP" }],
@@ -1439,7 +1439,41 @@ describe("incident investigation", () => {
     window.history.pushState({}, "", "/paloalto");
     render(<App />);
     expect(await screen.findByText(/PA-HQ \(PA-3220, PAN-OS 11\.1\.4\)/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Palo Alto summary")).toHaveTextContent("Failed GlobalProtect logins4");
+    expect(screen.getByLabelText("Palo Alto summary")).toHaveTextContent("Failed logins4");
     expect(screen.getByRole("region", { name: "Administrator activity" })).toHaveTextContent("netadmin");
     expect(screen.getByRole("region", { name: "Sources" })).toHaveTextContent("Spamhaus DROP");
-  });});
+  });
+
+  it("shows switch events per switch and the set-up note before any arrive", async () => {
+    const at = new Date(now).toISOString();
+    const ev = (id: number, kind: string, label: string, cls: string, device: string, extra: object = {}) =>
+      ({ id, ts: at, severity: "high", kind, label, class: cls, device, user: null, from: null, port: null, command: null, line: "raw line", ...extra });
+    let body: object = { hours: 24, receiving: false, truncated: false, kpis: { switches: 0, problems: 0, failed_logins: 0, changes: 0, port_down: 0 },
+      devices: [], kinds: [], problems: [], access: [], flapping: [] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/switches/summary": () => ({ status: 200, body }),
+    };
+    window.history.pushState({}, "", "/switches");
+    const first = render(<App />);
+    expect(await screen.findByText("No switch events received yet")).toBeInTheDocument();
+    first.unmount();
+    body = { hours: 24, receiving: true, truncated: false, kpis: { switches: 2, problems: 1, failed_logins: 2, changes: 1, port_down: 3 },
+      devices: [
+        { name: "ATH-SW-01", address: "172.16.40.9", vendor: "Huawei", last: at, events: 8, problems: 1, logins: 1, failed_logins: 1, changes: 1, port_down: 3 },
+        { name: "172.16.40.5", address: "172.16.40.5", vendor: "HP / Aruba", last: at, events: 1, problems: 0, logins: 0, failed_logins: 1, changes: 0, port_down: 0 }],
+      kinds: [{ key: "loop", label: "Loop or broadcast storm", class: "problem", count: 1 }],
+      problems: [ev(1, "loop", "Loop or broadcast storm", "problem", "ATH-SW-01", { port: "GigabitEthernet0/0/5" })],
+      access: [ev(2, "command", "Command entered", "access", "ATH-SW-01", { user: "netadmin", command: "undo shutdown" }),
+        ev(3, "login_fail", "Login failed", "access", "172.16.40.5", { user: "guest", from: "203.0.113.9" })],
+      flapping: [{ device: "ATH-SW-01", port: "GigabitEthernet0/0/12", count: 3 }] };
+    render(<App />);
+    expect(await screen.findByLabelText("Switches summary")).toHaveTextContent("Switches reporting2");
+    expect(screen.getByRole("region", { name: "Problems" })).toHaveTextContent("GigabitEthernet0/0/12 (3 times)");
+    const activity = screen.getByRole("region", { name: "Administrator activity" });
+    expect(activity).toHaveTextContent("guest");
+    await userEvent.click(within(screen.getByRole("region", { name: "Switch list" })).getByRole("button", { name: "ATH-SW-01" }));
+    expect(activity).toHaveTextContent("undo shutdown");
+    expect(activity).not.toHaveTextContent("guest");
+  });
+});

@@ -28,6 +28,7 @@ from .routers import (
     paloalto,
     reports,
     settings,
+    switches,
     system,
     validation,
     vulnerabilities,
@@ -88,6 +89,7 @@ def create_app() -> FastAPI:
     api.include_router(attacksurface.router)
     api.include_router(validation.router)
     api.include_router(paloalto.router)
+    api.include_router(switches.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app
