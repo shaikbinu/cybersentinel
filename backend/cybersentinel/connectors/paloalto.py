@@ -650,8 +650,9 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     tail = f" {msg}." if msg else ""
     seen = ", ".join(f"{k} {v}{'+' if v >= ROWS else ''}" for k, v in counts.items()) or "none"
     gap = f" Not offered by this PAN-OS (skipped): {', '.join(missing)}." if missing else ""
-    return (True, (f"Connected to {dev['hostname']} ({dev['model']}, PAN-OS {dev['version']}) read-only. Entries kept "
-                   f"in the last 24 hours: {seen}.{gap}{tail}"), {**extra, "device": dev})
+    return (True, (f"Connected to {dev['hostname']} ({dev['model']}, PAN-OS {dev['version']}) read-only. Log entries "
+                   f"read from the last 24 hours, before the severity setting is applied: {seen}.{gap}{tail}"),
+            {**extra, "device": dev})
 
 
 def main(argv: list[str]) -> int:

@@ -23,7 +23,7 @@ interface Device {
 }
 interface Summary {
   hours: number; device: Device;
-  kpis: { alerts: number; blocked: number; critical: number; high: number; gp_failed: number; gp_ok_after_fail: number; config_changes: number };
+  kpis: { alerts: number; blocked: number; critical: number; high: number; gp_failed: number; auth_failed: number; gp_ok_after_fail: number; config_changes: number };
   categories: { key: string; label: string; count: number; allowed: number }[];
   rules: { rule_id: string; description: string; level: number; count: number; blocked: number; last: string }[];
   sources: { ip: string; count: number; blocked: number; last: string; listed_by: string | null }[];
@@ -110,8 +110,8 @@ export function PaloAlto() {
               <span className="kpi-sub">{data.kpis.blocked} blocked by the firewall</span></div>
             <div className={`kpi${data.kpis.critical ? "" : " kpi-off"}`}><span className="kpi-label">Critical</span><span className="kpi-value">{data.kpis.critical}</span>
               <span className="kpi-sub">{data.kpis.high} high</span></div>
-            <div className={`kpi${data.kpis.gp_failed ? "" : " kpi-off"}`}><span className="kpi-label">Failed GlobalProtect logins</span><span className="kpi-value">{data.kpis.gp_failed}</span>
-              <span className="kpi-sub">{data.kpis.gp_ok_after_fail} succeeded after failures</span></div>
+            <div className={`kpi${data.kpis.gp_failed + data.kpis.auth_failed ? "" : " kpi-off"}`}><span className="kpi-label">Failed logins</span><span className="kpi-value">{data.kpis.gp_failed + data.kpis.auth_failed}</span>
+              <span className="kpi-sub">{data.kpis.auth_failed} to the firewall · {data.kpis.gp_failed} GlobalProtect · {data.kpis.gp_ok_after_fail} succeeded after failures</span></div>
             <div className={`kpi${data.kpis.config_changes ? "" : " kpi-off"}`}><span className="kpi-label">Configuration changes</span><span className="kpi-value">{data.kpis.config_changes}</span>
               <span className="kpi-sub">by administrators</span></div>
           </div>
@@ -149,13 +149,13 @@ export function PaloAlto() {
             )}
           </section>
 
-          <section className="card" aria-label="GlobalProtect">
-            <h2>GlobalProtect</h2>
+          <section className="card" aria-label="Logins">
+            <h2>Firewall and GlobalProtect logins</h2>
             <div className="grid-3">
               <List title="Failed logins from" rows={data.globalprotect.sources} empty="No failed logins." />
               <List title="Accounts tried" rows={data.globalprotect.users} empty="No failed logins." />
               <div>
-                <h3>Connected now</h3>
+                <h3>GlobalProtect users connected now</h3>
                 {s?.globalprotect && s.globalprotect.length ? (
                   <ul className="plain small">{s.globalprotect.slice(0, 15).map((u) => <li key={`${u.user}-${u.tunnel_ip}`}>{u.user} <span className="muted mono">{u.from}</span></li>)}</ul>
                 ) : <p className="muted small">Nobody, or not read yet.</p>}
