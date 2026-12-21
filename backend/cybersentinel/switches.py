@@ -19,6 +19,7 @@ from .models import Alert
 GROUP = "cybersentinel_switch"
 MIN_LEVEL = 3
 MAX_ROWS = 20000
+SYSTEM_USER = "_system_"   # Huawei's name for commands the switch runs itself (scheduled tasks, scripts)
 
 # Wazuh rule id -> (key, label, class). Classes: problem (needs a look), access (who did what), port (link state)
 KINDS: dict[str, tuple[str, str, str]] = {
@@ -125,6 +126,8 @@ def summary(db: Session, now: datetime, hours: int = 24) -> dict:
                                       "changes": 0, "port_down": 0})
         if d["vendor"] == "Switch":
             d["vendor"] = p["vendor"]
+        if key == "command" and p["user"] == SYSTEM_USER:
+            continue    # the switch's own scheduled task, not a person (Wazuh rule 119863 drops new ones)
         d["events"] += 1
         d["problems"] += cls == "problem"
         d["logins"] += key == "login"

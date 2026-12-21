@@ -22,6 +22,8 @@ LINES = {
     "hw_fail": (HW + "SHELL/4/LOGINFAILED(s)[13]:Failed to login. (Ip=203.0.113.9, UserName=admin, Times=3, AccessType=STELNET)", "119861"),
     "hw_cmd": (HW + 'SHELL/5/CMDRECORD(s)[14]:Recorded command information. (Task=vt0, Ip=172.16.30.99, VpnName=, User=netadmin, AuthenticationMethod="Local-user", Command="ip address 10.1.1.1 24")', "119864"),
     "hw_cmd_words": (HW + 'SHELL/5/CMDRECORD(s)[14]:Recorded command information. (Task=vt0, Ip=172.16.30.99, User=netadmin, Command="display mac-address flapping record")', "119864"),
+    "hw_cmd_system": ('Dec 21 2026 15:54:15 ATH-CORE-SW %%01SHELL/5/CMDRECORD(s)[48]:Recorded command information. (Task=CMRE, Ip=**, VpnName=, User=_system_, AuthenticationMethod="Null", Command="return")', None),
+    "hw_cmd_named_like_system": (HW + 'SHELL/5/CMDRECORD(s)[14]:Recorded command information. (Task=vt0, Ip=172.16.30.99, VpnName=, User=netadmin, AuthenticationMethod="Local-user", Command="local-user _system_ class manage")', "119864"),
     "hw_down": (HW + "IFPDT/4/IF_STATE(l)[15]:Interface GigabitEthernet0/0/12 has turned into DOWN state.", "119870"),
     "hw_up": (HW + "IFPDT/4/IF_STATE(l)[15]:Interface GigabitEthernet0/0/12 has turned into UP state.", "119871"),
     "hw_loop": (HW + "LBDT/4/PORTTRAP(t)[16]:OID 1.3.6.1.4.1 Loopback exists on interface GigabitEthernet0/0/5.", "119880"),
@@ -62,7 +64,14 @@ def _match(line: str) -> str | None:
     rules = _rules()
     parents = {r["id"] for r in rules if not r["parents"] and r["regex"] and r["regex"].search(line)}
     kids = [r for r in rules if r["regex"] and set(r["parents"]) & parents and r["regex"].search(line)]
-    return max(kids, key=lambda r: r["level"])["id"] if kids else None
+    if not kids:
+        return None
+    won = max(kids, key=lambda r: r["level"])
+    while True:                                                        # a matching child of the winner takes over
+        nxt = [r for r in rules if r["regex"] and won["id"] in r["parents"] and r["regex"].search(line)]
+        if not nxt:
+            return won["id"] if won["level"] > 0 else None             # level 0 = Wazuh stores nothing
+        won = min(nxt, key=lambda r: r["level"])
 
 
 def test_ruleset_is_well_formed_and_matches_the_module():
@@ -70,7 +79,7 @@ def test_ruleset_is_well_formed_and_matches_the_module():
     ids = [r["id"] for r in rules]
     assert len(ids) == len(set(ids)) and all(119850 <= int(i) <= 119899 for i in ids)
     assert all(r["no_log"] for r in rules if not r["parents"] and r["regex"] and r["level"] == 3 and int(r["id"]) < 119860)
-    stored = {r["id"] for r in rules if not r["no_log"]}
+    stored = {r["id"] for r in rules if not r["no_log"] and r["level"] > 0}
     assert stored == set(switches.KINDS)                               # every stored rule has a meaning on the page
     assert ET.fromstring(RULES.read_text(encoding="utf-8")).get("name") == f"{switches.GROUP},"  # noqa: S314
 
@@ -129,6 +138,9 @@ def test_page(client, login_as, db):
     rows = [wazuh.normalise(_hit(i, k, now - timedelta(minutes=i))) for i, k in enumerate(keys)]
     rows.append(wazuh.normalise(_hit(50, "pc_fail", now - timedelta(minutes=2), "172.16.40.5")))
     rows.append(wazuh.normalise(_hit(51, "hw_loop", now - timedelta(days=3))))       # outside the window
+    own = _hit(52, "hw_cmd", now)                                      # stored before rule 119863: hidden on the page
+    own["_source"]["full_log"] = LINES["hw_cmd_system"][0].replace("ATH-CORE-SW", "ATH-SW-01")
+    rows.append(wazuh.normalise(own))
     db.add_all([Alert(**r) for r in rows])
     db.commit()
     login_as(["soc_analyst"])
