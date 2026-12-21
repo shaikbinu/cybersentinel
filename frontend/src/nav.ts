@@ -67,6 +67,13 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
+    title: "Cloud",
+    items: [
+      { label: "Microsoft Azure", path: "/cloud/azure", icon: "globe", anyOf: ASSESS, live: true, about: "Defender for Cloud score, recommendations and alerts, with cost and savings per subscription" },
+      { label: "Oracle Cloud", path: "/cloud/oracle", icon: "globe", anyOf: ASSESS, live: true, about: "Cloud Guard score and problems, with cost and savings for the tenancy" },
+    ],
+  },
+  {
     title: "Governance",
     items: [
       { label: "Compliance", path: "/compliance", icon: "compliance", anyOf: ASSESS, live: true, about: "ISO 27001 controls and the evidence for them" },
