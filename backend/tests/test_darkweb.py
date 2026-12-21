@@ -112,7 +112,7 @@ def test_free_domain_summary_and_finding(db, client, login_as, monkeypatch):
 
 EMAIL_HIT = {"message": "This email address is associated with a computer that was infected by an info-stealer",
              "total_corporate_services": 5, "total_user_services": 200,
-             "stealers": [{"total_corporate_services": 5, "total_user_services": 200, "date_compromised": "2026-11-20T08:59:11.953Z",
+             "stealers": [{"total_corporate_services": 5, "total_user_services": 200, "date_compromised": (datetime.now(UTC) - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                            "computer_name": "PC-FIN-07", "operating_system": "Windows 10 (10.0.19045)", "malware_path": "C:\\\\Users\\\\x\\\\a.exe",
                            "antiviruses": ["Windows Defender"], "ip": "10.20.**.**", "top_passwords": ["a*****9"], "top_logins": ["d***@corp.example"]}]}
 
