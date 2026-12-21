@@ -15,6 +15,7 @@
     protection, hardware, account changes), 10 = act (loop or broadcast storm, many failed logins).
   - A line that records a command an administrator typed (Huawei CMDRECORD, Comware SHELL_CMD) is only ever a
     "command entered" record: the other rules skip it, so the words inside a command never raise a problem.
+  - Commands a Huawei switch runs itself (User=_system_: scheduled tasks, scripts) are dropped by rule 119863.
 -->
 <group name="cybersentinel_switch,">
 
@@ -146,6 +147,13 @@
     <regex type="pcre2">(?i)(CMDRECORD|SHELL_CMD\b|Recorded command information|Command is )</regex>
     <description>Switch: command entered by an administrator</description>
     <group>cs_switch_command,</group>
+  </rule>
+
+  <!-- Commands a Huawei switch runs itself (scheduled tasks and scripts, User=_system_) are not stored: level 0. -->
+  <rule id="119863" level="0">
+    <if_sid>119864</if_sid>
+    <regex type="pcre2">CMDRECORD.*\bUser=_system_[,)]</regex>
+    <description>Switch: command run by the switch itself (not stored)</description>
   </rule>
 
   <rule id="119882" level="3">
