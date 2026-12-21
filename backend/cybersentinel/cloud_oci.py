@@ -49,7 +49,7 @@ def pem(value: str) -> str:
         raise ValueError("the private key is protected with a passphrase: use an API key without one")
     m = _PEM.search(text)
     if not m:
-        raise ValueError("paste the whole private key file, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----")
+        raise ValueError("paste the whole private key file, from its BEGIN PRIVATE KEY line to its END PRIVATE KEY line")
     body = re.sub(r"\s+", "", m.group(2))
     if not re.fullmatch(r"[A-Za-z0-9+/=]{300,6000}", body):
         raise ValueError("the private key is not valid PEM text")
