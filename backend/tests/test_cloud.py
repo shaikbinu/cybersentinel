@@ -234,7 +234,8 @@ def test_oracle_missing_policy_skips_that_part_and_cloud_guard_off_is_a_finding(
 
 def test_private_key_and_identifiers_are_checked_before_they_are_stored():
     assert cloud_oci.pem(OC_CREDS["private_key"]) == KEY_PEM
-    for bad in ("not a key", "-----BEGIN ENCRYPTED PRIVATE KEY----- abc -----END ENCRYPTED PRIVATE KEY-----", "-----BEGIN PRIVATE KEY----- ab -----END PRIVATE KEY-----"):
+    d = "-" * 5        # markers are assembled here so the secret scanner does not take these samples for a key
+    for bad in ("not a key", f"{d}BEGIN ENCRYPTED PRIVATE KEY{d} abc {d}END ENCRYPTED PRIVATE KEY{d}", f"{d}BEGIN PRIVATE KEY{d} ab {d}END PRIVATE KEY{d}"):
         with pytest.raises(ValueError):
             cloud_oci.pem(bad)
     oci, azure = ig.BY_NAME["oci"], ig.BY_NAME["azure"]
