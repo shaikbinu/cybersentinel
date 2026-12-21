@@ -24,6 +24,7 @@ import { AttackSurface } from "./pages/AttackSurface";
 import { Validation } from "./pages/Validation";
 import { PaloAlto } from "./pages/PaloAlto";
 import { Switches } from "./pages/Switches";
+import { CloudAzure, CloudOracle } from "./pages/Cloud";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
 import { ComingSoon, NotFound } from "./pages/ComingSoon";
@@ -51,6 +52,8 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/compliance": Compliance,
   "/attack-surface": AttackSurface,
   "/validation": Validation,
+  "/cloud/azure": CloudAzure,
+  "/cloud/oracle": CloudOracle,
   "/identity": Identity,
   "/ai": AiAnalyst,
   "/integrations": Integrations,

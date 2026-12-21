@@ -222,8 +222,13 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, f"{f.label} must be between {lo} and {hi}")
         else:
             v = str(v).strip()
-            if len(v) > (1000 if f.key == "webhook_url" else 500) or any(c in v for c in "\r\n\0"):
+            if k.name == "oci" and f.key == "private_key":
+                v = _private_key(v)
+            limit = 1000 if f.key == "webhook_url" else 8000 if f.key == "private_key" else 500
+            if len(v) > limit or any(c in v for c in "\r\n\0"):
                 raise Problem(400, f"{f.label} is not valid")
+            if k.name in ("azure", "oci") and v:
+                v = _cloud_value(k.name, f, v)
             if k.name == "teams" and f.key == "webhook_url" and v:
                 from .. import notify
                 try:
@@ -273,6 +278,45 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, "Enter the account as user@domain or DOMAIN\\user")
         out[key] = v
     return out
+
+
+def _private_key(value: str) -> str:
+    """An OCI API private key as one line (the PEM is rebuilt when it is used). Checked before it is stored."""
+    from .. import cloud_oci
+    if len(value) > 12000:
+        raise Problem(400, "The private key is too long")
+    try:
+        cloud_oci.pem(value)
+    except ValueError as e:
+        raise Problem(400, str(e)[:1].upper() + str(e)[1:]) from None
+    return re.sub(r"\s+", " ", value)
+
+
+def _cloud_value(name: str, f: ig.Field, v: str) -> str:
+    """Identifiers of a cloud account: GUIDs for Azure; OCIDs, key fingerprint and region for Oracle Cloud."""
+    from .. import cloud_azure, cloud_oci
+    if name == "azure" and f.key in ("tenant_id", "client_id"):
+        v = v.lower()
+        if not cloud_azure.GUID.match(v):
+            raise Problem(400, f"The {f.label} is a GUID, for example 0a1b2c3d-1111-2222-3333-444455556666")
+    if name == "azure" and f.key == "subscriptions":
+        parts = [x.strip().lower() for x in v.split(",") if x.strip()]
+        if len(parts) > cloud_azure.MAX_SUBS or not all(cloud_azure.GUID.match(x) for x in parts):
+            raise Problem(400, f"Enter at most {cloud_azure.MAX_SUBS} subscription IDs (GUIDs), comma-separated")
+        v = ", ".join(parts)
+    if name == "oci" and f.key in ("tenancy", "user"):
+        m = cloud_oci.OCID.match(v)
+        if not m or m.group(1) != f.key:
+            raise Problem(400, f"The {f.label} starts with ocid1.{f.key}.")
+    if name == "oci" and f.key == "fingerprint":
+        v = v.lower()
+        if not cloud_oci.FINGERPRINT.match(v):
+            raise Problem(400, "The fingerprint is 16 pairs of hexadecimal digits separated by colons")
+    if name == "oci" and f.key in ("region", "cloudguard_region"):
+        v = v.lower()
+        if not cloud_oci.REGION.match(v):
+            raise Problem(400, "Enter the region identifier, for example me-dubai-1")
+    return v
 
 
 def _org_addresses(value: str) -> str:

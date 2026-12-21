@@ -1476,4 +1476,43 @@ describe("incident investigation", () => {
     expect(activity).toHaveTextContent("undo shutdown");
     expect(activity).not.toHaveTextContent("guest");
   });
+
+  it("shows a cloud account's score, alerts, cost and savings, and the set-up note before it is added", async () => {
+    const at = new Date(now).toISOString();
+    let body: object = { provider: "azure", label: "Microsoft Azure", configured: false };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/cloud/azure/summary": () => ({ status: 200, body }),
+      "GET /api/v1/cloud/oracle/summary": () => ({ status: 200, body: { provider: "oci", label: "Oracle Cloud", configured: false } }),
+    };
+    window.history.pushState({}, "", "/cloud/azure");
+    const first = render(<App />);
+    expect(await screen.findByText(/Not set up yet/)).toBeInTheDocument();
+    first.unmount();
+    body = { provider: "azure", label: "Microsoft Azure", configured: true, enabled: true, last_success: at, last_error: null,
+      history: [{ d: "2026-12-01", p: 60 }, { d: "2026-12-21", p: 62.5 }],
+      snapshot: { provider: "azure", checked_at: at, stale: ["cost"], missing: ["cost this month (Production): Azure rate limit (429): the next check tries again"],
+        accounts: [{ id: "0a1b2c3d-1111-2222-3333-444455556666", name: "Production", state: "Enabled" }],
+        score: { percent: 62.5, label: null, current: 25, max: 40 },
+        controls: [{ name: "Enable MFA", current: 0, max: 10, unhealthy: 4 }],
+        recommendations: [{ name: "MFA should be enabled on accounts with owner permissions", severity: "high", resources: 4, accounts: ["Production"] },
+          { name: "Storage accounts should restrict network access", severity: "medium", resources: 2, accounts: ["Production"] }],
+        rec_counts: { high: 1, medium: 1 },
+        plans: [{ account: "Production", name: "Servers", on: false, tier: "Free" }, { account: "Production", name: "Storage", on: true, tier: "Standard" }],
+        alerts: [{ id: "a1", title: "Suspicious authentication activity", severity: "high", status: "active", time: at, resource: "vm-web-01", account: "Production", url: null, description: "Many failed sign-ins followed by a success." }],
+        cost: { currency: "USD", month_to_date: 640, last_month: 900, by_service: [{ name: "Virtual Machines", amount: 400 }, { name: "Storage", amount: 240 }] },
+        savings: [{ title: "Right-size or shut down underutilized virtual machines", impact: "high", resource: "vm-test-02", account: "Production", saving: 480, currency: "USD", period: "year" }] } };
+    render(<App />);
+    const kpis = await screen.findByLabelText("Microsoft Azure summary");
+    expect(kpis).toHaveTextContent("Secure score62.5%");
+    expect(kpis).toHaveTextContent("+2.5 since 2026-12-01");
+    expect(kpis).toHaveTextContent("Active alerts1");
+    expect(kpis).toHaveTextContent("Open recommendations2");
+    expect(screen.getByRole("table", { name: "Microsoft Azure alerts" })).toHaveTextContent("Suspicious authentication activity");
+    expect(screen.getByRole("table", { name: "Microsoft Azure recommendations" })).toHaveTextContent("MFA should be enabled");
+    expect(screen.getByRole("region", { name: "Defender plans" })).toHaveTextContent("Servers: off");
+    expect(screen.getByRole("table", { name: "Cost by service" })).toHaveTextContent("Virtual Machines");
+    expect(screen.getByRole("table", { name: "Savings" })).toHaveTextContent("vm-test-02");
+    expect(screen.getByRole("region", { name: "Parts not read" })).toHaveTextContent("Showing the previous values for: cost");
+  });
 });

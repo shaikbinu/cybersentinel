@@ -232,6 +232,56 @@ CATALOGUE: tuple[Kind, ...] = (
          worker="cs-intel", addable=True, hosts=("crt.sh", "cloudflare-dns.com"), feed=True,
          notes=("Reads certificate-transparency logs at crt.sh (sent: your domain names) and resolves each name found "
                 "through DNS over HTTPS at Cloudflare (sent: the names). Your own hosts are never contacted.",)),
+    Kind("azure", "Microsoft Azure", "Cloud security",
+         "Defender for Cloud secure score, open recommendations, Defender plans and security alerts, with cost by "
+         "service and Azure Advisor savings, for every subscription the app can see. Read-only, on the Microsoft Azure page.",
+         True,
+         (Field("tenant_id", "Tenant ID", help="Entra admin center, Overview: Tenant ID (a GUID)."),
+          Field("client_id", "Application (client) ID",
+                help="The app registration's Application (client) ID. You can reuse the app registered for Microsoft 365."),
+          Field("client_secret", "Client secret", secret=True, kind="password",
+                help="The app, Certificates & secrets, New client secret: copy the Value (shown once). Make a separate "
+                     "secret for this card and note its expiry date."),
+          Field("subscriptions", "Subscription IDs (optional)", required=False,
+                help="Comma-separated subscription IDs to limit the checks to. Empty: every subscription the app can see."),
+          _interval(360)),
+         worker="cs-intel", addable=True, hosts=("login.microsoftonline.com", "management.azure.com"), feed=True,
+         notes=("Give the app three built-in roles on each subscription (Subscriptions, Access control (IAM), Add role "
+                "assignment), or once on a management group above them: Reader, Security Reader and Cost Management "
+                "Reader. All three are read-only.",
+                "Read-only: nothing is created, changed or deleted in Azure. A part whose role is missing is skipped and "
+                "named on the page; the rest still shows.",
+                "Secure score, recommendations and alerts come from Defender for Cloud. Its free tier gives the score "
+                "and recommendations; security alerts need a paid Defender plan on the subscription.",
+                "Requests go through the egress proxy to login.microsoftonline.com and management.azure.com only, after "
+                "approval under Internet access.")),
+    Kind("oci", "Oracle Cloud (OCI)", "Cloud security",
+         "Cloud Guard security score and problems, cost by service and Cloud Advisor savings for an Oracle Cloud "
+         "tenancy. Read-only, on the Oracle Cloud page.", True,
+         (Field("tenancy", "Tenancy OCID", help="Oracle Cloud console, profile menu, Tenancy: OCID (starts ocid1.tenancy)."),
+          Field("user", "User OCID", help="The read-only user created for this: Identity, Users, the user: OCID "
+                                          "(starts ocid1.user)."),
+          Field("fingerprint", "API key fingerprint", help="The user, API keys, Add API key: the fingerprint shown after "
+                                                           "adding the key (aa:bb:cc:…)."),
+          Field("private_key", "API private key", secret=True, kind="password",
+                help="The private key file downloaded when the API key was added. Paste the whole file, including the "
+                     "BEGIN and END lines. It must have no passphrase."),
+          Field("region", "Home region", help="The tenancy's home region identifier, for example me-dubai-1, "
+                                              "me-abudhabi-1 or eu-frankfurt-1."),
+          Field("cloudguard_region", "Cloud Guard reporting region (optional)", required=False,
+                help="Only if Cloud Guard reports in another region than the home region."),
+          _interval(360)),
+         worker="cs-intel", addable=True, feed=True,
+         notes=("Create a group for the user and add this policy in the root compartment, all read-only: "
+                "Allow group <group> to inspect tenancies in tenancy; "
+                "Allow group <group> to read cloud-guard-family in tenancy; "
+                "Allow group <group> to read usage-report in tenancy; "
+                "Allow group <group> to read optimizer-api-family in tenancy.",
+                "Read-only: nothing is created, changed or deleted in Oracle Cloud. A part whose policy is missing is "
+                "skipped and named on the page; the rest still shows.",
+                "Cloud Guard is free and must be enabled in the tenancy for the score and problems.",
+                "Requests go through the egress proxy to four Oracle hosts of your region only (identity, "
+                "cloudguard-cp-api, usageapi and optimizer), after approval under Internet access.")),
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
@@ -463,6 +513,9 @@ def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
         key = "console_url" if kind.name == "sentinelone" else "url"
         host = (urllib.parse.urlsplit(str(values.get(key) or "")).hostname or "").lower()
         return (host,) if host else ()
+    if kind.name == "oci":
+        from . import cloud_oci
+        return cloud_oci.hosts(values)
     return kind.hosts
 
 

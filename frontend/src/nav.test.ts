@@ -5,7 +5,7 @@ const labels = (perms: string[]) => visibleNav(perms).flatMap((g) => g.items.map
 
 describe("navigation", () => {
   it("covers every area from the design, grouped by SOC function", () => {
-    expect(NAV.map((g) => g.title)).toEqual(["Operations", "Threat", "Identity", "Exposure", "Governance", "Administration"]);
+    expect(NAV.map((g) => g.title)).toEqual(["Operations", "Threat", "Identity", "Exposure", "Cloud", "Governance", "Administration"]);
     const all = ALL_ITEMS.map((i) => i.label);
     for (const area of ["Overview", "Alerts", "Incidents", "AI Analyst", "Threat Hunting", "Active Directory",
       "Password Audit", "M365 Security", "Network Security", "Endpoint Security", "Vulnerabilities", "Attack Surface",
