@@ -200,16 +200,20 @@ def _cost(http, sign, home: str, tenancy: str, now: datetime) -> dict:
                        "granularity": "DAILY", "queryType": "COST", "groupBy": ["service"]}).encode()
     doc, _ = _call(http, sign, "POST", f"https://usageapi.{home}.oci.oraclecloud.com/20200107/usage", body)
     by: Counter = Counter()
+    days: Counter = Counter()
     last, currency = 0.0, None
     for x in _items(doc):
         amount = _num(x.get("computedAmount"))
         currency = currency or clean(x.get("currency"), 3).upper() or None
+        if re.fullmatch(r"\d{4}-\d\d-\d\d", str(x.get("timeUsageStarted") or "")[:10]):
+            days[str(x["timeUsageStarted"])[:10]] += amount
         if str(x.get("timeUsageStarted") or "")[:7] == this.strftime("%Y-%m"):
             by[clean(x.get("service"), 80) or "Other"] += amount
         else:
             last += amount
     return {"currency": currency, "month_to_date": round(sum(by.values()), 2), "last_month": round(last, 2),
-            "by_service": [{"name": n, "amount": round(v, 2)} for n, v in by.most_common(12) if v > 0]}
+            "by_service": [{"name": n, "amount": round(v, 2)} for n, v in by.most_common(12) if v > 0],
+            "daily": [{"d": d, "amount": round(v, 2)} for d, v in sorted(days.items())][-62:]}
 
 
 def _savings(http, sign, home: str, q: str) -> list[dict]:
@@ -221,7 +225,7 @@ def _savings(http, sign, home: str, q: str) -> list[dict]:
         n = sum(int(_num(c.get("count"))) for c in x.get("resourceCounts") or []
                 if isinstance(c, dict) and str(c.get("status")).upper() == "PENDING")
         out.append({"title": clean(x.get("name"), 200) or "Recommendation", "impact": clean(x.get("importance"), 10).lower() or None,
-                    "resource": f"{n} resource(s)" if n else None, "account": None,
+                    "resource": f"{n} resource(s)" if n else None, "detail": None, "account": None,
                     "saving": _num(x.get("estimatedCostSaving")) or None, "currency": None, "period": "month"})
     return sorted(out, key=lambda a: -(a["saving"] or 0))[:30]
 

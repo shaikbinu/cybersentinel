@@ -14,8 +14,8 @@ The two collectors (cloud_azure, cloud_oci) return the same shape, so one page a
     recommendations   [{name, severity, resources, accounts}]     open, worst first
     plans             [{account, name, on, tier}]                 protection switched on or off
     alerts            [{id, title, severity, status, time, resource, account, url, description}]
-    cost              {currency, month_to_date, last_month, by_service: [{name, amount}]}
-    savings           [{title, impact, resource, saving, currency, period}]
+    cost              {currency, month_to_date, last_month, by_service: [{name, amount}], daily: [{d, amount}]}
+    savings           [{title, impact, resource, detail, saving, currency, period}]
     missing           ["part (account): why"]                     parts that could not be read this time
 
 A part is None when it could not be read for any account; the last good value is then kept and named in `stale`.

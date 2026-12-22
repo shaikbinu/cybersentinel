@@ -66,12 +66,20 @@ def azure_http(calls: list, deny: tuple = (), login: int = 200):
             return _j({"value": [alert("a1", "Active", 1), alert("a2", "Resolved", 1), alert("a3", "Active", 60)]})
         if u.path.endswith("/Microsoft.CostManagement/query"):
             assert method == "POST"
-            rows = [[400.0, "Virtual Machines", "USD"], [240.0, "Storage", "USD"]] if json.loads(body)["timeframe"] == "MonthToDate" else [[900.0, "Virtual Machines", "USD"]]
-            return _j({"properties": {"columns": [{"name": "Cost"}, {"name": "ServiceName"}, {"name": "Currency"}], "rows": rows}})
+            q = json.loads(body)
+            if q["timeframe"] == "MonthToDate":
+                return _j({"properties": {"columns": [{"name": "Cost"}, {"name": "ServiceName"}, {"name": "Currency"}],
+                                          "rows": [[400.0, "Virtual Machines", "USD"], [240.0, "Storage", "USD"]]}})
+            # last month and the days are asked with explicit dates ("TheLastMonth" is refused for some subscription types)
+            assert q["timeframe"] == "Custom" and q["timePeriod"]["from"] == "2026-11-01T00:00:00+00:00" and q["dataset"]["granularity"] == "Daily"
+            return _j({"properties": {"columns": [{"name": "Cost"}, {"name": "UsageDate"}, {"name": "Currency"}],
+                                      "rows": [[500.0, 20261110, "USD"], [400.0, 20261120, "USD"], [300.0, 20261201, "USD"], [340.0, "2026-12-02T00:00:00", "USD"]]}})
         if u.path.endswith("/Microsoft.Advisor/recommendations"):
             return _j({"value": [
                 {"properties": {"category": "Cost", "impact": "High", "impactedValue": "vm-test-02", "shortDescription": {"problem": "Right-size or shut down underutilized virtual machines"},
-                                "extendedProperties": {"annualSavingsAmount": "480", "savingsCurrency": "USD"}}},
+                                "extendedProperties": {"annualSavingsAmount": "480", "savingsCurrency": "USD", "displaySKU": "Standard_D2s_v3", "location": "uaenorth", "term": "P3Y", "displayQty": "2"}}},
+                {"properties": {"category": "Cost", "impact": "High", "impactedValue": S1, "shortDescription": {"problem": "Consider virtual machine reserved instance"},
+                                "extendedProperties": {"annualSavingsAmount": "120", "savingsCurrency": "USD"}}},
                 {"properties": {"category": "Security", "impact": "Medium", "impactedValue": "kv-1", "shortDescription": {"problem": "Enable soft delete"}}}]})
         raise AssertionError(f"unexpected request {method} {url}")
     return http
@@ -89,9 +97,13 @@ def test_azure_snapshot_reads_only_the_enabled_subscription():
                              {"account": "Production", "name": "Storage", "on": True, "tier": "Standard (DefenderForStorageV2)"}]
     assert [a["id"] for a in snap["alerts"]] == ["a1"] and snap["alerts"][0]["url"].startswith("https://portal.azure.com/")
     assert snap["cost"] == {"currency": "USD", "month_to_date": 640.0, "last_month": 900.0,
-                            "by_service": [{"name": "Virtual Machines", "amount": 400.0}, {"name": "Storage", "amount": 240.0}]}
-    assert [(s["resource"], s["saving"], s["period"]) for s in snap["savings"]] == [("vm-test-02", 480.0, "year")]
-    assert snap["advisor_counts"] == {"Cost": 1, "Security": 1} and snap["missing"] == []
+                            "by_service": [{"name": "Virtual Machines", "amount": 400.0}, {"name": "Storage", "amount": 240.0}],
+                            "daily": [{"d": "2026-11-10", "amount": 500.0}, {"d": "2026-11-20", "amount": 400.0},
+                                      {"d": "2026-12-01", "amount": 300.0}, {"d": "2026-12-02", "amount": 340.0}]}
+    # a saving whose "resource" is only the subscription ID shows no resource; size, region and term become the detail
+    assert [(s["resource"], s["detail"], s["saving"], s["period"]) for s in snap["savings"]] == [
+        ("vm-test-02", "Standard_D2s_v3, uaenorth, 3-year term, quantity 2", 480.0, "year"), (None, None, 120.0, "year")]
+    assert snap["advisor_counts"] == {"Cost": 2, "Security": 1} and snap["missing"] == []
     # read-only: only the sign-in and Resource Manager hosts; the only POSTs are the token and the cost queries
     assert {c[1] for c in calls} == set(cloud_azure.HOSTS)
     assert {c[2].rsplit("/", 1)[-1] for c in calls if c[0] == "POST"} == {"token", "query"}
@@ -209,7 +221,9 @@ def test_oracle_snapshot_with_signed_requests():
     assert [(r["name"], r["severity"], r["resources"]) for r in snap["recommendations"]] == [("Bucket is public", "critical", 2), ("Vcn has no flow logs", "low", 1)]
     assert snap["plans"] == [{"account": "acme", "name": "Cloud Guard", "on": True, "tier": "me-dubai-1"}]
     assert snap["cost"] == {"currency": "USD", "month_to_date": 90.0, "last_month": 200.0,
-                            "by_service": [{"name": "Compute", "amount": 80.0}, {"name": "Object Storage", "amount": 10.0}]}
+                            "by_service": [{"name": "Compute", "amount": 80.0}, {"name": "Object Storage", "amount": 10.0}],
+                            "daily": [{"d": "2026-11-10", "amount": 200.0}, {"d": "2026-12-03", "amount": 60.0},
+                                      {"d": "2026-12-04", "amount": 30.0}, {"d": "2026-12-05", "amount": 0.0}]}
     assert [(s["title"][:8], s["saving"], s["resource"], s["period"]) for s in snap["savings"]] == [("Downsize", 35.5, "3 resource(s)", "month")]
     assert snap["missing"] == []
     assert {c[1] for c in calls} == set(cloud_oci.hosts(OC))

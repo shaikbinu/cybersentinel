@@ -1500,19 +1500,33 @@ describe("incident investigation", () => {
         rec_counts: { high: 1, medium: 1 },
         plans: [{ account: "Production", name: "Servers", on: false, tier: "Free" }, { account: "Production", name: "Storage", on: true, tier: "Standard" }],
         alerts: [{ id: "a1", title: "Suspicious authentication activity", severity: "high", status: "active", time: at, resource: "vm-web-01", account: "Production", url: null, description: "Many failed sign-ins followed by a success." }],
-        cost: { currency: "USD", month_to_date: 640, last_month: 900, by_service: [{ name: "Virtual Machines", amount: 400 }, { name: "Storage", amount: 240 }] },
-        savings: [{ title: "Right-size or shut down underutilized virtual machines", impact: "high", resource: "vm-test-02", account: "Production", saving: 480, currency: "USD", period: "year" }] } };
+        cost: { currency: "USD", month_to_date: 640, last_month: 900, by_service: [{ name: "Virtual Machines", amount: 400 }, { name: "Storage", amount: 240 }],
+          daily: [{ d: "2026-11-30", amount: 30 }, { d: "2026-12-01", amount: 40 }] },
+        savings: [{ title: "Right-size or shut down underutilized virtual machines", impact: "high", resource: "vm-test-02", detail: null, account: "Production", saving: 480, currency: "USD", period: "year" },
+          { title: "Consider virtual machine reserved instance", impact: "high", resource: null, detail: "Standard_D2s_v3, uaenorth, 3-year term", account: "Production", saving: 120, currency: "USD", period: "year" }] } };
     render(<App />);
-    const kpis = await screen.findByLabelText("Microsoft Azure summary");
-    expect(kpis).toHaveTextContent("Secure score62.5%");
-    expect(kpis).toHaveTextContent("+2.5 since 2026-12-01");
-    expect(kpis).toHaveTextContent("Active alerts1");
-    expect(kpis).toHaveTextContent("Open recommendations2");
+    const hero = await screen.findByLabelText("Microsoft Azure summary");
+    expect(hero).toHaveTextContent(/Secure score\s*62\.5%/);
+    expect(hero).toHaveTextContent("25 of 40 points");
+    expect(hero).toHaveTextContent("+2.5 since 2026-12-01");
+    expect(hero).toHaveTextContent(/1\s*Active alerts/);
+    expect(hero).toHaveTextContent(/1\s*High-severity fixes\s*2 open in total/);
+    expect(hero).toHaveTextContent(/1\s*Protection off/);
+    expect(hero).toHaveTextContent("$640.00");
+    expect(hero).toHaveTextContent("Save up to $600.00 a year");
     expect(screen.getByRole("table", { name: "Microsoft Azure alerts" })).toHaveTextContent("Suspicious authentication activity");
-    expect(screen.getByRole("table", { name: "Microsoft Azure recommendations" })).toHaveTextContent("MFA should be enabled");
+    expect(screen.getByRole("region", { name: "Biggest score gains" })).toHaveTextContent(/Enable MFA\s*\+10 pts/);
     expect(screen.getByRole("region", { name: "Defender plans" })).toHaveTextContent("Servers: off");
-    expect(screen.getByRole("table", { name: "Cost by service" })).toHaveTextContent("Virtual Machines");
-    expect(screen.getByRole("table", { name: "Savings" })).toHaveTextContent("vm-test-02");
+    const recs = screen.getByRole("table", { name: "Microsoft Azure recommendations" });
+    expect(recs).toHaveTextContent("Storage accounts should restrict network access");
+    await userEvent.click(screen.getByRole("button", { name: "high 1" }));
+    expect(recs).toHaveTextContent("MFA should be enabled");
+    expect(recs).not.toHaveTextContent("Storage accounts should restrict network access");
+    expect(screen.getByRole("img", { name: "Cost per day, this month and last month" })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Cost by service list" })).toHaveTextContent(/Virtual Machines\s*63%\s*\$400\.00/);
+    const savings = screen.getByRole("list", { name: "Savings" });
+    expect(savings).toHaveTextContent("vm-test-02, high impact");
+    expect(savings).toHaveTextContent("Standard_D2s_v3, uaenorth, 3-year term");
     expect(screen.getByRole("region", { name: "Parts not read" })).toHaveTextContent("Showing the previous values for: cost");
   });
 });
