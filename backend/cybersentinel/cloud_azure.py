@@ -23,7 +23,7 @@ from .feeds import clean
 ARM = "https://management.azure.com"
 LOGIN = "https://login.microsoftonline.com"
 SCOPE = "https://management.azure.com/.default"
-HOSTS = ("login.microsoftonline.com", "management.azure.com")
+HOSTS = ("login.microsoftonline.com", "management.azure.com", "graph.microsoft.com")   # Graph: sign-in attacks (optional)
 GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MAX_SUBS = 25
 ALERT_DAYS = 30
@@ -65,13 +65,13 @@ def _when(v) -> datetime | None:
     return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
 
 
-def token(creds: dict, st: dict, http) -> str:
+def token(creds: dict, st: dict, http, scope: str = SCOPE) -> str:
     tenant, client = str(st.get("tenant_id") or "").lower(), str(st.get("client_id") or "").lower()
     secret = creds.get("client_secret") or ""
     if not (GUID.match(tenant) and GUID.match(client) and secret):
         raise providers.ServiceError("enter the tenant ID, the application (client) ID and the client secret")
     body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": client, "client_secret": secret,
-                                   "scope": SCOPE}).encode()
+                                   "scope": scope}).encode()
     status, data = http("POST", f"{LOGIN}/{tenant}/oauth2/v2.0/token",
                         headers={"Content-Type": "application/x-www-form-urlencoded"}, body=body)
     doc = _doc(data)
@@ -87,7 +87,12 @@ def _call(http, tok: str, method: str, url: str, body: bytes | None = None) -> d
     headers = {"Authorization": f"Bearer {tok}"}
     if body is not None:
         headers["Content-Type"] = "application/json"
-    status, data = http(method, url, headers=headers, body=body)
+    try:
+        status, data = http(method, url, headers=headers, body=body)
+    except providers.ServiceError as e:
+        if "size limit" in str(e):          # one oversized list skips its own part, not the whole check
+            raise Skip("the answer was larger than the size limit") from None
+        raise
     doc = _doc(data)
     if status == 200:
         return doc
@@ -269,6 +274,7 @@ def _advisor(http, tok: str, base: str) -> list[dict]:
 # -- All subscriptions --------------------------------------------------------------------------------------------------
 
 def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> dict:
+    from . import cloud_azure_soc as soc
     http = http or providers.http
     now = now or datetime.now(UTC)
     tok = token(creds, st, http)
@@ -297,6 +303,9 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
     by_service: Counter = Counter()
     daily: Counter = Counter()
     currency = None
+    net: dict = {"exposed": [], "rules": [], "nsgs": 0, "public": 0}
+    pol: dict = {"resources": 0, "policies": 0, "assignments": [], "standards": []}
+    events: list[dict] = []
     for s in active:
         base = f"/subscriptions/{s['id']}/providers"
         score = part("score", "secure score", s, _score, base)
@@ -324,6 +333,26 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
                 last += before[0]
                 daily.update(before[1])
         advice += [{**a, "account": s["name"]} for a in part("savings", "Advisor", s, _advisor, base) or []]
+        n = part("network", "network rules", s, soc.network, base, s["name"])
+        if n:
+            net["exposed"] += n["exposed"]
+            net["rules"] += n["rules"]
+            net["nsgs"] += n["nsgs"]
+            net["public"] += n["public"]
+        p = part("policy", "Azure Policy", s, soc.policy, base, s["name"])
+        if p:
+            pol["resources"] += p["resources"]
+            pol["policies"] += p["policies"]
+            pol["assignments"] += p["assignments"]
+        pol["standards"] += part("standards", "regulatory compliance", s, soc.standards, base, s["name"]) or []
+        events += part("activity", "activity log", s, soc.activity, base, s["name"], now) or []
+    try:        # optional: a tenant without the permission or the licence is told so on the page, not as an error
+        signins = soc.signins(creds, st, http, now)
+    except Skip as e:
+        missing.append(f"sign-in attacks (Entra ID): {e}")
+        signins = None
+    except providers.ServiceError as e:         # Microsoft Graph not reachable (not approved on the egress proxy yet)
+        signins = {"available": False, "why": clean(str(e), 300), "failed": 0, "users": 0, "attacks": []}
 
     rec_rows = sorted(({**r, "accounts": sorted(r["accounts"])} for r in recs.values()),
                       key=lambda r: (-RANK[r["severity"]], -r["resources"], r["name"]))
@@ -348,6 +377,13 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
                       "saving": a["saving"], "currency": a["currency"], "period": "year"} for a in saving_rows[:30]]
                     if got["savings"] else None),
         "advisor_counts": dict(Counter(a["category"] for a in advice)),
+        "network": ({**net, "exposed": net["exposed"][:100], "rules": sorted(net["rules"], key=lambda r: -r["attached"])[:100]}
+                    if got["network"] else None),
+        "policy": ({**pol, "assignments": sorted(pol["assignments"], key=lambda a: -a["resources"])[:20], "standards": pol["standards"][:30]}
+                   if got["policy"] or got["standards"] else None),
+        "activity": (sorted(sorted(events, key=lambda e: e["time"], reverse=True), key=lambda e: -RANK[e["severity"]])[:100]
+                     if got["activity"] else None),
+        "signins": signins,
         "missing": missing[:40],
     }
 

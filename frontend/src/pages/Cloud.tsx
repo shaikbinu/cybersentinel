@@ -19,10 +19,23 @@ interface CloudAlert { id: string; title: string; severity: string; status: stri
 interface Day { d: string; amount: number }
 interface Cost { currency: string | null; month_to_date: number; last_month: number | null; by_service: { name: string; amount: number }[]; daily?: Day[] | null }
 interface Saving { title: string; impact: string | null; resource: string | null; detail?: string | null; account: string | null; saving: number | null; currency: string | null; period: string }
+// Checks that need no paid plan (Azure): absent from a snapshot taken before they existed, and from Oracle Cloud.
+interface Exposed { vm: string; ip: string; ports: string[]; account: string }
+interface OpenRule { nsg: string; rule: string; ports: string[]; account: string; attached: number }
+interface Network { exposed: Exposed[]; rules: OpenRule[]; nsgs: number; public: number }
+interface Policy {
+  resources: number; policies: number;
+  assignments: { name: string; resources: number; policies: number; account: string }[];
+  standards: { name: string; state: string; passed: number; failed: number; account: string }[];
+}
+interface Activity { time: string; what: string; severity: string; caller: string; ip: string | null; resource: string | null; account: string }
+interface Attack { kind: string; severity: string; subject: string; time: string; count: number; title: string; detail: string }
+interface Signins { available: boolean; why: string | null; failed: number; users: number; attacks: Attack[] }
 interface Snapshot {
   accounts: Account[]; score: Score | null; controls: Control[] | null; recommendations: Rec[] | null;
   plans: Plan[] | null; alerts: CloudAlert[] | null; cost: Cost | null;
   savings: Saving[] | null; missing: string[]; stale: string[]; checked_at: string;
+  network?: Network | null; policy?: Policy | null; activity?: Activity[] | null; signins?: Signins | null;
 }
 interface Summary {
   provider: string; label: string; configured: boolean; enabled?: boolean; last_success?: string | null;
@@ -36,8 +49,8 @@ interface Words {
 
 const AZURE: Words = {
   path: "azure", title: "Microsoft Azure", integration: "Microsoft Azure",
-  intro: "Defender for Cloud and cost data of your Azure subscriptions, read every few hours with a read-only app. Nothing is changed in Azure.",
-  setup: "Give the app the roles Reader, Security Reader and Cost Management Reader on each subscription, then approve its internet access (login.microsoftonline.com and management.azure.com).",
+  intro: "Internet exposure, risky changes, sign-in attacks, Defender for Cloud and cost of your Azure subscriptions, read every few hours with a read-only app. Nothing is changed in Azure.",
+  setup: "Give the app the roles Reader, Security Reader and Cost Management Reader on each subscription, then approve its internet access (login.microsoftonline.com, management.azure.com and graph.microsoft.com).",
   account: "Subscription", score: "Secure score", alerts: "Security alerts",
   alertsEmpty: "Alerts need a paid Defender plan on the subscription.",
   recs: "Defender for Cloud recommendations", plans: "Defender plans", savings: "Azure Advisor savings", savingPeriod: "a year",
@@ -147,6 +160,17 @@ function CloudPage({ w }: { w: Words }) {
   const maxRes = Math.max(1, ...recs.map((r) => r.resources));
   const planAccounts = [...new Set(plans.map((p) => p.account))];
 
+  // threats and exposure
+  const net = s?.network;
+  const exposed = net?.exposed ?? [];
+  const sign = s?.signins;
+  const attacks = sign?.attacks ?? [];
+  const activity = s?.activity ?? [];
+  const risky = activity.filter((e) => e.severity === "high" || e.severity === "medium");
+  const pol = s?.policy;
+  const maxPolicy = Math.max(1, ...(pol?.assignments ?? []).map((a) => a.resources));
+  const threat = alerts.length + high.length + exposed.length + attacks.length > 0;
+
   // cost
   const month = (s?.checked_at ?? "").slice(0, 7);
   const days = cost?.daily ?? [];
@@ -201,9 +225,12 @@ function CloudPage({ w }: { w: Words }) {
               </div>
             </section>
 
-            <section className={`cl-panel ${alerts.length || high.length ? "tone-bad" : off.length ? "tone-warn" : "tone-good"}`} aria-label="Security highlights">
+            <section className={`cl-panel ${threat ? "tone-bad" : off.length || risky.length ? "tone-warn" : "tone-good"}`} aria-label="Security highlights">
               <h2>Security highlights</h2>
               <div className="cl-stats">
+                {net && <div className={`cl-stat ${exposed.length ? "tone-bad" : "tone-good"}`}><strong>{exposed.length}</strong><span>Open to the internet</span><small>of {net.public} public machine(s)</small></div>}
+                {sign?.available && <div className={`cl-stat ${attacks.length ? "tone-bad" : "tone-good"}`}><strong>{attacks.length}</strong><span>Sign-in attacks</span><small>last 24 hours</small></div>}
+                {s.activity && <div className={`cl-stat ${risky.length ? "tone-warn" : "tone-good"}`}><strong>{risky.length}</strong><span>Changes to review</span><small>last 48 hours</small></div>}
                 <div className={`cl-stat ${alerts.length ? "tone-bad" : "tone-good"}`}><strong>{alerts.length}</strong><span>Active alerts</span><small>{highAlerts} high</small></div>
                 <div className={`cl-stat ${high.length ? "tone-bad" : "tone-good"}`}><strong>{high.length}</strong><span>High-severity fixes</span><small>{recs.length} open in total</small></div>
                 <div className={`cl-stat ${off.length ? "tone-warn" : "tone-good"}`}><strong>{off.length}</strong><span>Protection off</span><small>of {plans.length} plan(s)</small></div>
@@ -244,6 +271,93 @@ function CloudPage({ w }: { w: Words }) {
               {s.stale.length > 0 && <p className="muted small">Showing the previous values for: {s.stale.join(", ")}.</p>}
               <ul className="plain small">{s.missing.map((m) => <li key={m}>{m}</li>)}</ul>
             </section>
+          )}
+
+          {(net !== undefined || sign !== undefined || s.activity !== undefined) && (
+            <>
+              <h2 className="cl-section">Threats and exposure</h2>
+              <div className="cl-grid">
+                {net !== undefined && (
+                  <section className={`cl-panel ${exposed.length ? "tone-bad" : "tone-good"}`} aria-label="Open to the internet">
+                    <h2>Open to the internet</h2>
+                    {net === null ? <p className="muted">Could not be read.</p> : exposed.length === 0 ? (
+                      <p className="cl-clear"><span>No machine can be reached on a management or database port<small>{net.public} machine(s) with a public address and {net.nsgs} network security group(s) checked.</small></span></p>
+                    ) : (
+                      <div className="table-wrap">
+                        <table aria-label="Machines open to the internet" className="compact">
+                          <thead><tr><th>Machine</th><th>Public address</th><th>Reachable from any address on</th></tr></thead>
+                          <tbody>
+                            {exposed.map((x) => (
+                              <tr key={`${x.account}/${x.vm}/${x.ip}`}>
+                                <td>{x.vm}<div className="muted small">{x.account}</div></td>
+                                <td className="mono small">{x.ip}</td>
+                                <td><span className="cl-ports">{x.ports.map((p) => <span key={p}>{p}</span>)}</span></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {net && net.rules.length > 0 && (
+                      <details className="cl-more">
+                        <summary>{net.rules.length} firewall rule(s) allow these ports from any address</summary>
+                        <ul className="plain small">
+                          {net.rules.map((r) => <li key={`${r.account}/${r.nsg}/${r.rule}`}>{r.nsg}, rule {r.rule}: {r.ports.join(", ")}{r.attached === 0 ? " (group not attached to anything)" : ""}</li>)}
+                        </ul>
+                      </details>
+                    )}
+                  </section>
+                )}
+                {sign !== undefined && (
+                  <section className={`cl-panel ${!sign?.available ? "tone-off" : attacks.length ? "tone-bad" : "tone-good"}`} aria-label="Sign-in attacks">
+                    <h2>Sign-in attacks, last 24 hours</h2>
+                    {sign === null ? <p className="muted">Could not be read.</p> : !sign.available ? (
+                      <>
+                        <p className="muted">Not switched on: {sign.why}.</p>
+                        <p className="muted small">Optional. It finds password guessing and password spray against the accounts of this tenant.</p>
+                      </>
+                    ) : attacks.length === 0 ? (
+                      <p className="cl-clear"><span>No password guessing or password spray<small>{sign.failed} failed sign-in(s) on {sign.users} account(s), none in an attack pattern.</small></span></p>
+                    ) : (
+                      <ul className="cl-events" aria-label="Sign-in attack list">
+                        {attacks.map((a) => (
+                          <li key={`${a.kind}/${a.subject}`}>
+                            <span className={`sev sev-${a.severity}`}>{a.severity}</span>
+                            <div>{a.title}<small>{a.detail}{a.time ? `. Last seen ${ago(a.time)}` : ""}</small></div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                )}
+              </div>
+              {s.activity !== undefined && (
+                <section className={`cl-panel cl-wide ${risky.length ? "tone-warn" : "tone-good"}`} aria-label="Changes and activity">
+                  <div className="cl-panel-head"><h2>Changes and activity, last 48 hours</h2><span className="muted small">{activity.length} security-relevant change(s)</span></div>
+                  {s.activity === null ? <p className="muted">Could not be read.</p> : activity.length === 0 ? (
+                    <p className="cl-clear"><span>No security-relevant change<small>Watched: access granted, firewall rules changed, logging or protection removed, commands run on machines, deletions, and callers refused many times.</small></span></p>
+                  ) : (
+                    <div className="table-wrap">
+                      <table aria-label={`${w.title} activity`} className="compact">
+                        <thead><tr><th>Severity</th><th>What happened</th><th>Who</th><th>From</th><th>On</th><th>When</th></tr></thead>
+                        <tbody>
+                          {activity.map((e, i) => (
+                            <tr key={i}>
+                              <td><span className={`sev sev-${e.severity}`}>{e.severity}</span></td>
+                              <td>{e.what}</td>
+                              <td className="small">{e.caller}</td>
+                              <td className="mono small">{e.ip ?? ""}</td>
+                              <td className="mono small">{e.resource ?? ""}<div className="muted">{e.account}</div></td>
+                              <td className="small" title={fmtDateTime(e.time)}>{ago(e.time)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
           )}
 
           <h2 className="cl-section">Security</h2>
@@ -295,6 +409,42 @@ function CloudPage({ w }: { w: Words }) {
               </div>
             ))}
           </section>
+
+          {pol !== undefined && (
+            <section className={`cl-panel cl-wide ${pol && pol.resources ? "tone-warn" : "tone-good"}`} aria-label="Policy and compliance">
+              <div className="cl-panel-head"><h2>Policy and compliance</h2>{pol && <span className="muted small">{pol.resources} resource(s) do not comply, with {pol.policies} policy rule(s)</span>}</div>
+              {pol === null ? <p className="muted">Could not be read.</p> : (
+                <div className="cl-cols">
+                  <div>
+                    <h3>Azure Policy assignments</h3>
+                    {pol.assignments.length === 0 ? <p className="cl-clear"><span>Every resource complies with the assigned policies</span></p> : (
+                      <ul className="cl-bars" aria-label="Policy assignments">
+                        {pol.assignments.map((a) => (
+                          <li key={`${a.account}/${a.name}`}>
+                            <span>{a.name}</span><span className="cl-count">{a.resources} resource(s)</span>
+                            <span className="cl-track" aria-hidden="true"><span className="cl-fill" style={{ width: `${(100 * a.resources) / maxPolicy}%` }} /></span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div>
+                    <h3>Regulatory standards</h3>
+                    {pol.standards.length === 0 ? <p className="muted small">No standard is being assessed (Defender for Cloud, Regulatory compliance).</p> : (
+                      <ul className="cl-gains" aria-label="Regulatory standards">
+                        {pol.standards.map((x) => (
+                          <li key={`${x.account}/${x.name}`}>
+                            <span>{x.name}</span><span className="cl-gain">{x.passed} of {x.passed + x.failed} pass</span>
+                            <span className="cl-track" aria-hidden="true"><span className="cl-fill" style={{ width: `${(100 * x.passed) / Math.max(1, x.passed + x.failed)}%` }} /></span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="cl-panel cl-wide" aria-label={w.recs}>
             <div className="cl-panel-head">

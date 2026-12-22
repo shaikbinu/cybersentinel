@@ -25,7 +25,7 @@
 .cl-verdict { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--cl-tone, var(--muted)); border: 1px solid currentColor; }
 .cl-score-side p { margin: 0.45rem 0 0; font-size: 0.8rem; color: var(--muted); }
 
-.cl-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; }
+.cl-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 0.6rem; }
 .cl-stat { border-radius: 10px; padding: 0.6rem 0.7rem; background: rgba(2, 6, 23, 0.35); border: 1px solid var(--line); border-left: 3px solid var(--cl-tone, #2a3b55); }
 .cl-stat strong { display: block; font-size: 1.7rem; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--cl-tone, var(--text)); }
 .cl-stat span { display: block; font-size: 0.76rem; color: var(--text); }
@@ -110,3 +110,20 @@ td .tone-sev-low { --cl-tone: var(--sev-low); }
 .cl-savings ul { list-style: none; margin: 0.5rem 0 0; padding: 0.45rem 0 0; border-top: 1px dashed var(--line); display: grid; gap: 0.25rem; font-size: 0.78rem; color: var(--muted); }
 .cl-savings ul li { display: flex; justify-content: space-between; gap: 0.75rem; }
 .cl-savings ul li span:last-child { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+
+/* Threats and exposure: internet-facing ports, sign-in attacks, changes, policy */
+.cl-ports { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.cl-ports span { padding: 0.08rem 0.5rem; border-radius: 999px; font-size: 0.72rem; white-space: nowrap; color: #fda4af; border: 1px solid rgba(251, 113, 133, 0.4); background: rgba(251, 113, 133, 0.08); }
+.cl-more { margin-top: 0.65rem; font-size: 0.8rem; color: var(--muted); }
+.cl-more summary { cursor: pointer; }
+.cl-more ul { margin-top: 0.4rem; }
+.cl-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.cl-events li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.6rem; align-items: start; font-size: 0.86rem; }
+.cl-events small { display: block; color: var(--muted); font-size: 0.74rem; }
+.cl-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem; }
+.cl-cols h3 { margin: 0 0 0.55rem; font-size: 0.78rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.cl-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.cl-bars li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 0.75rem; align-items: baseline; font-size: 0.84rem; }
+.cl-bars .cl-count { font-variant-numeric: tabular-nums; color: var(--warn); font-weight: 700; white-space: nowrap; }
+.cl-bars .cl-track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.cl-bars .cl-fill { display: block; height: 100%; background: var(--warn); }

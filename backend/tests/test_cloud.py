@@ -26,7 +26,37 @@ def _j(doc, status=200):
     return status, json.dumps(doc).encode()
 
 
-def azure_http(calls: list, deny: tuple = (), login: int = 200):
+NET = f"/subscriptions/{S1}/resourceGroups/rg/providers/Microsoft.Network"
+
+
+def _rule(name, access, priority, source, ports):
+    many = isinstance(ports, list)
+    return {"name": name, "properties": {"direction": "Inbound", "access": access, "priority": priority, "protocol": "Tcp", "sourceAddressPrefix": source,
+                                         "destinationPortRanges" if many else "destinationPortRange": ports}}
+
+
+def _signins():
+    def row(user, code, ip, country="AE"):
+        return {"userPrincipalName": user, "ipAddress": ip, "createdDateTime": "2026-12-15T07:30:00Z", "status": {"errorCode": code}, "location": {"countryOrRegion": country}}
+    guessing = [row("CEO@example.com", 50126, "203.0.113.9")] * 11 + [row("ceo@example.com", 50053, "203.0.113.9")]
+    spray = [row(f"u{i}@example.com", 50126, "198.51.100.50", "NL") for i in range(5)] * 2
+    known = [row("cfo@example.com", 50126, "192.0.2.77")] * 5 + [row("cfo@example.com", 50074, "192.0.2.77")]
+    return guessing + spray + known
+
+
+def _activity():
+    def ev(op, status, caller, corr, resource, hours, sub="", ip=None):
+        return {"operationName": {"value": op}, "status": {"value": status}, "subStatus": {"value": sub}, "caller": caller, "correlationId": corr,
+                "resourceId": resource, "httpRequest": {"clientIpAddress": ip} if ip else None,
+                "eventTimestamp": (NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S.1234567Z")}
+    grant = ev("Microsoft.Authorization/roleAssignments/write", "Succeeded", "admin@example.com", "c1", f"/subscriptions/{S1}/providers/Microsoft.Authorization/roleAssignments/abc", 2, ip="198.51.100.7")
+    return [grant, grant, {**grant, "status": {"value": "Started"}},
+            ev("Microsoft.Compute/virtualMachines/runCommand/action", "Succeeded", "ops@example.com", "c2", f"{NET[:-17]}Microsoft.Compute/virtualMachines/vm-web-01", 1),
+            ev("Microsoft.Compute/virtualMachines/start/action", "Succeeded", "ops@example.com", "c3", "vm", 1),
+            *[ev("Microsoft.Compute/virtualMachines/delete", "Failed", "intern@example.com", f"d{i}", "vm", 3, sub="Forbidden") for i in range(10)]]
+
+
+def azure_http(calls: list, deny: tuple = (), login: int = 200, graph: int = 200):
     def assessment(name, code, sev):
         return {"properties": {"displayName": name, "status": {"code": code}, "metadata": {"severity": sev}}}
 
@@ -34,11 +64,51 @@ def azure_http(calls: list, deny: tuple = (), login: int = 200):
         u = urllib.parse.urlsplit(url)
         calls.append((method, u.netloc, u.path))
         if u.netloc == "login.microsoftonline.com":
-            assert method == "POST" and b"scope=https%3A%2F%2Fmanagement.azure.com%2F.default" in body
-            return _j({"access_token": "tok", "expires_in": 3600} if login == 200 else {"error": "invalid_client"}, login)
+            assert method == "POST"
+            for_graph = b"scope=https%3A%2F%2Fgraph.microsoft.com%2F.default" in body
+            assert for_graph or b"scope=https%3A%2F%2Fmanagement.azure.com%2F.default" in body
+            return _j({"access_token": "gtok" if for_graph else "tok", "expires_in": 3600} if login == 200 else {"error": "invalid_client"}, login)
+        if u.netloc == "graph.microsoft.com":       # optional: sign-in failures of the tenant, with its own token
+            q = urllib.parse.parse_qs(u.query)
+            assert method == "GET" and u.path == "/v1.0/auditLogs/signIns" and headers["Authorization"] == "Bearer gtok"
+            assert q["$filter"][0].endswith("and status/errorCode ne 0") and q["$filter"][0].startswith("createdDateTime ge 2026-12-1")
+            if graph != 200:
+                return _j({"error": {"code": "Authentication_RequestFromNonPremiumTenantOrB2CTenant"}}, graph)
+            return _j({"value": _signins()})
         assert u.netloc == "management.azure.com" and headers["Authorization"] == "Bearer tok", url
         if any(d in u.path for d in deny):
             return _j({"error": {"code": "AuthorizationFailed", "message": "no"}}, 403)
+        if u.path.endswith("/networkSecurityGroups"):
+            return _j({"value": [
+                {"id": f"{NET}/networkSecurityGroups/nsg-web", "name": "nsg-web", "properties": {"networkInterfaces": [{"id": f"{NET}/networkInterfaces/nic-web"}], "securityRules": [
+                    _rule("deny-sql", "Deny", 100, "Internet", "1433"), _rule("allow-rdp", "Allow", 300, "*", "3389"),
+                    _rule("allow-ssh-office", "Allow", 310, "203.0.113.0/24", "22"), _rule("allow-many", "Allow", 400, "0.0.0.0/0", ["1000-2000", "443"])]}},
+                {"id": f"{NET}/networkSecurityGroups/nsg-subnet", "name": "nsg-subnet", "properties": {"subnets": [{"id": f"{NET}/virtualNetworks/vnet/subnets/a"}], "securityRules": [
+                    _rule("allow-rdp-only", "Allow", 200, "*", "3389")]}},
+                {"id": f"{NET}/networkSecurityGroups/nsg-unused", "name": "nsg-unused", "properties": {"securityRules": [_rule("any-any", "Allow", 100, "*", "*")]}}]})
+        if u.path.endswith("/networkInterfaces"):
+            def nic(name, pip=None, nsg=None, subnet="a", vm=None):
+                conf = {"subnet": {"id": f"{NET}/virtualNetworks/vnet/subnets/{subnet}"}, **({"publicIPAddress": {"id": f"{NET}/publicIPAddresses/{pip}"}} if pip else {})}
+                return {"id": f"{NET}/networkInterfaces/{name}", "name": name, "properties": {
+                    "ipConfigurations": [{"properties": conf}], **({"networkSecurityGroup": {"id": f"{NET}/networkSecurityGroups/{nsg}"}} if nsg else {}),
+                    **({"virtualMachine": {"id": f"{NET[:-17]}Microsoft.Compute/virtualMachines/{vm}"}} if vm else {})}}
+            # nic-web: its own group opens RDP and Oracle DB, the subnet's group only RDP; nic-db has no public address; nic-app has no group
+            return _j({"value": [nic("nic-web", "pip-web", "nsg-web", vm="vm-web-01"), nic("nic-db", None, "nsg-web", vm="vm-db-01"), nic("nic-app", "pip-app", subnet="b")]})
+        if u.path.endswith("/publicIPAddresses"):
+            return _j({"value": [{"id": f"{NET}/publicIPAddresses/pip-web", "properties": {"ipAddress": "20.1.2.3"}},
+                                 {"id": f"{NET}/publicIPAddresses/pip-app", "properties": {"ipAddress": "20.1.2.4"}}]})
+        if u.path.endswith("/policyStates/latest/summarize"):
+            assert method == "POST"
+            auth = f"/subscriptions/{S1}/providers/Microsoft.Authorization/policyAssignments"
+            return _j({"value": [{"results": {"nonCompliantResources": 7, "nonCompliantPolicies": 3}, "policyAssignments": [
+                {"policyAssignmentId": f"{auth}/SecurityCenterBuiltIn", "results": {"nonCompliantResources": 7, "nonCompliantPolicies": 3}},
+                {"policyAssignmentId": f"{auth}/allowed-locations", "results": {"nonCompliantResources": 0, "nonCompliantPolicies": 0}}]}]})
+        if u.path.endswith("/regulatoryComplianceStandards"):
+            return _j({"value": [{"name": "Microsoft-cloud-security-benchmark", "properties": {"state": "Failed", "passedControls": 20, "failedControls": 12}},
+                                 {"name": "PCI-DSS-4", "properties": {"state": "Unsupported"}}]})
+        if u.path.endswith("/eventtypes/management/values"):
+            assert urllib.parse.parse_qs(u.query)["$filter"][0].startswith("eventTimestamp ge '2026-12-1")
+            return _j({"value": _activity()})
         if u.path == "/subscriptions":
             return _j({"value": [{"subscriptionId": S1, "displayName": "Production", "state": "Enabled"},
                                  {"subscriptionId": S2, "displayName": "Old", "state": "Disabled"}]})
@@ -104,9 +174,45 @@ def test_azure_snapshot_reads_only_the_enabled_subscription():
     assert [(s["resource"], s["detail"], s["saving"], s["period"]) for s in snap["savings"]] == [
         ("vm-test-02", "Standard_D2s_v3, uaenorth, 3-year term, quantity 2", 480.0, "year"), (None, None, 120.0, "year")]
     assert snap["advisor_counts"] == {"Cost": 2, "Security": 1} and snap["missing"] == []
-    # read-only: only the sign-in and Resource Manager hosts; the only POSTs are the token and the cost queries
+    # read-only: only the sign-in, Resource Manager and Graph hosts; the only POSTs are the token and two queries
     assert {c[1] for c in calls} == set(cloud_azure.HOSTS)
-    assert {c[2].rsplit("/", 1)[-1] for c in calls if c[0] == "POST"} == {"token", "query"}
+    assert {c[2].rsplit("/", 1)[-1] for c in calls if c[0] == "POST"} == {"token", "query", "summarize"}
+
+
+def test_azure_checks_that_need_no_paid_plan():
+    snap = cloud_azure.collect({"client_secret": "s3cret"}, AZ, azure_http([]), NOW)
+    # network: the machine is exposed only on the port that both its own group and its subnet's group allow.
+    # SQL Server is closed by a deny rule with a lower priority number; a narrower source is not "the internet".
+    net = snap["network"]
+    assert net["exposed"] == [{"vm": "vm-web-01", "ip": "20.1.2.3", "ports": ["RDP (3389)"], "account": "Production"}]
+    assert (net["nsgs"], net["public"]) == (3, 2)
+    assert [(r["nsg"], r["rule"], r["ports"], r["attached"]) for r in net["rules"]] == [
+        ("nsg-web", "allow-rdp", ["RDP (3389)"], 1), ("nsg-web", "allow-many", ["Oracle DB (1521)"], 1),
+        ("nsg-subnet", "allow-rdp-only", ["RDP (3389)"], 1), ("nsg-unused", "any-any", ["all ports"], 0)]
+    assert snap["policy"] == {"resources": 7, "policies": 3,
+                              "assignments": [{"name": "SecurityCenterBuiltIn", "resources": 7, "policies": 3, "account": "Production"}],
+                              "standards": [{"name": "Microsoft cloud security benchmark", "state": "Failed", "passed": 20, "failed": 12, "account": "Production"}]}
+    # activity log: one line per operation (not per status event), worst first; ten refusals for one caller are one line
+    assert [(e["what"], e["severity"], e["caller"], e["resource"], e["ip"]) for e in snap["activity"]] == [
+        ("Command run on a virtual machine", "high", "ops@example.com", "vm-web-01", None),
+        ("10 operations refused for lack of permission", "medium", "intern@example.com", None, None),
+        ("Access granted (role assignment)", "medium", "admin@example.com", "abc", "198.51.100.7")]
+    sign = snap["signins"]
+    assert (sign["available"], sign["failed"], sign["users"]) == (True, 28, 7)
+    assert [(a["kind"], a["severity"], a["subject"], a["count"]) for a in sign["attacks"]] == [
+        ("guessing", "high", "ceo@example.com", 12), ("spray", "high", "198.51.100.50", 10), ("password_known", "high", "cfo@example.com", 5)]
+    assert sign["attacks"][0]["detail"] == "from 1 address(es): 203.0.113.9; locked out 1 time(s)"
+    assert sign["attacks"][1]["title"] == "Password spray from 198.51.100.50 (NL): 5 accounts tried"
+    assert sign["attacks"][2]["title"].startswith("The right password for cfo@example.com was entered from 192.0.2.77 after 5 wrong ones")
+    assert snap["missing"] == []
+
+    # a tenant without the licence or the permission: said on the page, not reported as a failed part
+    snap = cloud_azure.collect({"client_secret": "s3cret"}, AZ, azure_http([], graph=403), NOW)
+    assert snap["signins"]["available"] is False and "no Entra ID P1 or P2 licence" in snap["signins"]["why"] and snap["missing"] == []
+    # a missing role on one of the new parts skips only that part
+    snap = cloud_azure.collect({"client_secret": "s3cret"}, AZ, azure_http([], deny=("Microsoft.Network",)), NOW)
+    assert snap["network"] is None and snap["policy"]["resources"] == 7 and snap["score"]["percent"] == 62.5
+    assert snap["missing"] == ["network rules (Production): not allowed (AuthorizationFailed): the app is missing a role here"]
 
 
 def test_azure_limits_to_named_subscriptions_and_reports_bad_sign_in():
@@ -142,6 +248,13 @@ def test_run_keeps_last_values_of_a_part_that_fails_and_feeds_the_alerts_page(db
     assert found["AZ-01"]["severity"] == "high" and found["AZ-01"]["subject"] == "vm-web-01"
     assert found["AZ-02"]["title"] == "1 high-severity security recommendation(s) open in Microsoft Azure, on 4 resource(s)"
     assert found["AZ-03"]["severity"] == "low" and "Servers" in found["AZ-03"]["title"] and "Storage" not in found["AZ-03"]["title"]
+    assert found["AZ-04"]["severity"] == "high" and found["AZ-04"]["title"] == "vm-web-01 (20.1.2.3) can be reached from the internet on RDP (3389)"
+    assert found["AZ-06"]["title"] == "7 resource(s) do not comply with the policies assigned in Microsoft Azure"
+    titles = {(f["code"], f["severity"], f["title"]) for f in cloud.findings(db)}
+    assert ("AZ-05", "high", "Microsoft Azure: Command run on a virtual machine, on vm-web-01") in titles
+    assert ("AZ-05", "medium", "Microsoft Azure: Access granted (role assignment), on abc") in titles
+    assert ("AZ-07", "high", "Password spray from 198.51.100.50 (NL): 5 accounts tried") in titles
+    assert sum(code == "AZ-07" for code, _, _ in titles) == 3
 
     login_as(["soc_analyst"])
     body = client.get("/api/v1/cloud/azure/summary").json()
