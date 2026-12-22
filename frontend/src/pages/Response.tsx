@@ -1,14 +1,16 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { ago, fmtDateTime } from "../time";
 
 // Response: containment actions with human approval. One person asks, another approves with a fresh authentication
-// code, and every step is in the audit log. In this first step Cyber Sentinel carries out nothing itself: an approved
-// action is done by hand in the system named and recorded here, together with how to undo it.
+// code, and every step is in the audit log. An approved action is done by hand in the system named and recorded here,
+// together with how to undo it. One action can be carried out by Cyber Sentinel itself when an administrator switched
+// that on: isolating a computer through SentinelOne (the SentinelOne connector sends it within about a minute).
 
-type Status = "pending" | "approved" | "rejected" | "cancelled" | "expired" | "done" | "undone";
-type What = "approve" | "reject" | "cancel" | "done" | "undone";
+type Status = "pending" | "approved" | "rejected" | "cancelled" | "expired" | "done" | "undone" | "failed" | "undoing";
+type What = "approve" | "reject" | "cancel" | "done" | "undone" | "retry" | "reconnect";
 interface ActionKind { key: string; label: string; system: string; target_label: string; about: string; by_hand: string; undo: string }
+interface Agent { name: string; ip: string | null; os: string | null; last_seen: string | null; status: string }
 interface Row {
   id: number; created_at: string; action: string; label: string; system: string; target: string; reason: string;
   incident_id: number | null; status: Status; requested_by: string; expires_at: string;
@@ -17,32 +19,43 @@ interface Row {
   done_by: string | null; done_at: string | null; done_note: string | null;
   undone_by: string | null; undone_at: string | null; undone_note: string | null;
   by_hand: string; undo: string; can_approve: boolean; why_not: string | null; can_reject: boolean; can_cancel: boolean; can_record: boolean;
+  // Carried out by Cyber Sentinel itself (isolation through SentinelOne)
+  auto?: boolean; auto_why?: string; agent?: Agent | null; error?: string | null; undo_requested_by?: string | null;
+  can_retry?: boolean; can_reconnect?: boolean;
 }
 interface Page {
-  automatic: boolean; can_request: boolean; can_approve: boolean; approvers: number; expiry_hours: number;
-  actions: ActionKind[]; rows: Row[];
+  automatic: boolean; automatic_why?: string; auto_window_minutes?: number; can_request: boolean; can_approve: boolean;
+  approvers: number; expiry_hours: number; actions: ActionKind[]; rows: Row[];
 }
 
 const WORD: Record<Status, string> = {
   pending: "Waiting for approval", approved: "Approved", rejected: "Rejected", cancelled: "Withdrawn", expired: "Expired",
-  done: "Carried out", undone: "Undone",
+  done: "Carried out", undone: "Undone", failed: "Failed", undoing: "Reconnecting",
 };
 const CHIP: Record<Status, string> = {
-  pending: "warn", approved: "warn", rejected: "bad", cancelled: "", expired: "", done: "good", undone: "",
+  pending: "warn", approved: "warn", rejected: "bad", cancelled: "", expired: "", done: "good", undone: "", failed: "bad", undoing: "warn",
 };
 const VERB: Record<What, string> = {
   approve: "Approve", reject: "Reject", cancel: "Withdraw", done: "Record as carried out", undone: "Record as undone",
+  retry: "Approve again", reconnect: "Reconnect",
 };
 const NOTE_HINT: Record<What, string> = {
   approve: "Note, optional", reject: "Why it is rejected", cancel: "Why it is withdrawn, optional",
   done: "What exactly was done, and where", undone: "What was undone, and why",
+  retry: "Note, optional", reconnect: "Why it can be reconnected, optional",
 };
+const NEEDS_CODE: What[] = ["approve", "retry", "reconnect"];
+const WORKER = "cybersentinel";
+
+function who(name: string | null): string {
+  return name === WORKER ? "Cyber Sentinel" : name ?? "";
+}
 
 function Outcome({ r }: { r: Row }) {
   if (r.status === "rejected") return <>Rejected by {r.decided_by}{r.decision_note ? `: ${r.decision_note}` : ""}</>;
   if (r.status === "cancelled") return <>Withdrawn by {r.closed_by}{r.closed_note ? `: ${r.closed_note}` : ""}</>;
   if (r.status === "expired") return <>Nobody decided before {fmtDateTime(r.expires_at)}</>;
-  if (r.status === "undone") return <>Carried out by {r.done_by}, undone by {r.undone_by}{r.undone_note ? `: ${r.undone_note}` : ""}</>;
+  if (r.status === "undone") return <>Carried out by {who(r.done_by)}, undone by {r.undone_by}{r.undone_note ? `: ${r.undone_note}` : ""}</>;
   return null;
 }
 
@@ -54,9 +67,17 @@ export function ResponsePage() {
   const [code, setCode] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
+  const load = useCallback(() => {
     api<Page>("/response").then(setData).catch((x: Error) => setError(x.message));
   }, []);
+  useEffect(() => load(), [load]);
+  // While the connector is carrying something out, look again every 15 seconds.
+  const inFlight = (data?.rows ?? []).some((r) => (r.status === "approved" && r.auto) || r.status === "undoing");
+  useEffect(() => {
+    if (!inFlight) return;
+    const t = window.setInterval(load, 15000);
+    return () => window.clearInterval(t);
+  }, [inFlight, load]);
 
   const kind = data?.actions.find((a) => a.key === form.action) ?? data?.actions[0];
   const ask = async (e: FormEvent) => {
@@ -76,17 +97,17 @@ export function ResponsePage() {
     if (!act) return;
     setError(""); setBusy(true);
     try {
-      const body = act.what === "approve" ? { code, note: note.trim() } : { note: note.trim() };
+      const body = NEEDS_CODE.includes(act.what) ? { code, note: note.trim() } : { note: note.trim() };
       setData(await api<Page>(`/response/${act.id}/${act.what}`, { method: "POST", body }));
       stop();
     } catch (x) { setError((x as Error).message); } finally { setBusy(false); }
   };
-  const ready = act !== null && (act.what === "approve" ? code.length === 6
+  const ready = act !== null && (NEEDS_CODE.includes(act.what) ? code.length === 6
     : act.what === "cancel" ? true : note.trim().length >= 5);
 
   const panel = (r: Row) => act?.id === r.id && (
     <div className="row">
-      {act.what === "approve" && (
+      {NEEDS_CODE.includes(act.what) && (
         <input aria-label={`Authentication code for request ${r.id}`} inputMode="numeric" autoComplete="one-time-code" maxLength={6}
           value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="6-digit code" />
       )}
@@ -107,20 +128,31 @@ export function ResponsePage() {
         Request {r.id} · {r.system} · asked by {r.requested_by} <span title={fmtDateTime(r.created_at)}>{ago(r.created_at)}</span>
         {r.incident_id !== null && <> · incident {r.incident_id}</>}
         {r.decided_by && r.status !== "rejected" && <> · approved by {r.decided_by}{r.self_approved ? " (own request: the only approver)" : ""}{r.decision_note ? `: ${r.decision_note}` : ""}</>}
-        {r.done_by && <> · carried out by {r.done_by} <span title={fmtDateTime(r.done_at ?? "")}>{ago(r.done_at ?? "")}</span>: {r.done_note}</>}
+        {r.done_by && <> · carried out by {who(r.done_by)} <span title={fmtDateTime(r.done_at ?? "")}>{ago(r.done_at ?? "")}</span>: {r.done_note}</>}
       </p>
     </>
   );
+  // For an isolation that is still to be approved: who will carry it out, and on which agent.
+  const how = (r: Row) => r.action === "isolate_endpoint" && (r.auto && r.agent ? (
+    <p className="small">
+      <strong>On approval Cyber Sentinel disconnects this computer itself</strong>, through SentinelOne, within about a minute:{" "}
+      {r.agent.name}{r.agent.ip ? `, ${r.agent.ip}` : ""}{r.agent.os ? `, ${r.agent.os}` : ""}
+      {r.agent.last_seen ? <>, last seen <span title={fmtDateTime(r.agent.last_seen)}>{ago(r.agent.last_seen)}</span></> : ""}.
+    </p>
+  ) : r.auto_why ? <p className="small muted">To be carried out by hand: {r.auto_why}.</p> : null);
 
   const rows = data?.rows ?? [];
   const pending = rows.filter((r) => r.status === "pending");
-  const approved = rows.filter((r) => r.status === "approved");
-  const done = rows.filter((r) => r.status === "done");
+  const approved = rows.filter((r) => r.status === "approved" || r.status === "failed");
+  const done = rows.filter((r) => r.status === "done" || r.status === "undoing");
   const closed = rows.filter((r) => ["rejected", "cancelled", "expired", "undone"].includes(r.status));
 
   return (
     <>
-      <h1>Response</h1>
+      <div className="row-between">
+        <h1>Response</h1>
+        <button className="ghost small" onClick={load}>Refresh</button>
+      </div>
       <p className="muted small">
         Containment actions with human approval: one person asks and gives the reason, another approves with a fresh code from
         their authenticator app, and every step is written to the audit log.
@@ -128,18 +160,18 @@ export function ResponsePage() {
       {error && <p role="alert" className="error">{error}</p>}
       {data && (
         <>
-          {!data.automatic && (
-            <section className="card notice" aria-label="How it works now">
-              <h2>Cyber Sentinel changes nothing on your systems yet</h2>
-              <p className="small">
-                An approved action is carried out by hand in the system named on the request, then recorded here with what was done.
-                Each action also says how to undo it. A request nobody decides within {data.expiry_hours} hours expires.
-                {data.approvers < 2
-                  ? " Only one person can approve at the moment, so they may approve their own request; that is recorded. Give a second person the approval right to require two people."
-                  : " The person who asked cannot approve their own request."}
-              </p>
-            </section>
-          )}
+          <section className="card notice" aria-label="How it works now">
+            <h2>{data.automatic ? "Cyber Sentinel isolates a computer itself, after approval" : "Cyber Sentinel changes nothing on your systems yet"}</h2>
+            <p className="small">
+              {data.automatic
+                ? `An approved isolation is sent to SentinelOne by Cyber Sentinel within about a minute, for that one computer only, and only within ${data.auto_window_minutes ?? 30} minutes of the approval. Reconnecting needs an approver and a fresh code. Every other action is carried out by hand in the system named on the request, then recorded here.`
+                : "An approved action is carried out by hand in the system named on the request, then recorded here with what was done."}
+              {" "}Each action also says how to undo it. A request nobody decides within {data.expiry_hours} hours expires.
+              {data.approvers < 2
+                ? " Only one person can approve at the moment, so they may approve their own request; that is recorded. Give a second person the approval right to require two people."
+                : " The person who asked cannot approve their own request."}
+            </p>
+          </section>
 
           {data.can_request && kind && (
             <section className="card" aria-label="New request">
@@ -165,6 +197,7 @@ export function ResponsePage() {
               <ul className="plain">{pending.map((r) => (
                 <li key={r.id} className="card">
                   {head(r)}
+                  {how(r)}
                   <p className="small muted">Expires <span title={fmtDateTime(r.expires_at)}>{fmtDateTime(r.expires_at)}</span>.{r.why_not && data.can_approve ? ` ${r.why_not}.` : ""}</p>
                   {panel(r) || (
                     <div className="row">
@@ -179,15 +212,25 @@ export function ResponsePage() {
           </section>
 
           <section className="card" aria-label="Approved">
-            <h2>Approved: to carry out by hand</h2>
+            <h2>Approved: to carry out</h2>
             {approved.length === 0 ? <p className="muted small">Nothing is approved and still to do.</p> : (
               <ul className="plain">{approved.map((r) => (
                 <li key={r.id} className="card">
                   {head(r)}
-                  <p className="small"><strong>How:</strong> {r.by_hand}</p>
+                  {r.status === "failed" ? (
+                    <>
+                      <p className="small error">Cyber Sentinel could not carry this out: {r.error ?? "no reason recorded"}.</p>
+                      <p className="small">Approve it again to have Cyber Sentinel try once more, or do it by hand and record that. <strong>By hand:</strong> {r.by_hand}</p>
+                    </>
+                  ) : r.auto ? (
+                    <p className="small">Cyber Sentinel is sending this to SentinelOne. It shows as carried out or failed here within about a minute.</p>
+                  ) : (
+                    <p className="small"><strong>How:</strong> {r.by_hand}</p>
+                  )}
                   {panel(r) || (
                     <div className="row">
-                      <button className="small" onClick={() => start(r.id, "done")}>Record as carried out</button>
+                      {r.status === "failed" && data.can_approve && <button className="small" disabled={!r.can_retry} onClick={() => start(r.id, "retry")}>Approve again</button>}
+                      {!(r.status === "approved" && r.auto) && <button className="small" onClick={() => start(r.id, "done")}>Record as carried out</button>}
                       {r.can_cancel && <button className="ghost small" onClick={() => start(r.id, "cancel")}>Withdraw</button>}
                     </div>
                   )}
@@ -202,8 +245,20 @@ export function ResponsePage() {
               <ul className="plain">{done.map((r) => (
                 <li key={r.id} className="card">
                   {head(r)}
-                  <p className="small"><strong>To undo:</strong> {r.undo}</p>
-                  {panel(r) || <div className="row"><button className="ghost small" onClick={() => start(r.id, "undone")}>Record as undone</button></div>}
+                  {r.status === "undoing" ? (
+                    <p className="small">Cyber Sentinel is reconnecting this computer through SentinelOne, asked by {r.undo_requested_by}. It shows as undone here within about a minute.</p>
+                  ) : (
+                    <>
+                      {r.error && <p className="small error">Reconnecting did not work, so the computer is still isolated: {r.error}.</p>}
+                      <p className="small"><strong>To undo:</strong> {r.can_reconnect ? "Reconnect lets Cyber Sentinel do it through SentinelOne. By hand: " : ""}{r.undo}</p>
+                      {panel(r) || (
+                        <div className="row">
+                          {r.can_reconnect && <button className="small" onClick={() => start(r.id, "reconnect")}>Reconnect</button>}
+                          <button className="ghost small" onClick={() => start(r.id, "undone")}>Record as undone</button>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </li>
               ))}</ul>
             )}

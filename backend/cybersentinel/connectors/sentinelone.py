@@ -1,4 +1,4 @@
-"""SentinelOne connector (container cs-s1, module 8). Read-only: GET requests to the SentinelOne management console
+"""SentinelOne connector (container cs-s1, module 8). Reading is GET requests to the SentinelOne management console
 API with the token of a service user that has the Viewer role.
 
 - Threats: new threats every minute (oldest first from the last one seen), stored as alerts. Malicious and not
@@ -7,8 +7,12 @@ API with the token of a service user that has the Viewer role.
 - Agents: the agent list every 15 minutes, stored as endpoints (name, IP, OS, version, connected or not).
 
 The console is on the internet: requests go through the egress proxy, and only to the console host after an
-administrator approved it on the Integrations page (Internet access). Nothing is ever changed in SentinelOne: no
-mitigation, no isolation, no exclusion.
+administrator approved it on the Integrations page (Internet access).
+
+Changes in SentinelOne: none, unless an administrator stored a second token (response_token) and switched isolation
+on. Then act() sends exactly two kinds of request, each for one agent and only for a request approved on the Response
+page (response.carry_out): disconnect from network, and reconnect. Never a mitigation, an exclusion, an uninstall or
+a policy change, and never with the reading token.
 
 Run:  python -m cybersentinel.connectors.sentinelone            (loop)
       python -m cybersentinel.connectors.sentinelone --health   (exit 0 if the loop is alive)
@@ -16,6 +20,7 @@ Run:  python -m cybersentinel.connectors.sentinelone            (loop)
 
 import json
 import logging
+import re
 import sys
 import time
 import urllib.parse
@@ -166,6 +171,51 @@ def _get(base: str, token: str, path: str, params: dict) -> dict:
     return doc
 
 
+ACTIONS = ("disconnect", "connect")         # the only changes this connector can ask SentinelOne for
+_AGENT_ID = re.compile(r"[A-Za-z0-9]{1,32}")
+
+
+def act(base: str, token: str, what: str, agent_id: str) -> int:
+    """Disconnect one agent from the network, or reconnect it. Returns how many agents SentinelOne says it changed.
+
+    The filter always names exactly one agent id: an empty filter would mean every agent, so the id is checked
+    before anything is sent."""
+    if what not in ACTIONS:
+        raise RuntimeError(f"not sent: {what} is not an action this connector performs")
+    if not base or not token:
+        raise RuntimeError("not sent: the console address or the response token is missing")
+    if not isinstance(agent_id, str) or not _AGENT_ID.fullmatch(agent_id):
+        raise RuntimeError("not sent: the SentinelOne agent id is not valid")
+    body = json.dumps({"filter": {"ids": [agent_id]}}).encode()
+    try:
+        status, data = http("POST", f"{base}{API}/agents/actions/{what}",
+                            {"Authorization": f"ApiToken {token}", "Content-Type": "application/json"}, body)
+    except ServiceError as e:
+        raise RuntimeError(f"SentinelOne did not answer ({e}); check the computer in the SentinelOne console before "
+                           "trying again") from None
+    if status in (401, 403):
+        raise PermissionError(f"SentinelOne refused the response token ({status}): check the token and that its "
+                              "user may disconnect and reconnect endpoints")
+    if status != 200:
+        raise RuntimeError(f"SentinelOne answered {status} to {what}")
+    try:
+        doc = json.loads(data or b"{}")
+        affected = (doc.get("data") or {}).get("affected")
+    except (ValueError, AttributeError):
+        raise RuntimeError("SentinelOne sent an answer that is not understood; check the computer in the "
+                           "SentinelOne console") from None
+    return affected if isinstance(affected, int) and not isinstance(affected, bool) else -1
+
+
+def respond(db: Session, base: str, creds: dict) -> dict | None:
+    """Carry out what was approved on the Response page. None when no response token is stored."""
+    token = creds.get("response_token") or ""
+    if not token:
+        return None
+    from .. import response
+    return response.carry_out(db, lambda what, agent_id: act(base, token, what, agent_id))
+
+
 def read_threats(base: str, token: str, since: datetime, path: str = "/threats") -> list[dict]:
     out: list[dict] = []
     cursor = None
@@ -261,6 +311,7 @@ def poll(db: Session, creds: dict) -> dict:
     token = creds.get("api_token") or ""
     if not token:
         raise PermissionError("API token missing")
+    acted = respond(db, base, creds)     # first: an approved isolation must not wait for, or fail with, the reading
     prev = db.get(ConnectorStatus, NAME)
     pd = (prev.detail or {}) if prev else {}
     now = datetime.now(UTC)
@@ -289,7 +340,8 @@ def poll(db: Session, creds: dict) -> dict:
     db.commit()
     detail: dict[str, Any] = {"new_alerts": new, "threats_read": len(threats), "star_read": len(stars),
                               "star_error": star_error, "cursor": cur.isoformat(), "star_cursor": star_cur.isoformat(),
-                              "backfilled": True, "console": base, "reported": pd.get("reported")}
+                              "backfilled": True, "console": base, "reported": pd.get("reported"),
+                              "response": acted}
     if _last_agents[0] is None or time.monotonic() - _last_agents[0] >= AGENTS_EVERY:
         detail["agents"] = pull_agents(db, base, token)
         _last_agents[0] = time.monotonic()
@@ -329,7 +381,17 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     agents = (doc.get("pagination") or {}).get("totalItems", "?")
     recent = (threats.get("pagination") or {}).get("totalItems", "?")
     host = urllib.parse.urlsplit(base).hostname
-    return True, f"Connected to {host} read-only; {agents} agents, {recent} threats in the last 24 hours.", {}
+    msg = f"Connected to {host} read-only; {agents} agents, {recent} threats in the last 24 hours."
+    if creds.get("response_token"):
+        from .. import response
+        try:    # reading with the second token proves it is accepted; nothing is changed by a test
+            _get(base, creds["response_token"], "/agents", {"limit": 1, "countOnly": "true"})
+            on = response.isolation_ready(db)[0]
+            msg += (" Response token accepted: isolation by Cyber Sentinel is on." if on
+                    else " Response token accepted; isolation by Cyber Sentinel is switched off.")
+        except (ServiceError, PermissionError, RuntimeError) as e:
+            msg += f" The response token was not accepted: {str(e)[:160]}"
+    return True, msg[:480], {}
 
 
 def verify() -> int:

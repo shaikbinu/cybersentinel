@@ -1,6 +1,6 @@
 """Response page: ask for a containment action, approve or reject it, record that it was carried out or undone
-(response.py). Cyber Sentinel changes nothing on any protected system in this step. Every call that changes a request
-is audited."""
+(response.py). Nothing here talks to a protected system: an approved isolation that Cyber Sentinel carries out itself
+is picked up by the SentinelOne connector. Every call that changes a request is audited."""
 
 from datetime import UTC, datetime
 from typing import Annotated
@@ -133,11 +133,69 @@ def approve_action(action_id: int, body: ApproveIn, request: Request,
         db.commit()
         raise Problem(401, "Invalid authentication code")
     u.totp_last_step = step                     # the code cannot be used again
-    row.status, row.decided_by, row.decided_at = "approved", u.username, datetime.now(UTC)
-    row.decision_note = body.note or None
-    row.self_approved = row.requested_by == u.username
-    _audit(db, request, p, "response.approved", row, {"mfa": True, "requested_by": row.requested_by,
-                                                      "self_approved": row.self_approved, "carried_out": "by hand"})
+    _approve(db, request, p, row, body.note, "response.approved")
+    db.commit()
+    return _page(db, p)
+
+
+def _fresh_code(db: Session, request: Request, p: Principal, row: ResponseAction, code: str, action: str) -> None:
+    u = p.user
+    step = verify_totp(decrypt_totp_secret(u.totp_secret_enc, str(u.id)), code, u.totp_last_step) \
+        if u.totp_secret_enc else None
+    if step is None:
+        _audit(db, request, p, action, row, {"reason": "invalid MFA code"}, outcome="failure")
+        db.commit()
+        raise Problem(401, "Invalid authentication code")
+    u.totp_last_step = step
+
+
+def _approve(db: Session, request: Request, p: Principal, row: ResponseAction, note: str, action: str) -> None:
+    """Mark the request approved and fix how it is carried out: by Cyber Sentinel when that is possible now."""
+    now = datetime.now(UTC)
+    how = response.plan(db, row, now)
+    row.status, row.decided_by, row.decided_at = "approved", p.user.username, now
+    row.decision_note = note or None
+    row.self_approved = row.requested_by == p.user.username
+    row.auto, row.agent_id, row.error = how["auto"], how["agent_id"], None
+    _audit(db, request, p, action, row, {
+        "mfa": True, "requested_by": row.requested_by, "self_approved": row.self_approved,
+        "carried_out": "by Cyber Sentinel through SentinelOne" if row.auto else "by hand",
+        "agent_id": row.agent_id, "by_hand_because": how["why"] or None})
+
+
+@router.post("/{action_id}/retry")
+def retry_action(action_id: int, body: ApproveIn, request: Request,
+                 p: Principal = Depends(require(response.APPROVE)), db: Session = Depends(get_db)):
+    """Approve again a request whose automatic attempt failed: the same rules as the first approval."""
+    row = _open(db, action_id)
+    _expect(row, "failed")
+    why = response.why_not_approve(row, p.user.username, p.permissions, response.approvers(db))
+    if why:
+        _audit(db, request, p, "response.retry", row, {"reason": why}, outcome="denied")
+        db.commit()
+        raise Problem(409, why)
+    _fresh_code(db, request, p, row, body.code, "response.retry")
+    _approve(db, request, p, row, body.note, "response.retried")
+    db.commit()
+    return _page(db, p)
+
+
+@router.post("/{action_id}/reconnect")
+def reconnect_action(action_id: int, body: ApproveIn, request: Request,
+                     p: Principal = Depends(require(response.APPROVE)), db: Session = Depends(get_db)):
+    """Undo an isolation Cyber Sentinel carried out: an approver with a fresh code; the connector reconnects it."""
+    row = _open(db, action_id)
+    _expect(row, "done")
+    if not row.auto or not row.agent_id:
+        raise Problem(409, "This action was carried out by hand: undo it by hand and record that")
+    ok, why = response.isolation_ready(db)
+    if not ok:
+        raise Problem(409, f"Cyber Sentinel cannot reconnect it: {why}. Reconnect it in SentinelOne and record that")
+    _fresh_code(db, request, p, row, body.code, "response.reconnect")
+    row.status, row.undo_requested_by, row.undo_requested_at = "undoing", p.user.username, datetime.now(UTC)
+    row.undone_note, row.error = body.note or None, None
+    _audit(db, request, p, "response.reconnect_approved", row, {"mfa": True, "agent_id": row.agent_id,
+                                                                "note": body.note})
     db.commit()
     return _page(db, p)
 
@@ -159,7 +217,7 @@ def cancel_action(action_id: int, body: CancelIn, request: Request, p: Principal
                   db: Session = Depends(get_db)):
     """Withdraw a request that is waiting or approved but not carried out: its requester, or an approver."""
     row = _open(db, action_id)
-    _expect(row, *response.OPEN)
+    _expect(row, *response.CANCELLABLE)
     if row.requested_by != p.user.username and response.APPROVE not in p.permissions:
         raise Problem(403, "Only the requester or an approver can withdraw this request")
     was = row.status
@@ -175,7 +233,10 @@ def record_done(action_id: int, body: RecordIn, request: Request, p: Principal =
                 db: Session = Depends(get_db)):
     """Record that an approved action was carried out by hand, and what exactly was done."""
     row = _open(db, action_id)
-    _expect(row, "approved")
+    _expect(row, "approved", "failed")
+    if row.status == "approved" and row.auto:
+        raise Problem(409, "Cyber Sentinel is carrying this out; it shows as carried out or failed within a minute")
+    row.auto, row.error = False, None           # done by hand: the undo is by hand as well
     row.status, row.done_by, row.done_at, row.done_note = "done", p.user.username, datetime.now(UTC), body.note
     _audit(db, request, p, "response.done", row, {"by": "hand", "approved_by": row.decided_by, "note": body.note})
     db.commit()

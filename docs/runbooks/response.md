@@ -1,7 +1,7 @@
 # Response: containment actions with human approval
 
-Phase 3, step 1. The Response page is the approval workflow. Cyber Sentinel holds no account that can change
-anything on a protected system in this step, so it carries out nothing itself.
+Phase 3. The Response page is the approval workflow. An approved action is carried out by hand and recorded, with
+one exception that is off until you switch it on: isolating a computer through SentinelOne (see below).
 
 ## How a request moves
 
@@ -33,8 +33,37 @@ anything on a protected system in this step, so it carries out nothing itself.
 | Block an address on the firewall | Firewall | Add the address to the blocked-address group of the deny policy | Remove it from the group |
 | Disable a user account | Active Directory or Microsoft 365 | Disable the account; for a cloud account block sign-in and revoke sessions | Enable it again |
 
+## Isolation carried out by Cyber Sentinel (step 2)
+
+Off until you switch it on. When it is on, an approved "Isolate a computer" request is sent to SentinelOne by the
+SentinelOne connector (container `cs-s1`) within about a minute, and reconnecting works the same way.
+
+### Switching it on
+
+1. In the SentinelOne console create a role that can disconnect and reconnect endpoints and view endpoints, and
+   nothing else (Settings, Users, Roles). Create a second service user with that role (Settings, Users, Service
+   Users) and copy its API token. Do not reuse or widen the Viewer user that reads threats.
+2. In Cyber Sentinel open Integrations, SentinelOne. Paste the token into "Response API token" and save.
+3. Set "Isolation by Cyber Sentinel" to on and save. This asks for an authentication code and is audited.
+4. Run Test. The result should end with "Response token accepted: isolation by Cyber Sentinel is on."
+
+To switch it off again set "Isolation by Cyber Sentinel" to off. Nothing is sent from that moment, also not for
+requests that were already approved.
+
+### Safeguards
+
+- Only two requests can ever be sent: disconnect from network, and reconnect. Each names exactly one agent.
+- The request must have been approved on the Response page with a fresh code, by the same rules as above.
+- The computer name must match exactly one SentinelOne agent. With none or several, the request stays by hand,
+  and the page says so before anyone approves.
+- The connector acts only within 30 minutes of the approval. After that the request fails and needs a new approval.
+- At most 10 such approvals an hour.
+- A failed attempt is never repeated on its own: an approver approves again, or someone does it by hand.
+- Reconnecting needs an approver and a fresh code. If it fails, the computer stays isolated and the page says why.
+- Audit actions: `response.disconnect` and `response.connect` (actor `cybersentinel`), `response.retried`,
+  `response.reconnect_approved`, `integration.response_isolation_changed`.
+
 ## What comes next
 
-Each later step lets Cyber Sentinel carry out one action itself, through a separate account that can do only that
-one thing, created by you. The approval rules above stay the same. Planned order: SentinelOne isolation first, then
-a firewall block, then disabling an account.
+Each later step lets Cyber Sentinel carry out one more action itself, through a separate account that can do only
+that one thing, created by you. Planned: a firewall block, then disabling an account.

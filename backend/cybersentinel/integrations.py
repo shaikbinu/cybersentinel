@@ -441,9 +441,19 @@ CATALOGUE: tuple[Kind, ...] = (
                      "for internet access to that host, which an administrator approves under Internet access."),
           Field("api_token", "API token", secret=True, kind="password",
                 help="Settings, Users, Service Users, Create New: role Viewer, scope Account or Site, then copy the "
-                     "token (shown once). Service user tokens expire: note the date.")),
+                     "token (shown once). Service user tokens expire: note the date."),
+          Field("response_isolation", "Isolation by Cyber Sentinel", kind="select", options=("off", "on"),
+                default="off", required=False,
+                help="On: after approval on the Response page, Cyber Sentinel disconnects that one computer from "
+                     "the network through SentinelOne, and reconnects it on request. Needs the response token "
+                     "below. Changing this asks for an authentication code."),
+          Field("response_token", "Response API token (optional)", secret=True, kind="password", required=False,
+                help="Only for isolation. A second service user whose role can disconnect and reconnect endpoints "
+                     "and nothing else. Leave empty to keep SentinelOne read-only.")),
          worker="cs-s1",
-         notes=("Read-only: a Viewer service user can only read; the connector never mitigates, isolates or changes anything.",
+         notes=("Reading uses the Viewer token, which cannot change anything. Nothing is changed in SentinelOne "
+                "unless isolation is switched on here with a second token; then the only changes are disconnecting "
+                "one computer from the network and reconnecting it, each approved on the Response page.",
                 "Kept as alerts: threats (malicious and not mitigated opens an incident on its own). The agent list "
                 "appears with the endpoints.",
                 "Requests go through the egress proxy, to the approved console host only.")),
