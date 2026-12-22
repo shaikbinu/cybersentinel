@@ -20,8 +20,8 @@ For an action Cyber Sentinel carries out itself there are three more:
 
 import ipaddress
 import re
-from dataclasses import dataclass
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -181,8 +181,8 @@ def carry_out(db: Session, send: Callable[[str, str], int], now: datetime | None
     rows = db.execute(select(ResponseAction).where(
         ResponseAction.action == ISOLATE, ResponseAction.auto.is_(True),
         ResponseAction.status.in_(("approved", "undoing"))).order_by(ResponseAction.id).limit(20)
-        .with_for_update(skip_locked=True)).scalars().all()
-    for row in rows:
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True)).scalars().all()
+    for row in rows:                                    # populate_existing: never act on a remembered, older state
         undo = row.status == "undoing"
         asked_at = row.undo_requested_at if undo else row.decided_at
         what = "connect" if undo else "disconnect"
