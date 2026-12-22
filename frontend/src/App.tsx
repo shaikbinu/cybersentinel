@@ -24,6 +24,7 @@ import { AttackSurface } from "./pages/AttackSurface";
 import { Validation } from "./pages/Validation";
 import { PaloAlto } from "./pages/PaloAlto";
 import { Switches } from "./pages/Switches";
+import { Backup } from "./pages/Backup";
 import { CloudAws, CloudAzure, CloudGoogle, CloudOracle } from "./pages/Cloud";
 import { Vulnerabilities } from "./pages/Vulnerabilities";
 import { Network } from "./pages/Network";
@@ -48,6 +49,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/darkweb": DarkWeb,
   "/vulnerabilities": Vulnerabilities,
   "/email": EmailSecurity,
+  "/backup": Backup,
   "/hunting": Hunting,
   "/compliance": Compliance,
   "/attack-surface": AttackSurface,

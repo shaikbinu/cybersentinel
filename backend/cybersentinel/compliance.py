@@ -142,7 +142,10 @@ def credentials(ctx: Ctx) -> dict:
 
 
 def backup(ctx: Ctx) -> dict:
-    return _result("unknown", "Backup Security (Veeam) is not connected yet.", link=None)
+    from . import backup as veeam
+    if not veeam.receiving(ctx.db):
+        return _result("unknown", "Backup Security (Veeam) is not connected yet.", link="/backup")
+    return _from_findings(ctx, ("BK-",), (), "Backup jobs succeeded on their last run and nothing was deleted or switched off.", "", "/backup")
 
 
 LOG_SOURCES = {"wazuh": "Wazuh", "fortigate": "FortiGate", "sentinelone": "SentinelOne", "clear_ndr": "Clear NDR",

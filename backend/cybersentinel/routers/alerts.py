@@ -74,6 +74,8 @@ def _findings(db: Session) -> list[dict]:
     out += attacksurface.findings(db)
     from .. import cloud
     out += cloud.findings(db)
+    from .. import backup
+    out += backup.findings(db)
     return sorted(out, key=lambda x: -SEV_RANK.get(x["severity"], 0))
 
 

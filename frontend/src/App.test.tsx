@@ -103,12 +103,12 @@ describe("console", () => {
 
   it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "response.request"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
     };
-    window.history.pushState({}, "", "/backup");
+    window.history.pushState({}, "", "/response");
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Backup Security" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Response" })).toBeInTheDocument();
     expect(screen.getByText("Coming soon")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
@@ -1475,6 +1475,46 @@ describe("incident investigation", () => {
     await userEvent.click(within(screen.getByRole("region", { name: "Switch list" })).getByRole("button", { name: "ATH-SW-01" }));
     expect(activity).toHaveTextContent("undo shutdown");
     expect(activity).not.toHaveTextContent("guest");
+  });
+
+  it("shows Veeam job results, tampering and machines, and the set-up note before any event arrives", async () => {
+    const at = new Date(now).toISOString();
+    const empty = { runs: 0, failed: 0, last_run: null, last_result: null };
+    let body: object = { days: 7, receiving: false, truncated: false, servers: [],
+      kpis: { jobs: 0, jobs_failed: 0, jobs_warning: 0, jobs_overdue: 0, machines: 0, machines_failed: 0, tamper: 0, malware: 0, restores: 0 },
+      last_job: null, silent: false, silent_hours: 48, jobs: [], machines: [], config_backup: null, restore_tests: empty,
+      tamper: [], changes: [], failures: [] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/backup/summary": () => ({ status: 200, body }),
+    };
+    window.history.pushState({}, "", "/backup");
+    const first = render(<App />);
+    expect(await screen.findByText("No Veeam events received yet")).toBeInTheDocument();
+    first.unmount();
+    const run = (name: string, last_result: string, extra: object = {}) =>
+      ({ name, last_run: at, last_result, last_success: last_result === "failed" ? null : at, runs: 7, failed: last_result === "failed" ? 2 : 0, warnings: 0, ...extra });
+    body = { days: 7, receiving: true, truncated: false, servers: [{ name: "VEEAM01", last: at }],
+      kpis: { jobs: 2, jobs_failed: 1, jobs_warning: 0, jobs_overdue: 1, machines: 2, machines_failed: 1, tamper: 1, malware: 0, restores: 1 },
+      last_job: at, silent: false, silent_hours: 48,
+      jobs: [run("File servers", "failed", { type: "Backup", overdue: false }), run("Daily VMs", "success", { type: "Backup", overdue: true })],
+      machines: [run("FS01", "failed"), run("DC01", "success")],
+      config_backup: { last_run: at, last_result: "success", last_success: at },
+      restore_tests: { runs: 1, failed: 0, last_run: at, last_result: "success" },
+      tamper: [{ id: 1, ts: at, severity: "high", kind: "job_deleted", label: "Backup job deleted", class: "tamper", server: "VEEAM01", user: "CORP\\tempadmin", subject: "Archive", line: "Backup job Archive has been deleted" }],
+      changes: [{ id: 2, ts: at, severity: "medium", kind: "login_fail", label: "Sign-in refused", class: "access", server: "VEEAM01", user: "CORP\\tempadmin", subject: null, line: "Invalid MFA code has been entered" }],
+      failures: [{ id: 3, ts: at, severity: "medium", kind: "job", label: "Backup job failed", class: "job", server: "VEEAM01", user: null, subject: "File servers", line: "Backup job File servers finished with Failed." }] };
+    render(<App />);
+    expect(await screen.findByLabelText("Backup summary")).toHaveTextContent("Jobs failed1of 2 job(s)");
+    expect(screen.getByRole("region", { name: "Deletions and tampering" })).toHaveTextContent("CORP\\tempadmin");
+    const jobs = screen.getByRole("region", { name: "Jobs" });
+    expect(jobs).toHaveTextContent("stopped running");
+    expect(jobs).toHaveTextContent("Restore tests (SureBackup): 1 run(s), 0 failed");
+    const machines = screen.getByRole("region", { name: "Machines" });
+    expect(machines).toHaveTextContent("FS01");
+    expect(machines).not.toHaveTextContent("DC01");
+    await userEvent.click(within(machines).getByRole("button", { name: "Show all 2 machines" }));
+    expect(machines).toHaveTextContent("DC01");
   });
 
   it("shows a cloud account's score, alerts, cost and savings, and the set-up note before it is added", async () => {

@@ -1,0 +1,259 @@
+<!--
+  Cyber Sentinel rules for Veeam Backup & Replication events (Windows event log "Veeam Backup"), for the Wazuh manager.
+
+  Install: copy to /var/ossec/etc/rules/cybersentinel_veeam_rules.xml on the Wazuh server (owner wazuh, mode 0660),
+  check with /var/ossec/bin/wazuh-analysisd -t, then restart the manager. Steps: docs/runbooks/backup-veeam.md.
+
+  - Rule ids 119900 to 119949 (custom range, next to the switch rules 119850-119899).
+  - The Wazuh agent on the Veeam backup server must read the "Veeam Backup" event log (agent.conf in this folder).
+  - The parent rule recognises the event log and is never written to the alert index (no_log): Veeam events that
+    match no child rule (jobs starting, restore points created, licence reports) cost no disk space on the Wazuh server.
+  - Every stored event is in the rule group "cybersentinel_veeam". Cyber Sentinel copies these at level 3 and above
+    and reads the job, machine, result and user from the event message. Event ids are from Veeam's Event Reference.
+  - Levels: 3 = record (job, machine, configuration backup and SureBackup results, restores), 4 to 7 = worth a look
+    (warnings, failures, settings changed, sign-in problems), 8 to 10 = tampering (restore points, jobs or passwords
+    deleted, protection switched off), 12 = act (a repository deleted, many restore points deleted, malware found).
+-->
+<group name="cybersentinel_veeam,">
+
+  <!-- Parent: any event of the Veeam Backup & Replication event log -->
+  <rule id="119900" level="3">
+    <if_sid>60000</if_sid>
+    <field name="win.system.channel">^Veeam Backup$</field>
+    <description>Veeam Backup and Replication event</description>
+    <options>no_log</options>
+  </rule>
+
+  <!-- Results: backup, backup copy, agent, application policy, file and tape jobs -->
+  <rule id="119910" level="3">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^190$|^490$|^790$|^36022$|^151$|^451$|^194$</field>
+    <description>Veeam: backup job finished</description>
+    <group>cs_veeam_job,</group>
+  </rule>
+
+  <rule id="119911" level="4">
+    <if_sid>119910</if_sid>
+    <field name="win.system.message" type="pcre2">(?i)finished with\W{0,3}warning</field>
+    <description>Veeam: backup job finished with a warning</description>
+    <group>cs_veeam_job,</group>
+  </rule>
+
+  <rule id="119912" level="7">
+    <if_sid>119910</if_sid>
+    <field name="win.system.message" type="pcre2">(?i)finished with\W{0,3}(failed|error)</field>
+    <description>Veeam: backup job failed</description>
+    <mitre><id>T1490</id></mitre>
+    <group>cs_veeam_job,</group>
+  </rule>
+
+  <!-- Results per machine -->
+  <rule id="119913" level="3">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^150$|^450$|^36024$</field>
+    <description>Veeam: backup of one machine finished</description>
+    <group>cs_veeam_task,</group>
+  </rule>
+
+  <rule id="119914" level="5">
+    <if_sid>119913</if_sid>
+    <field name="win.system.message" type="pcre2">(?i)finished with\W{0,3}(failed|error)</field>
+    <description>Veeam: backup of one machine failed</description>
+    <group>cs_veeam_task,</group>
+  </rule>
+
+  <!-- Configuration backup of the backup server itself -->
+  <rule id="119915" level="3">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^40700$</field>
+    <description>Veeam: configuration backup finished</description>
+    <group>cs_veeam_config_backup,</group>
+  </rule>
+
+  <rule id="119916" level="7">
+    <if_sid>119915</if_sid>
+    <field name="win.system.message" type="pcre2">(?i)result:\W{0,3}(failed|error)</field>
+    <description>Veeam: configuration backup failed</description>
+    <group>cs_veeam_config_backup,</group>
+  </rule>
+
+  <!-- Restore tests (SureBackup) and restores -->
+  <rule id="119917" level="3">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^390$</field>
+    <description>Veeam: restore test (SureBackup) finished</description>
+    <group>cs_veeam_restore_test,</group>
+  </rule>
+
+  <rule id="119918" level="7">
+    <if_sid>119917</if_sid>
+    <field name="win.system.message" type="pcre2">(?i)finished with\W{0,3}(failed|error)</field>
+    <description>Veeam: restore test (SureBackup) failed</description>
+    <group>cs_veeam_restore_test,</group>
+  </rule>
+
+  <rule id="119919" level="3">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^210$|^290$|^40210$|^40290$</field>
+    <description>Veeam: restore started or finished</description>
+    <group>cs_veeam_restore,</group>
+  </rule>
+
+  <!-- Tampering: things an attacker does before encrypting -->
+  <rule id="119920" level="10">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^23090$|^23230$|^23490$|^29120$</field>
+    <description>Veeam: backup job or protection group deleted</description>
+    <mitre><id>T1490</id><id>T1485</id></mitre>
+    <group>cs_veeam_job_deleted,</group>
+  </rule>
+
+  <rule id="119921" level="8">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^10050$</field>
+    <description>Veeam: restore point deleted by a user</description>
+    <mitre><id>T1490</id><id>T1485</id></mitre>
+    <group>cs_veeam_point_deleted,</group>
+  </rule>
+
+  <rule id="119922" level="12" frequency="10" timeframe="600">
+    <if_matched_sid>119921</if_matched_sid>
+    <description>Veeam: many restore points deleted in ten minutes</description>
+    <mitre><id>T1490</id><id>T1485</id></mitre>
+    <group>cs_veeam_mass_delete,</group>
+  </rule>
+
+  <rule id="119923" level="12">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^28200$|^30200$|^28980$|^29900$|^32200$|^41402$</field>
+    <description>Veeam: backup repository or storage removed</description>
+    <mitre><id>T1490</id><id>T1485</id></mitre>
+    <group>cs_veeam_repository_deleted,</group>
+  </rule>
+
+  <rule id="119924" level="10">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^41800$|^41810$</field>
+    <description>Veeam: refused attempt to delete a backup or change a security setting</description>
+    <mitre><id>T1490</id></mitre>
+    <group>cs_veeam_delete_refused,</group>
+  </rule>
+
+  <rule id="119925" level="8">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^32120$|^23320$|^29150$|^41200$</field>
+    <description>Veeam: machines removed from a job, or backups detached from it</description>
+    <mitre><id>T1490</id></mitre>
+    <group>cs_veeam_objects_removed,</group>
+  </rule>
+
+  <rule id="119926" level="8">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^31800$|^25500$</field>
+    <description>Veeam: encryption password or stored credentials deleted</description>
+    <mitre><id>T1485</id></mitre>
+    <group>cs_veeam_secret_deleted,</group>
+  </rule>
+
+  <rule id="119927" level="10">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^40201$|^40204$|^42401$</field>
+    <description>Veeam: multi-factor authentication or four-eyes authorization switched off</description>
+    <mitre><id>T1556</id><id>T1562</id></mitre>
+    <group>cs_veeam_protection_off,</group>
+  </rule>
+
+  <rule id="119928" level="6">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^42260$|^42280$|^42290$|^40400$|^40600$|^42901$</field>
+    <description>Veeam: malware detection settings or exclusions changed</description>
+    <mitre><id>T1562</id></mitre>
+    <group>cs_veeam_detection_changed,</group>
+  </rule>
+
+  <!-- Malware found in backups -->
+  <rule id="119929" level="12">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^41600$|^42220$</field>
+    <description>Veeam: malware activity detected in a backup</description>
+    <mitre><id>T1486</id></mitre>
+    <group>cs_veeam_malware,</group>
+  </rule>
+
+  <rule id="119930" level="5">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^41610$|^42230$</field>
+    <description>Veeam: machine or restore point marked as clean by a user</description>
+    <group>cs_veeam_marked_clean,</group>
+  </rule>
+
+  <!-- Changes -->
+  <rule id="119931" level="5">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^23050$|^23220$|^23450$|^23130$|^31500$</field>
+    <description>Veeam: job settings changed</description>
+    <group>cs_veeam_job_changed,config_change,</group>
+  </rule>
+
+  <rule id="119932" level="6">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^28100$|^30100$|^28970$|^29800$|^26500$</field>
+    <description>Veeam: backup repository settings changed</description>
+    <group>cs_veeam_repository_changed,config_change,</group>
+  </rule>
+
+  <rule id="119933" level="6">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^31200$|^31400$|^31300$|^31310$|^31320$</field>
+    <description>Veeam: user, group or role changed</description>
+    <mitre><id>T1098</id></mitre>
+    <group>cs_veeam_users_changed,</group>
+  </rule>
+
+  <rule id="119934" level="5">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^31000$|^31100$|^42800$|^31700$</field>
+    <description>Veeam: backup server settings changed</description>
+    <group>cs_veeam_settings_changed,config_change,</group>
+  </rule>
+
+  <rule id="119935" level="6">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^42402$</field>
+    <description>Veeam: a deletion is waiting for a second administrator's approval</description>
+    <group>cs_veeam_approval_requested,</group>
+  </rule>
+
+  <!-- Sign-in problems -->
+  <rule id="119936" level="5">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^40205$|^40207$|^44002$</field>
+    <description>Veeam: sign-in refused (wrong authentication code or not authorized)</description>
+    <mitre><id>T1110</id></mitre>
+    <group>cs_veeam_login_fail,authentication_failed,</group>
+  </rule>
+
+  <rule id="119937" level="10">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^40206$</field>
+    <description>Veeam: too many wrong authentication codes for one user</description>
+    <mitre><id>T1110</id></mitre>
+    <group>cs_veeam_mfa_exceeded,authentication_failures,</group>
+  </rule>
+
+  <!-- Problems -->
+  <rule id="119938" level="7">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^21224$|^21214$</field>
+    <description>Veeam: connection to a backup repository or proxy lost</description>
+    <group>cs_veeam_connection_lost,</group>
+  </rule>
+
+  <rule id="119939" level="5">
+    <if_sid>119900</if_sid>
+    <field name="win.system.eventID">^24030$|^24050$|^24070$|^24080$</field>
+    <description>Veeam: licence expired, exceeded or removed</description>
+    <group>cs_veeam_licence,</group>
+  </rule>
+
+</group>
