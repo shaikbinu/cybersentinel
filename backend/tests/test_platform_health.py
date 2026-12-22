@@ -101,6 +101,30 @@ def test_wazuh_running_but_storing_no_alerts(db, bao):
     assert platform_health.problems(db, now) == []
 
 
+def test_clear_ndr_answering_but_holding_no_alerts(db, bao):
+    bao.sealed = False
+    now = datetime.now(UTC)
+    ms = lambda dt: int(dt.timestamp() * 1000)   # noqa: E731
+    db.add(ConnectorStatus(name="clear_ndr", last_attempt=now, last_success=now,
+                           detail={"new_alerts": 0, "day_total": 0, "day_total_at": ms(now - timedelta(minutes=20))}))
+    db.commit()
+    probs = platform_health.problems(db, now)
+    assert [p["key"] for p in probs] == ["quiet:clear_ndr"] and probs[0]["severity"] == "high"
+    assert probs[0]["title"] == "Clear NDR has stored no alerts in the last 24 hours"
+    assert "fluentd" in probs[0]["detail"] and not any(c in probs[0]["detail"] for c in "()[]{}*_")
+    row = db.get(ConnectorStatus, "clear_ndr")
+    for detail in ({"day_total": 4, "day_total_at": ms(now)},                           # Clear NDR holds alerts
+                   {"day_total": 0, "day_total_at": ms(now - timedelta(hours=5))},      # an old count: no guess
+                   {"day_total": None, "day_total_at": None}, {"day_total": 0}, {}):   # not counted yet
+        row.detail = detail
+        db.commit()
+        assert platform_health.problems(db, now) == [], detail
+    row.detail = {"day_total": 0, "day_total_at": ms(now)}
+    db.add(Integration(name="clear_ndr", enabled=False, settings={}, secret_fields=[]))  # switched off: not reported
+    db.commit()
+    assert platform_health.problems(db, now) == []
+
+
 def test_vault_unreachable_is_reported(db, monkeypatch):
     def down(*a, **k):
         raise vault.VaultError("OpenBao not reachable: timed out")
