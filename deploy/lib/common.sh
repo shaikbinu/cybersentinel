@@ -22,7 +22,8 @@ CS_AD_CONN_IP=172.31.10.21      # AD collector (module 7): the only container al
 CS_FGT_CONN_IP=172.31.10.22     # FortiGate connector (module 8): only to the FortiGate address(es) set in the console
 CS_NDR_CONN_IP=172.31.10.23     # Clear NDR connector (module 8): only to the Clear NDR address set in the console
 CS_PAN_CONN_IP=172.31.10.24     # Palo Alto connector: only to the Palo Alto firewall address(es) set in the console
-CS_MISP_CORE_IP=172.31.20.40   # MISP core (module 4): the only MISP container allowed to use Squid (CIRCL feed)
+CS_VEEAM_CONN_IP=172.31.10.25   # Veeam connector: only to the Veeam backup server address set in the console
+CS_MISP_CORE_IP=172.31.20.40  # MISP core (module 4): the only MISP container allowed to use Squid (CIRCL feed)
 CS_NET_APP=172.31.20.0/24
 CS_NET_DATA=172.31.30.0/24
 CS_NET_AI=172.31.40.0/24;      CS_AI_BRIDGE_IP=172.31.40.1; CS_GATEWAY_IP=172.31.40.10
