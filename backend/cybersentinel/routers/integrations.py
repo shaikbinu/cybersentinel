@@ -31,7 +31,7 @@ router = APIRouter(prefix="/integrations", tags=["integrations"])
 _AD_USER = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,200}|[A-Za-z0-9.-]{1,64}\\[A-Za-z0-9._-]{1,64}")
 PERM = "connectors.manage"
 # LAN devices polled over HTTPS; the server firewall follows their address (connectors/lan.py)
-_LAN = ("fortigate", "clear_ndr", "paloalto")
+_LAN = ("fortigate", "clear_ndr", "paloalto", "veeam")
 
 
 def _field(f: ig.Field) -> dict:
@@ -277,6 +277,8 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 v = v.lower().strip(".")
                 if not ig.HOST_RE.match(v) and not re.fullmatch(r"[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+", v):
                     raise Problem(400, "Enter the domain's DNS name, for example corp.example.com")
+            if k.name == "veeam" and f.key == "username" and not re.fullmatch(r"[A-Za-z0-9._@\\$-]{1,128}", v):
+                raise Problem(400, "Enter the account as user, user@domain or DOMAIN\\user")
             if k.name == "active_directory" and f.key == "bind_user" and not _AD_USER.fullmatch(v):
                 raise Problem(400, "Enter the account as user@domain or DOMAIN\\user")
         out[key] = v
@@ -397,7 +399,7 @@ def _lan_address(name: str, value: str) -> str:
     try:
         targets = lan.parse_targets(value, t.default_port)
     except ValueError:
-        raise Problem(400, "Enter the address as an IP address, with :port if it is not 443") from None
+        raise Problem(400, f"Enter the address as an IP address, with :port if it is not {t.default_port}") from None
     if not targets:
         raise Problem(400, f"Enter the {t.label} address")
     bad = [ip for ip, _ in targets if not lan.ip_allowed(ip)]

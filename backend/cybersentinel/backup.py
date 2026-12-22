@@ -4,12 +4,16 @@
 The Wazuh agent on the Veeam backup server reads the Windows event log "Veeam Backup". The Cyber Sentinel rules on
 the Wazuh server (deploy/backup/wazuh/cybersentinel_veeam_rules.xml, rule group `cybersentinel_veeam`, ids
 119900-119949) decide which events are kept. The Wazuh connector copies those from level 3, and this module reads the
-job, machine, result and user out of each event message. Nothing is sent to the Veeam server, and this works with
-every Veeam licence (the Veeam REST API is not used).
+job, machine, result and user out of each event message. Nothing is sent to the Veeam server for this part, and it
+works with every Veeam licence.
 
 Shown: the last result of every job and machine, jobs that stopped running, the configuration backup, restore tests,
 and what an attacker does before encrypting: restore points, jobs or repositories deleted, protection switched off,
 and malware that Veeam found in a backup.
+
+Optional second source: the Veeam connector (connectors/veeam.py, container cs-veeam) reads the repositories through
+the Veeam REST API with a read-only account: free space, and whether immutability is switched on. The event log does
+not say either.
 """
 
 import re
@@ -22,8 +26,11 @@ from sqlalchemy.orm import Session
 
 from . import noise
 from .feeds import clean
-from .models import Alert
+from .models import Alert, ConnectorStatus, Integration
 
+CONNECTOR = "veeam"
+REPO_STALE = timedelta(hours=6)     # repository data older than this is shown, but raises no finding
+LOW_SPACE, VERY_LOW_SPACE = 10, 5   # percent free
 GROUP = "cybersentinel_veeam"
 MIN_LEVEL = 3
 MAX_ROWS = 20000
@@ -75,6 +82,8 @@ STEPS = {
     "silent": "On the Veeam server check that the Veeam Backup Service runs and that jobs are enabled and scheduled. If jobs did run, check that the Wazuh agent on the Veeam server is connected and still reads the Veeam Backup event log.",
     "overdue": "Veeam console, Home, Jobs: check that the job is enabled and still has a schedule. A disabled job reports no error; it just stops protecting its machines.",
     "config": "Veeam console, main menu, Configuration Backup: check the target repository and run Backup now. Without it the backup server itself cannot be rebuilt quickly.",
+    "space": "Veeam console, Backup Infrastructure, Backup Repositories: check what fills the repository. Shorten the retention of the largest jobs, move old backups to another tier, or add space. A full repository makes every job that writes to it fail.",
+    "immutable": "Keep at least one copy of the backups where it cannot be deleted for a set time: a hardened Linux repository, object storage with Object Lock, or tape taken offline. Ransomware operators delete backups first; an immutable copy is what makes a restore possible.",
 }
 
 _RESULT = re.compile(r"(?i)(?:finished with|result:)\W{0,3}(success|warning|failed|error)")
@@ -152,6 +161,32 @@ def _public(rows: dict) -> list[dict]:
     return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows.values()]
 
 
+def repositories(db: Session, now: datetime) -> dict:
+    """What the Veeam connector last read: the backup server, and each repository with its free space and whether
+    immutability is on (None = this kind of repository does not say). `set_up` is false until the integration has
+    an address and an account."""
+    integ = db.get(Integration, CONNECTOR)
+    st = db.get(ConnectorStatus, CONNECTOR)
+    detail = (st.detail or {}) if st else {}
+    rows = []
+    for r in detail.get("repositories") or []:
+        cap, free = r.get("capacity_gb"), r.get("free_gb")
+        pct = round(free * 100 / cap, 1) if isinstance(cap, int | float) and isinstance(free, int | float) and cap > 0 else None
+        rows.append({"name": clean(r.get("name"), 120) or "Unnamed repository", "type": clean(r.get("type"), 60),
+                     "host": clean(r.get("host"), 120) or None, "path": clean(r.get("path"), 200) or None,
+                     "capacity_gb": cap, "free_gb": free, "free_percent": pct,
+                     "immutable": r.get("immutable"), "immutable_days": r.get("immutable_days"),
+                     "online": r.get("online"), "member_of": clean(r.get("member_of"), 120) or None})
+    rows.sort(key=lambda r: (r["immutable"] is not False, r["free_percent"] if r["free_percent"] is not None else 101,
+                             r["name"].lower()))
+    last = st.last_success if st else None
+    return {"set_up": bool(integ and integ.secret_fields and (integ.settings or {}).get("address")),
+            "enabled": bool(integ and integ.enabled), "last_success": last,
+            "error": (st.last_error if st else None) or None,
+            "fresh": bool(last and now - last <= REPO_STALE),
+            "server": detail.get("server") or None, "skipped": detail.get("skipped") or [], "rows": rows[:200]}
+
+
 def summary(db: Session, now: datetime, days: int = 7) -> dict:
     since = now - timedelta(days=days)
     rows = db.execute(select(Alert).where(Alert.source == "wazuh", Alert.ts >= since,
@@ -222,18 +257,42 @@ def summary(db: Session, now: datetime, days: int = 7) -> dict:
         "tamper": by_class("tamper", "detect")[:60], "changes": by_class("change", "access", "problem", "restore")[:80],
         "failures": by_class("job", "task", "config", "test")[:60],
         "kinds": [{"key": k, "count": n} for k, n in counts.most_common()],
+        "repositories": repositories(db, now),
     }
+
+
+def _repository_findings(db: Session, now: datetime, base: dict) -> list[dict]:
+    """BK-07 a repository nearly full, BK-08 no repository with immutability. Only from data read in the last hours."""
+    rep = repositories(db, now)
+    if not (rep["enabled"] and rep["fresh"] and rep["rows"]):
+        return []
+    out: list[dict] = []
+    seen = rep["last_success"].isoformat()
+    low = [r for r in rep["rows"] if r["free_percent"] is not None and r["free_percent"] < LOW_SPACE]
+    if low:
+        worst = min(r["free_percent"] for r in low)
+        names = ", ".join(f"{r['name']} ({r['free_percent']:g}% free)" for r in low[:8])
+        out.append({**base, "code": "BK-07", "severity": "high" if worst < VERY_LOW_SPACE else "medium",
+                    "subject": f"{len(low)} repository(ies)",
+                    "title": clean(f"{len(low)} backup repository(ies) nearly full: {names}", 300),
+                    "steps": STEPS["space"], "seen": seen})
+    known = [r for r in rep["rows"] if r["immutable"] is not None]
+    if known and not any(r["immutable"] for r in known):
+        out.append({**base, "code": "BK-08", "severity": "medium", "subject": f"{len(known)} repository(ies)",
+                    "title": "No backup repository has immutability switched on (tape and other offline copies are not counted here)",
+                    "steps": STEPS["immutable"], "seen": seen})
+    return out
 
 
 def findings(db: Session, now: datetime | None = None) -> list[dict]:
     """BK- findings for the Alerts page: failed and stopped jobs, malware in backups, deletions and protection
-    switched off, and a silent backup server."""
-    if not receiving(db):
-        return []
+    switched off, a silent backup server, and (with the Veeam connector) full or unprotected repositories."""
     now = now or datetime.now(UTC)
-    s = summary(db, now, FINDING_DAYS)
     base = {"category": "Backup", "source": "Veeam", "link": "/backup"}
-    out: list[dict] = []
+    out: list[dict] = _repository_findings(db, now, base)
+    if not receiving(db):
+        return out
+    s = summary(db, now, FINDING_DAYS)
     failed = [j for j in s["jobs"] if j["last_result"] == "failed"]
     if failed:
         names = ", ".join(j["name"] for j in failed[:8])

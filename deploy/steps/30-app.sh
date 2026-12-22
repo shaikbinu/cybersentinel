@@ -63,6 +63,10 @@ fi
 if [[ -s $CS_SECRETS/pan_bao_role_id && -s $CS_SECRETS/pan_bao_secret_id ]]; then
   profiles+=(paloalto); containers+=(cs-paloalto)
 fi
+# Veeam connector: once step 34 (run by step 40) has issued its AppRole
+if [[ -s $CS_SECRETS/veeam_bao_role_id && -s $CS_SECRETS/veeam_bao_secret_id ]]; then
+  profiles+=(veeam); containers+=(cs-veeam)
+fi
 # Microsoft 365 / Entra connector (module 8): once step 34 (run by step 38) has issued its AppRole
 if [[ -s $CS_SECRETS/m365_bao_role_id && -s $CS_SECRETS/m365_bao_secret_id ]]; then
   profiles+=(m365); containers+=(cs-m365)

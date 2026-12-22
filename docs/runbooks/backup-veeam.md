@@ -4,16 +4,17 @@ Veeam Backup & Replication writes every job result and every administrative acti
 "Veeam Backup" on the backup server. The Wazuh agent on that server reads the log, the Cyber Sentinel rules on the
 Wazuh server pick out the events, and Cyber Sentinel copies them through its existing read-only Wazuh connection and
 shows them on the Backup Security page. Nothing is installed on the Veeam server besides the Wazuh agent it already
-has, nothing is ever sent to Veeam, and it works with every Veeam licence (the Veeam REST API is not used).
+has, nothing is sent to Veeam for this part, and it works with every Veeam licence.
 
 Shown: the last result of every job and machine, jobs that stopped running, the configuration backup, restore tests
 (SureBackup), and what an attacker does before encrypting: restore points, jobs or repositories deleted,
 multi-factor authentication or four-eyes authorization switched off, and malware that Veeam found in a backup.
 
-Not shown (Veeam does not write it to the event log): free space on repositories, and whether immutability is switched
-on for a repository. A change to a repository's settings is shown.
+Veeam does not write two things to the event log: free space on repositories, and whether immutability is switched
+on for a repository. Those are read by the optional Veeam connector (section 4), through the Veeam REST API with a
+read-only account. It needs Veeam 12 or later with an Enterprise Plus or Veeam Universal Licence.
 
-Order: 1. Wazuh server, 2. the agent on the Veeam server, 3. check.
+Order: 1. Wazuh server, 2. the agent on the Veeam server, 3. check, 4. (optional) repositories.
 
 ## 1. On the Wazuh server
 
@@ -84,6 +85,57 @@ Nothing arriving:
 - If events arrive but no "Veeam: ..." alert appears, send one event's text (Event Viewer, the event, General tab) so
   the rules can be matched to that Veeam version's wording.
 
+## 4. Repositories: free space and immutability (Veeam connector)
+
+The connector `cs-veeam` signs in to the Veeam REST API and then only reads the repository lists. It runs in its own
+container with a fixed address; the server firewall lets it open TCP only to the Veeam address and port set on the
+Integrations page.
+
+### 4.1 On the Veeam server
+
+1. Create an account for Cyber Sentinel only (a local Windows user on the backup server, or a domain user), with a
+   long random password. It needs no Windows administrator rights.
+2. Veeam console, main menu, Users and Roles, Add: that account, role **Veeam Backup Viewer** only. This role can
+   read and cannot change, start or delete anything.
+3. If multi-factor authentication is on in Veeam: edit the account in Users and Roles and tick "This is a service
+   account". The REST API cannot answer an MFA prompt.
+4. The service "Veeam Backup Server RESTful API Service" must be running (it is by default, on TCP 9419).
+
+### 4.2 Network
+
+The Cyber Sentinel server must reach the Veeam server on TCP 9419. If they are in different networks, allow on the
+firewall between them: source the Cyber Sentinel server, destination the Veeam server, TCP 9419. Also allow it in
+Windows Firewall on the Veeam server if the rule Veeam created does not cover that source.
+
+Check from the Cyber Sentinel server (replace the address):
+
+```
+timeout 5 bash -c '</dev/tcp/172.16.60.100/9419' && echo OPEN || echo CLOSED
+```
+
+### 4.3 On the Cyber Sentinel server
+
+Once, as root (asks for an OpenBao administrator login):
+
+```
+deploy/steps/40-veeam.sh
+```
+
+### 4.4 In the console
+
+1. Integrations, Veeam Backup & Replication, Edit: enter the Veeam server's address and save. This asks for your
+   authentication code. The server firewall follows within a minute.
+2. Test: the card shows the fingerprint of the certificate the Veeam server presents. Compare it with the Veeam
+   server (Veeam console, main menu, Options, Security, the certificate's thumbprint is SHA-1; to compare SHA-256,
+   open `https://<address>:9419` in a browser and view the certificate), then Trust.
+3. Enter the account and its password, save, and switch the integration on.
+4. Test again: "Connected ... read-only", with the number of repositories and how many have immutability on.
+
+The Backup Security page then shows the Repositories table, refreshed every five minutes.
+
+Server name and Veeam version are not shown with a Viewer account: Veeam answers that request to administrators
+only. That is expected; do not raise the role for it.
+
 ## What raises a finding or an incident
 
 | Event | Where it appears |
@@ -94,6 +146,11 @@ Nothing arriving:
 | No job has reported for 48 hours | Alerts, finding BK-04 |
 | A job stopped running on its usual schedule | Alerts, finding BK-05 |
 | The configuration backup failed | Alerts, finding BK-06 |
+| A repository has less than 10% free space (high below 5%) | Alerts, finding BK-07 (Veeam connector) |
+| No repository has immutability switched on | Alerts, finding BK-08 (Veeam connector) |
+
+BK-08 looks at repositories only. Tape and other offline copies are not repositories: if those are your protected
+copy, accept the finding with that reason.
 
 The ISO 27001 control A.8.13 (Information backup) on the Compliance page follows these findings.
 
@@ -103,4 +160,5 @@ first step of most ransomware attacks, so each one should be recognised by someb
 ## Remove
 
 Delete the rules file on the Wazuh server and restart the manager; remove the `<localfile>` block from the group's
-`agent.conf`.
+`agent.conf`. Veeam connector: switch the integration off on the Integrations page and remove the account in Veeam,
+Users and Roles.

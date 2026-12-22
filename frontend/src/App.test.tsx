@@ -1483,7 +1483,8 @@ describe("incident investigation", () => {
     let body: object = { days: 7, receiving: false, truncated: false, servers: [],
       kpis: { jobs: 0, jobs_failed: 0, jobs_warning: 0, jobs_overdue: 0, machines: 0, machines_failed: 0, tamper: 0, malware: 0, restores: 0 },
       last_job: null, silent: false, silent_hours: 48, jobs: [], machines: [], config_backup: null, restore_tests: empty,
-      tamper: [], changes: [], failures: [] };
+      tamper: [], changes: [], failures: [],
+      repositories: { set_up: false, enabled: false, last_success: null, error: null, fresh: false, server: null, skipped: [], rows: [] } };
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
       "GET /api/v1/backup/summary": () => ({ status: 200, body }),
@@ -1491,6 +1492,7 @@ describe("incident investigation", () => {
     window.history.pushState({}, "", "/backup");
     const first = render(<App />);
     expect(await screen.findByText("No Veeam events received yet")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Repositories" })).toHaveTextContent("Free space and immutability are not read yet");
     first.unmount();
     const run = (name: string, last_result: string, extra: object = {}) =>
       ({ name, last_run: at, last_result, last_success: last_result === "failed" ? null : at, runs: 7, failed: last_result === "failed" ? 2 : 0, warnings: 0, ...extra });
@@ -1503,7 +1505,10 @@ describe("incident investigation", () => {
       restore_tests: { runs: 1, failed: 0, last_run: at, last_result: "success" },
       tamper: [{ id: 1, ts: at, severity: "high", kind: "job_deleted", label: "Backup job deleted", class: "tamper", server: "VEEAM01", user: "CORP\\tempadmin", subject: "Archive", line: "Backup job Archive has been deleted" }],
       changes: [{ id: 2, ts: at, severity: "medium", kind: "login_fail", label: "Sign-in refused", class: "access", server: "VEEAM01", user: "CORP\\tempadmin", subject: null, line: "Invalid MFA code has been entered" }],
-      failures: [{ id: 3, ts: at, severity: "medium", kind: "job", label: "Backup job failed", class: "job", server: "VEEAM01", user: null, subject: "File servers", line: "Backup job File servers finished with Failed." }] };
+      failures: [{ id: 3, ts: at, severity: "medium", kind: "job", label: "Backup job failed", class: "job", server: "VEEAM01", user: null, subject: "File servers", line: "Backup job File servers finished with Failed." }],
+      repositories: { set_up: true, enabled: true, last_success: at, error: null, fresh: true, server: { name: "VEEAM01", version: "12.3.2.4165" }, skipped: [],
+        rows: [{ name: "Main", type: "Windows", host: "VEEAM01", path: "E:\\Backups", capacity_gb: 2048, free_gb: 82, free_percent: 4, immutable: false, immutable_days: null, online: true, member_of: null },
+          { name: "Vault", type: "Hardened Linux", host: null, path: null, capacity_gb: 4096, free_gb: 2048, free_percent: 50, immutable: true, immutable_days: 14, online: true, member_of: null }] } };
     render(<App />);
     expect(await screen.findByLabelText("Backup summary")).toHaveTextContent("Jobs failed1of 2 job(s)");
     expect(screen.getByRole("region", { name: "Deletions and tampering" })).toHaveTextContent("CORP\\tempadmin");
@@ -1515,6 +1520,11 @@ describe("incident investigation", () => {
     expect(machines).not.toHaveTextContent("DC01");
     await userEvent.click(within(machines).getByRole("button", { name: "Show all 2 machines" }));
     expect(machines).toHaveTextContent("DC01");
+    const repos = screen.getByRole("region", { name: "Repositories" });
+    expect(repos).toHaveTextContent("4% 82 GB");
+    expect(repos).toHaveTextContent("2.0 TB");
+    expect(repos).toHaveTextContent("on, 14 days");
+    expect(repos).toHaveTextContent("Backup server VEEAM01, Veeam 12.3.2.4165");
   });
 
   it("shows a cloud account's score, alerts, cost and savings, and the set-up note before it is added", async () => {
