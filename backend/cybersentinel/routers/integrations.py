@@ -411,15 +411,16 @@ def _lan_address(name: str, value: str) -> str:
     return lan.fmt(targets)
 
 
-def _fresh_mfa(db: Session, request: Request, p: Principal, code: str | None, name: str, action: str) -> None:
-    """A network change needs a fresh MFA code (each code works once)."""
+def _fresh_mfa(db: Session, request: Request, p: Principal, code: str | None, name: str, action: str,
+               what: str = "change network addresses") -> None:
+    """A network change, or switching a response action on or off, needs a fresh MFA code (each code works once)."""
     u = p.user
     step = verify_totp(decrypt_totp_secret(u.totp_secret_enc, str(u.id)), code, u.totp_last_step) \
         if (u.totp_secret_enc and code) else None
     if step is None:
         _audit(db, request, p, action, name, {"reason": "invalid or missing MFA code"}, outcome="failure")
         db.commit()
-        raise Problem(401, "Enter a current authentication code to change network addresses")
+        raise Problem(401, f"Enter a current authentication code to {what}")
     u.totp_last_step = step
 
 
@@ -570,6 +571,10 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
         _fresh_mfa(db, request, p, body.code, name, "integration.ad_dcs_changed")
     if k.name in _LAN and "address" in changes:
         _fresh_mfa(db, request, p, body.code, name, "integration.address_changed")
+    if k.name == "sentinelone" and "response_isolation" in changes:
+        # Lets Cyber Sentinel change something on a protected system: administrator plus a fresh MFA code.
+        _fresh_mfa(db, request, p, body.code, name, "integration.response_isolation_changed",
+                   "switch isolation by Cyber Sentinel on or off")
     if changes:
         r.settings = {**(r.settings or {}), **values}
         r.updated_at, r.updated_by = datetime.now(UTC), p.user.username
@@ -583,6 +588,9 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
         if k.name in _LAN and "address" in changes:
             _audit(db, request, p, "integration.address_changed", name,
                    {"from": changes["address"][0], "to": changes["address"][1], "mfa": True, "protocol": "tcp"})
+        if k.name == "sentinelone" and "response_isolation" in changes:
+            _audit(db, request, p, "integration.response_isolation_changed", name,
+                   {"from": changes["response_isolation"][0], "to": changes["response_isolation"][1], "mfa": True})
         if k.name == "active_directory" and "protocol" in changes and changes["protocol"][1] == "ldap":
             _audit(db, request, p, "integration.unencrypted_connection", name,
                    {"protocol": "ldap", "note": "plain LDAP chosen: directory data is not encrypted"})
