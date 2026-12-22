@@ -1,0 +1,82 @@
+/* Sign-in page: brand and features on the left, the shield diagram in the middle, the form on the right. */
+.si {
+  min-height: 100%; display: flex; flex-direction: column;
+  background:
+    radial-gradient(900px 520px at 50% 42%, rgba(37, 99, 235, 0.22), transparent 70%),
+    linear-gradient(rgba(56, 189, 248, 0.035) 1px, transparent 1px) 0 0 / 44px 44px,
+    linear-gradient(90deg, rgba(56, 189, 248, 0.035) 1px, transparent 1px) 0 0 / 44px 44px,
+    linear-gradient(160deg, #071430, #050a18 60%);
+}
+.si-main {
+  flex: 1; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(360px, 1.5fr) minmax(340px, 440px);
+  gap: 2.5rem; align-items: center; padding: 3rem 3.5rem; max-width: 1700px; width: 100%; margin: 0 auto;
+}
+
+/* Left: brand, tagline, features */
+.si-about .brand { margin-bottom: 1.6rem; }
+.si-about .brand .logo { width: 64px; height: 64px; }
+.si-about .wm-top { font-size: 0.9rem; }
+.si-about .wm-main { font-size: 2.1rem; }
+.si-tag { font-size: 1.6rem; font-weight: 600; margin: 0 0 0.6rem; color: #eaf2ff; }
+.si-tag span { color: #60a5fa; }
+.si-lead { margin: 0 0 1.8rem; font-size: 1.05rem; max-width: 26rem; }
+.si-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.05rem; }
+.si-features li { display: flex; align-items: center; gap: 0.9rem; }
+.si-features strong { display: block; font-size: 1rem; color: #eaf2ff; }
+.si-features small { display: block; }
+.si-ico {
+  flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; color: #7fb4ff;
+  border: 1px solid rgba(96, 165, 250, 0.35); background: rgba(37, 99, 235, 0.12);
+}
+
+/* Middle: the shield and what it watches */
+.si-art { text-align: center; }
+.si-orbit { position: relative; width: min(100%, 520px); aspect-ratio: 1; margin: 0 auto; }
+.si-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+.si-lines circle { fill: none; stroke: rgba(96, 165, 250, 0.16); stroke-width: 0.25; }
+.si-lines line { stroke: rgba(96, 165, 250, 0.55); stroke-width: 0.3; stroke-dasharray: 1 1.4; }
+.si-core {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; place-items: center;
+  width: 38%; aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.45), rgba(37, 99, 235, 0) 70%);
+}
+.si-core .logo { filter: drop-shadow(0 0 22px rgba(56, 189, 248, 0.6)); }
+.si-node { position: absolute; transform: translate(-50%, -38%); display: grid; justify-items: center; gap: 0.3rem; }
+.si-node-box {
+  width: 62px; height: 62px; border-radius: 14px; display: grid; place-items: center; color: #dbeafe;
+  background: linear-gradient(180deg, #12265a, #0a1634); border: 1px solid rgba(96, 165, 250, 0.5);
+  box-shadow: 0 0 18px rgba(37, 99, 235, 0.35);
+}
+.si-node small { font-size: 0.75rem; color: #c7d7f2; white-space: nowrap; }
+.si-art-title { font-size: 1.15rem; font-weight: 600; margin: 1.4rem 0 0.4rem; color: #eaf2ff; }
+.si-art-text { margin: 0 auto; max-width: 34rem; }
+
+/* Right: the form */
+.si-side .signin-card {
+  max-width: none; margin: 0; padding: 2.2rem 2.2rem 1.4rem; border-radius: 18px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+.si-side .signin-card h1 { font-size: 1.8rem; margin-bottom: 1rem; }
+.si-side .signin-card input { padding: 0.8rem 0.9rem; }
+.si-side .signin-card label { color: var(--text); font-weight: 600; }
+.si-side .signin-card button[type="submit"] { padding: 0.85rem 1rem; font-size: 1rem; margin-top: 0.3rem; }
+.si-help { text-align: center; margin: 1.4rem 0 0; padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.si-legal { text-align: center; margin: 0.9rem 0 0; }
+
+.si-foot {
+  display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
+  padding: 0.9rem 3.5rem; border-top: 1px solid rgba(255, 255, 255, 0.06); background: rgba(3, 7, 18, 0.6);
+}
+.si-foot-brand { display: inline-flex; align-items: center; gap: 0.6rem; }
+
+/* Narrower screens: drop the diagram first, then the feature list */
+@media (max-width: 1250px) {
+  .si-main { grid-template-columns: minmax(260px, 1fr) minmax(340px, 440px); }
+  .si-art { display: none; }
+}
+@media (max-width: 760px) {
+  .si-main { grid-template-columns: 1fr; padding: 1.5rem 1rem; gap: 1.5rem; }
+  .si-about > :not(.brand) { display: none; }
+  .si-about .brand { margin-bottom: 0; justify-content: center; }
+  .si-foot { padding: 0.8rem 1rem; justify-content: center; }
+}
