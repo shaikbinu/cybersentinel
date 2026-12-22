@@ -101,19 +101,62 @@ describe("console", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid username or password");
   });
 
-  it("renders the menu for the user's role and a coming-soon page for areas without data", async () => {
+  it("renders the menu for the user's role, and the Response page asks, approves and records by hand", async () => {
+    const kinds = [
+      { key: "isolate_endpoint", label: "Isolate a computer from the network", system: "SentinelOne", target_label: "Computer name", about: "Cuts the computer off from the network.", by_hand: "Disconnect it in the SentinelOne console.", undo: "Reconnect it in the SentinelOne console." },
+      { key: "block_address", label: "Block an address on the firewall", system: "Firewall", target_label: "IP address", about: "Stops traffic at the firewall.", by_hand: "Add it to the blocked group.", undo: "Remove it from the blocked group." },
+    ];
+    const row = {
+      id: 7, created_at: new Date(now - 600e3).toISOString(), action: "isolate_endpoint", label: kinds[0].label, system: "SentinelOne",
+      target: "PC-FINANCE-01", reason: "Ransomware note found on this computer", incident_id: 12, status: "pending", requested_by: "ana",
+      expires_at: new Date(now + 23 * 3600e3).toISOString(), decided_by: null, decided_at: null, decision_note: null, self_approved: false,
+      closed_by: null, closed_at: null, closed_note: null, done_by: null, done_at: null, done_note: null, undone_by: null, undone_at: null, undone_note: null,
+      by_hand: kinds[0].by_hand, undo: kinds[0].undo, can_approve: true, why_not: null, can_reject: true, can_cancel: true, can_record: false,
+    };
+    const page = (rows: unknown[]) => ({ automatic: false, can_request: true, can_approve: true, approvers: 2, expiry_hours: 24, actions: kinds, rows });
+    let sent: Record<string, unknown> = {};
     routes = {
-      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "response.request"] } }),
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "response.request", "response.approve"] } }),
       "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
+      "GET /api/v1/response": () => ({ status: 200, body: page([row]) }),
+      "POST /api/v1/response": (init) => { sent = JSON.parse(String(init?.body)); return { status: 200, body: page([row]) }; },
+      "POST /api/v1/response/7/approve": (init) => {
+        sent = JSON.parse(String(init?.body));
+        return { status: 200, body: page([{ ...row, status: "approved", decided_by: "jdoe", can_approve: false, can_reject: false, can_record: true }]) };
+      },
     };
     window.history.pushState({}, "", "/response");
+    const user = userEvent.setup();
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Response" })).toBeInTheDocument();
-    expect(screen.getByText("Coming soon")).toBeInTheDocument();
+    expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/module \d/i);
     const nav = screen.getByRole("navigation");
     expect(nav).toHaveTextContent("AI Analyst");
     expect(nav).not.toHaveTextContent("Users and roles");
+    expect(await screen.findByRole("heading", { name: "Cyber Sentinel changes nothing on your systems yet" })).toBeInTheDocument();
+    expect(screen.getByText(/The person who asked cannot approve their own request/)).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Action"), "block_address");
+    await user.type(screen.getByLabelText("IP address"), "203.0.113.7");
+    await user.type(screen.getByLabelText("Reason"), "Command and control address in incident 12");
+    await user.click(screen.getByRole("button", { name: "Ask for approval" }));
+    await vi.waitFor(() => expect(sent).toEqual({ action: "block_address", target: "203.0.113.7", reason: "Command and control address in incident 12" }));
+
+    const waiting = screen.getByRole("region", { name: "Waiting for approval" });
+    expect(waiting).toHaveTextContent("PC-FINANCE-01");
+    expect(waiting).toHaveTextContent("asked by ana");
+    await user.click(within(waiting).getByRole("button", { name: "Approve" }));
+    const confirm = within(waiting).getByRole("button", { name: "Confirm: approve" });
+    expect(confirm).toBeDisabled();
+    await user.type(within(waiting).getByLabelText("Authentication code for request 7"), "123456");
+    await user.click(confirm);
+    const approved = screen.getByRole("region", { name: "Approved" });
+    expect(await within(approved).findByText(/Disconnect it in the SentinelOne console/)).toBeInTheDocument();
+    expect(sent).toEqual({ code: "123456", note: "" });
+    expect(approved).toHaveTextContent("approved by jdoe");
+    expect(within(approved).getByRole("button", { name: "Record as carried out" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Waiting for approval" })).toHaveTextContent("Nothing is waiting.");
   });
 
   it("shows the live threat ticker from the public feeds, or a clear not-connected state", async () => {
