@@ -398,6 +398,38 @@ class NoiseProposal(Base):
     suppression_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class ResponseAction(Base):
+    """One requested containment action (response.py): asked for by one person, approved by another with a fresh
+    authentication code, then carried out and, when needed, undone. Every step is also in the audit log."""
+    __tablename__ = "response_actions"
+    __table_args__ = {"schema": "core"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    action: Mapped[str] = mapped_column(String(32))
+    system: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(256))
+    reason: Mapped[str] = mapped_column(String(1000))
+    incident_id: Mapped[int | None] = mapped_column(BigInteger)
+    # pending / approved / rejected / cancelled / expired / done / undone
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    requested_by: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(64))          # who approved or rejected
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str | None] = mapped_column(String(500))
+    self_approved: Mapped[bool] = mapped_column(Boolean, default=False)  # only possible with a single approver
+    closed_by: Mapped[str | None] = mapped_column(String(64))           # who withdrew it
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_note: Mapped[str | None] = mapped_column(String(500))
+    done_by: Mapped[str | None] = mapped_column(String(64))
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    done_note: Mapped[str | None] = mapped_column(String(1000))
+    undone_by: Mapped[str | None] = mapped_column(String(64))
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    undone_note: Mapped[str | None] = mapped_column(String(1000))
+
+
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = {"schema": "events"}

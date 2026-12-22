@@ -18,6 +18,7 @@ import { Reports } from "./pages/Reports";
 import { Endpoints } from "./pages/Endpoints";
 import { EmailSecurity } from "./pages/EmailSecurity";
 import { Hunting } from "./pages/Hunting";
+import { ResponsePage } from "./pages/Response";
 import { Settings } from "./pages/Settings";
 import { Compliance } from "./pages/Compliance";
 import { AttackSurface } from "./pages/AttackSurface";
@@ -51,6 +52,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/email": EmailSecurity,
   "/backup": Backup,
   "/hunting": Hunting,
+  "/response": ResponsePage,
   "/compliance": Compliance,
   "/attack-surface": AttackSurface,
   "/validation": Validation,
