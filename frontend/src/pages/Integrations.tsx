@@ -137,6 +137,13 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       code = window.prompt(`Changing the ${c.label} address also changes the server firewall. Enter a current code from your authenticator app:`)?.trim();
       if (!code) return;
     }
+    if (c.template === "sentinelone" && v.response_isolation !== undefined && String(v.response_isolation) !== String(c.settings.response_isolation ?? "off")) {
+      // Lets Cyber Sentinel disconnect a computer from the network after approval: a fresh authentication code.
+      code = window.prompt(v.response_isolation === "on"
+        ? "Switching this on lets Cyber Sentinel disconnect a computer from the network through SentinelOne, after approval on the Response page. Enter a current code from your authenticator app:"
+        : "Switching isolation by Cyber Sentinel off. Enter a current code from your authenticator app:")?.trim();
+      if (!code) return;
+    }
     if (await call("/settings", "PUT", { values: v, ...(code ? { code } : {}) }, "Settings saved")) { setValues({}); setLabel(""); }
   };
   const remove = async () => {
