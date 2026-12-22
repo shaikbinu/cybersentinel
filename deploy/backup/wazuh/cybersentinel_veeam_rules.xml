@@ -17,8 +17,10 @@
 <group name="cybersentinel_veeam,">
 
   <!-- Parent: any event of the Veeam Backup & Replication event log -->
+  <!-- Wazuh's own rules 60009 to 60012 (information, warning, error, critical) sit beside this one under 60000
+       and are tried first, so the rule must hang under them as well or it is never reached. -->
   <rule id="119900" level="3">
-    <if_sid>60000</if_sid>
+    <if_sid>60000, 60009, 60010, 60011, 60012</if_sid>
     <field name="win.system.channel">^Veeam Backup$</field>
     <description>Veeam Backup and Replication event</description>
     <options>no_log</options>
