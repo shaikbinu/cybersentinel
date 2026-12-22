@@ -198,6 +198,8 @@ def daily_indices(since: datetime, now: datetime | None = None) -> str:
 
 SWITCH_GROUP = "cybersentinel_switch"     # switches.GROUP (deploy/switches/wazuh/cybersentinel_switch_rules.xml)
 SWITCH_MIN_LEVEL = 3
+VEEAM_GROUP = "cybersentinel_veeam"       # backup.GROUP (deploy/backup/wazuh/cybersentinel_veeam_rules.xml)
+RECORD_GROUPS = (SWITCH_GROUP, VEEAM_GROUP)
 
 
 def alert_query(since: datetime, min_level: int, offset: int = 0) -> dict:
@@ -205,13 +207,13 @@ def alert_query(since: datetime, min_level: int, offset: int = 0) -> dict:
         "size": PAGE,
         "from": offset,
         "sort": [{"timestamp": {"order": "asc"}}],
-        # Everything from the chosen level, plus the switch events of the Cyber Sentinel ruleset from level 3
-        # (logins, commands, ports): they are records for the Switches page, kept at low severity.
+        # Everything from the chosen level, plus the switch and Veeam events of the Cyber Sentinel rulesets from
+        # level 3 (logins, commands, ports; backup job results): records for their pages, kept at low severity.
         "query": {"bool": {
             "filter": [{"range": {"timestamp": {"gte": since.isoformat()}}}],
             "should": [
                 {"range": {"rule.level": {"gte": min_level}}},
-                {"bool": {"filter": [{"term": {"rule.groups": SWITCH_GROUP}},
+                {"bool": {"filter": [{"terms": {"rule.groups": list(RECORD_GROUPS)}},
                                      {"range": {"rule.level": {"gte": SWITCH_MIN_LEVEL}}}]}},
             ],
             "minimum_should_match": 1,

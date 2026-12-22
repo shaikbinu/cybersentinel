@@ -15,6 +15,7 @@ from .routers import (
     alerts,
     attacksurface,
     auth,
+    backup,
     cloud,
     compliance,
     darkweb,
@@ -92,6 +93,7 @@ def create_app() -> FastAPI:
     api.include_router(paloalto.router)
     api.include_router(switches.router)
     api.include_router(cloud.router)
+    api.include_router(backup.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app
