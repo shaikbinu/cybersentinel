@@ -37,10 +37,10 @@ from .models import ConnectorStatus, FeedStatus
 
 PARTS = ("score", "controls", "recommendations", "plans", "alerts", "cost", "savings", "network", "policy", "activity", "signins")
 STEPS = {
-    "exposed": "Close the port to the internet in the network security group, or limit its source to your own office and VPN addresses. For administration use Azure Bastion, a VPN or just-in-time access. A management port open to the internet is found and attacked by password guessing within minutes.",
-    "activity": "Open the Azure page, Changes and activity: check with the person named that each change was intended. If nobody recognises it, treat the account as compromised: reset its password, revoke its sessions and review what else it did in the activity log.",
+    "exposed": "Close the port to the internet in the cloud firewall rule (network security group, security group or VPC firewall), or limit its source to your own office and VPN addresses. For administration use a bastion service, a VPN or just-in-time access. A management port open to the internet is found and attacked by password guessing within minutes.",
+    "activity": "Open the cloud's page, Changes and activity: check with the person named that each change was intended. If nobody recognises it, treat the account as compromised: reset its password, revoke its sessions and review what else it did in the activity log.",
     "policy": "Azure portal, Policy, Compliance: open the assignment and fix or exempt the resources it lists.",
-    "signin": "Check the account's recent sign-ins in Entra ID. If the password was guessed, change it now and revoke the sessions. Make sure MFA is enforced for the account, and block the attacking addresses with a Conditional Access named location.",
+    "signin": "Check the account's recent sign-ins in the cloud's identity service. If the password was guessed, change it now and revoke the sessions and access keys. Make sure MFA is enforced for the account, and block the attacking addresses where the cloud allows it (in Entra ID: a Conditional Access named location).",
 }
 HISTORY_DAYS = 90
 SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
@@ -62,6 +62,22 @@ PROVIDERS: dict[str, dict] = {
         "plan_title": "Cloud Guard is not enabled in the tenancy",
         "plan_steps": "Oracle Cloud console, Identity & Security, Cloud Guard: enable it, choose a reporting region and add the root compartment as a target. Cloud Guard is free.",
     },
+    "aws": {
+        "label": "Amazon Web Services", "code": "AW", "link": "/cloud/aws",
+        "alert_steps": "Open the finding in GuardDuty (Findings), check the affected resource and follow the finding's remediation guidance. If an access key is involved, deactivate it first. Then archive the finding there.",
+        "rec_steps": "Open the Amazon Web Services page: fix the controls that affect the most resources first. Each one is explained in Security Hub, Controls.",
+        "plan_severity": "medium",
+        "plan_title": "Basic protection is off in Amazon Web Services: {names}",
+        "plan_steps": "Turn on what is listed: GuardDuty and Security Hub per region in their consoles; MFA for the root user under Security credentials, and delete any root access key; a multi-region trail in CloudTrail; a password policy under IAM, Account settings.",
+    },
+    "gcp": {
+        "label": "Google Cloud", "code": "GC", "link": "/cloud/google",
+        "alert_steps": "Open the finding in Security Command Center (Findings), check the affected resource and follow the finding's next steps. Then mark it there.",
+        "rec_steps": "Open the Google Cloud page: fix the findings that affect the most resources first. Each one is explained in Security Command Center.",
+        "plan_severity": "medium",
+        "plan_title": "Security Command Center is not active for the Google Cloud projects",
+        "plan_steps": "Google Cloud console, Security, Security Command Center: activate it for the organization or the project (the Standard tier is free), and give the service account the role Security Center Findings Viewer.",
+    },
 }
 
 
@@ -69,9 +85,14 @@ class Skip(providers.ServiceError):
     """One part could not be read (role missing, service off, rate limit). The other parts still run."""
 
 
+class Unavailable(Skip):
+    """The cloud does not offer this part to this account (a paid plan, an enrolment or a setting is missing). Not a
+    failure: the page says why in that panel (snapshot.unavailable) instead of listing it as not read."""
+
+
 def collector(template: str):
-    from . import cloud_azure, cloud_oci
-    return {"azure": cloud_azure, "oci": cloud_oci}[template]
+    from . import cloud_aws, cloud_azure, cloud_gcp, cloud_oci
+    return {"azure": cloud_azure, "oci": cloud_oci, "aws": cloud_aws, "gcp": cloud_gcp}[template]
 
 
 def run(db: Session, name: str, template: str, creds: dict, settings: dict, http=None,
@@ -177,7 +198,7 @@ def findings(db: Session) -> list[dict]:
                                        + (f", on {items[0]['resource']}" if len(items) == 1 and items[0].get("resource") else ""), 300),
                         "steps": STEPS["activity"]})
         pol = snap.get("policy") or {}
-        if pol.get("resources"):
+        if pol.get("resources") and pol.get("assignments"):       # policy assignments exist in Azure only
             out.append({**base, "code": f"{code}-06", "severity": "low", "subject": f"{pol['resources']} resource(s)",
                         "title": f"{pol['resources']} resource(s) do not comply with the policies assigned in {info['label']}",
                         "steps": STEPS["policy"]})

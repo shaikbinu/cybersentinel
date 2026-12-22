@@ -127,3 +127,4 @@ td .tone-sev-low { --cl-tone: var(--sev-low); }
 .cl-bars .cl-count { font-variant-numeric: tabular-nums; color: var(--warn); font-weight: 700; white-space: nowrap; }
 .cl-bars .cl-track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .cl-bars .cl-fill { display: block; height: 100%; background: var(--warn); }
+.cl-gains .cl-gain.cl-failing { color: var(--warn); }

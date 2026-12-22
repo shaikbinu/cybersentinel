@@ -69,7 +69,9 @@ export const NAV: NavGroup[] = [
   {
     title: "Cloud",
     items: [
-      { label: "Microsoft Azure", path: "/cloud/azure", icon: "globe", anyOf: ASSESS, live: true, about: "Defender for Cloud score, recommendations and alerts, with cost and savings per subscription" },
+      { label: "Microsoft Azure", path: "/cloud/azure", icon: "globe", anyOf: ASSESS, live: true, about: "Internet exposure, risky changes, sign-in attacks, Defender for Cloud, cost and savings per subscription" },
+      { label: "Amazon Web Services", path: "/cloud/aws", icon: "globe", anyOf: ASSESS, live: true, about: "Security Hub, GuardDuty, internet exposure, risky changes and sign-in attacks, with cost and savings for the account" },
+      { label: "Google Cloud", path: "/cloud/google", icon: "globe", anyOf: ASSESS, live: true, about: "Security Command Center, internet exposure and risky changes, with cost and savings for the projects" },
       { label: "Oracle Cloud", path: "/cloud/oracle", icon: "globe", anyOf: ASSESS, live: true, about: "Cloud Guard score and problems, with cost and savings for the tenancy" },
     ],
   },

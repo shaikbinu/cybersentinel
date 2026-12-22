@@ -1,5 +1,5 @@
-"""Cloud pages: the last check of the Microsoft Azure subscriptions and of the Oracle Cloud tenancy (security score,
-recommendations, protection, alerts, cost and savings). Read-only."""
+"""Cloud pages: the last check of each cloud account (Microsoft Azure, Oracle Cloud, Amazon Web Services, Google
+Cloud): security score, recommendations, protection, alerts, exposure, changes, cost and savings. Read-only."""
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from ..deps import Principal, require
 from ..errors import Problem
 
 router = APIRouter(prefix="/cloud", tags=["cloud"])
-PAGES = {"azure": "azure", "oracle": "oci"}
+PAGES = {"azure": "azure", "oracle": "oci", "aws": "aws", "google": "gcp"}
 
 
 @router.get("/{provider}/summary")

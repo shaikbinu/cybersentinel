@@ -17,10 +17,10 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from . import providers
-from .cloud import Skip
+from .cloud import Skip, Unavailable
 from .feeds import clean
 
-ARM = "https://management.azure.com"
+ARM ="https://management.azure.com"
 LOGIN = "https://login.microsoftonline.com"
 SCOPE = "https://management.azure.com/.default"
 HOSTS = ("login.microsoftonline.com", "management.azure.com", "graph.microsoft.com")   # Graph: sign-in attacks (optional)
@@ -285,11 +285,15 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
             "the app can see no enabled subscription: give it the roles Reader, Security Reader and Cost Management "
             "Reader on each subscription (Subscriptions, Access control (IAM), Add role assignment)")
     missing: list[str] = []
+    unavailable: dict[str, str] = {}
     got: Counter = Counter()
 
     def part(key: str, label: str, sub: dict, fn, *args):
         try:
             value = fn(http, tok, *args)
+        except Unavailable as e:
+            unavailable[key] = str(e)
+            return None
         except Skip as e:
             missing.append(f"{label} ({sub['name']}): {e}")
             return None
@@ -384,6 +388,7 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
         "activity": (sorted(sorted(events, key=lambda e: e["time"], reverse=True), key=lambda e: -RANK[e["severity"]])[:100]
                      if got["activity"] else None),
         "signins": signins,
+        "unavailable": unavailable,
         "missing": missing[:40],
     }
 

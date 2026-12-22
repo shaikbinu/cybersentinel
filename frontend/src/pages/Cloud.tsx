@@ -25,8 +25,8 @@ interface OpenRule { nsg: string; rule: string; ports: string[]; account: string
 interface Network { exposed: Exposed[]; rules: OpenRule[]; nsgs: number; public: number }
 interface Policy {
   resources: number; policies: number;
-  assignments: { name: string; resources: number; policies: number; account: string }[];
-  standards: { name: string; state: string; passed: number; failed: number; account: string }[];
+  assignments: { name: string; resources: number; policies: number; account: string }[] | null;   // Azure only
+  standards: { name: string; state: string; passed: number | null; failed: number; account: string }[];
 }
 interface Activity { time: string; what: string; severity: string; caller: string; ip: string | null; resource: string | null; account: string }
 interface Attack { kind: string; severity: string; subject: string; time: string; count: number; title: string; detail: string }
@@ -36,6 +36,7 @@ interface Snapshot {
   plans: Plan[] | null; alerts: CloudAlert[] | null; cost: Cost | null;
   savings: Saving[] | null; missing: string[]; stale: string[]; checked_at: string;
   network?: Network | null; policy?: Policy | null; activity?: Activity[] | null; signins?: Signins | null;
+  unavailable?: Record<string, string>;   // parts this cloud does not offer to this account, with the reason
 }
 interface Summary {
   provider: string; label: string; configured: boolean; enabled?: boolean; last_success?: string | null;
@@ -45,6 +46,7 @@ interface Summary {
 interface Words {
   path: string; title: string; intro: string; integration: string; setup: string; account: string;
   score: string; alerts: string; alertsEmpty: string; recs: string; plans: string; savings: string; savingPeriod: string;
+  points: string; signinHours: number;
 }
 
 const AZURE: Words = {
@@ -54,6 +56,25 @@ const AZURE: Words = {
   account: "Subscription", score: "Secure score", alerts: "Security alerts",
   alertsEmpty: "Alerts need a paid Defender plan on the subscription.",
   recs: "Defender for Cloud recommendations", plans: "Defender plans", savings: "Azure Advisor savings", savingPeriod: "a year",
+  points: "points", signinHours: 24,
+};
+const AWS: Words = {
+  path: "aws", title: "Amazon Web Services", integration: "Amazon Web Services",
+  intro: "Internet exposure, risky changes, console sign-in attacks, Security Hub, GuardDuty and cost of your AWS account, read every few hours with a read-only access key. Nothing is changed in AWS.",
+  setup: "Create an IAM user with the policies SecurityAudit and AWSBillingReadOnlyAccess and an access key, then approve internet access to the AWS hosts of your regions.",
+  account: "Account", score: "Security Hub score", alerts: "GuardDuty findings",
+  alertsEmpty: "GuardDuty reports SSH and RDP brute force, malware and stolen-key use in the regions where it is switched on.",
+  recs: "Security Hub failed controls", plans: "Basic protection", savings: "Cost Optimization Hub savings", savingPeriod: "a month",
+  points: "controls pass", signinHours: 48,
+};
+const GOOGLE: Words = {
+  path: "google", title: "Google Cloud", integration: "Google Cloud",
+  intro: "Internet exposure, risky changes, Security Command Center findings and cost of your Google Cloud projects, read every few hours with a read-only service account. Nothing is changed in Google Cloud.",
+  setup: "Create a service account with the read-only roles shown on the card and a JSON key, then approve internet access to the seven googleapis.com hosts.",
+  account: "Project", score: "Security score", alerts: "Threat findings",
+  alertsEmpty: "Threat findings such as SSH brute force need the Premium tier of Security Command Center.",
+  recs: "Security Command Center findings", plans: "Security Command Center", savings: "Recommender savings", savingPeriod: "a month",
+  points: "points", signinHours: 24,
 };
 const ORACLE: Words = {
   path: "oracle", title: "Oracle Cloud", integration: "Oracle Cloud (OCI)",
@@ -62,6 +83,7 @@ const ORACLE: Words = {
   account: "Tenancy", score: "Security score", alerts: "Threat and activity problems",
   alertsEmpty: "Cloud Guard reports no threat or activity problem.",
   recs: "Cloud Guard configuration problems", plans: "Cloud Guard", savings: "Cloud Advisor savings", savingPeriod: "a month",
+  points: "points", signinHours: 24,
 };
 
 const SEVS = ["critical", "high", "medium", "low"];
@@ -145,6 +167,7 @@ function CloudPage({ w }: { w: Words }) {
   const savings = s?.savings ?? [];
   const cost = s?.cost ?? null;
   const cur = cost?.currency ?? savings.find((x) => x.currency)?.currency ?? null;
+  const na = s?.unavailable ?? {};      // why a part is not offered to this account, shown in its own panel
 
   // security
   const pct = s?.score?.percent ?? null;
@@ -217,9 +240,9 @@ function CloudPage({ w }: { w: Words }) {
               <div className="cl-score">
                 <ScoreRing pct={pct} label={w.score} />
                 <div className="cl-score-side">
-                  <span className="cl-verdict">{s.score?.label ?? verdict(pct)}</span>
-                  {s.score?.current !== null && s.score?.current !== undefined && s.score.max !== null && <p>{s.score.current} of {s.score.max} points</p>}
-                  <p>{change !== null ? `${change >= 0 ? "+" : ""}${change} since ${first?.d}` : "The trend appears after a few days of checks."}</p>
+                  <span className="cl-verdict">{pct === null && na.score ? "Not available" : s.score?.label ?? verdict(pct)}</span>
+                  {s.score?.current !== null && s.score?.current !== undefined && s.score.max !== null && <p>{s.score.current} of {s.score.max} {w.points}</p>}
+                  <p>{pct === null && na.score ? `${na.score}.` : change !== null ? `${change >= 0 ? "+" : ""}${change} since ${first?.d}` : "The trend appears after a few days of checks."}</p>
                   {history.length > 1 && <Sparkline values={history.map((h) => h.p)} color="var(--cl-tone)" height={30} label={`${w.score} over time`} />}
                 </div>
               </div>
@@ -229,7 +252,7 @@ function CloudPage({ w }: { w: Words }) {
               <h2>Security highlights</h2>
               <div className="cl-stats">
                 {net && <div className={`cl-stat ${exposed.length ? "tone-bad" : "tone-good"}`}><strong>{exposed.length}</strong><span>Open to the internet</span><small>of {net.public} public machine(s)</small></div>}
-                {sign?.available && <div className={`cl-stat ${attacks.length ? "tone-bad" : "tone-good"}`}><strong>{attacks.length}</strong><span>Sign-in attacks</span><small>last 24 hours</small></div>}
+                {sign?.available && <div className={`cl-stat ${attacks.length ? "tone-bad" : "tone-good"}`}><strong>{attacks.length}</strong><span>Sign-in attacks</span><small>last {w.signinHours} hours</small></div>}
                 {s.activity && <div className={`cl-stat ${risky.length ? "tone-warn" : "tone-good"}`}><strong>{risky.length}</strong><span>Changes to review</span><small>last 48 hours</small></div>}
                 <div className={`cl-stat ${alerts.length ? "tone-bad" : "tone-good"}`}><strong>{alerts.length}</strong><span>Active alerts</span><small>{highAlerts} high</small></div>
                 <div className={`cl-stat ${high.length ? "tone-bad" : "tone-good"}`}><strong>{high.length}</strong><span>High-severity fixes</span><small>{recs.length} open in total</small></div>
@@ -248,7 +271,7 @@ function CloudPage({ w }: { w: Words }) {
             <section className="cl-panel tone-cost" aria-label="Cost and savings">
               <h2>Cost this month</h2>
               <div className="cl-money">{cost ? money(cost.month_to_date, cost.currency) : "n/a"}</div>
-              <div className="cl-money-sub">{cost ? "so far" : "Cost could not be read."}</div>
+              <div className="cl-money-sub">{cost ? "so far" : na.cost ? `Not shown: ${na.cost}.` : "Cost could not be read."}</div>
               {cost && (
                 <dl className="cl-pairs">
                   {forecast !== null && <><dt>Forecast for the month</dt><dd>{money(forecast, cost.currency)}{delta !== null && <> <span className={delta > 0 ? "cl-up" : "cl-down"}>{delta > 0 ? "+" : ""}{delta}%</span></>}</dd></>}
@@ -280,8 +303,8 @@ function CloudPage({ w }: { w: Words }) {
                 {net !== undefined && (
                   <section className={`cl-panel ${exposed.length ? "tone-bad" : "tone-good"}`} aria-label="Open to the internet">
                     <h2>Open to the internet</h2>
-                    {net === null ? <p className="muted">Could not be read.</p> : exposed.length === 0 ? (
-                      <p className="cl-clear"><span>No machine can be reached on a management or database port<small>{net.public} machine(s) with a public address and {net.nsgs} network security group(s) checked.</small></span></p>
+                    {net === null ? <p className="muted">{na.network ? `Not available: ${na.network}.` : "Could not be read."}</p> : exposed.length === 0 ? (
+                      <p className="cl-clear"><span>No machine can be reached on a management or database port<small>{net.public} machine(s) with a public address and {net.nsgs} firewall rule set(s) checked.</small></span></p>
                     ) : (
                       <div className="table-wrap">
                         <table aria-label="Machines open to the internet" className="compact">
@@ -310,7 +333,7 @@ function CloudPage({ w }: { w: Words }) {
                 )}
                 {sign !== undefined && (
                   <section className={`cl-panel ${!sign?.available ? "tone-off" : attacks.length ? "tone-bad" : "tone-good"}`} aria-label="Sign-in attacks">
-                    <h2>Sign-in attacks, last 24 hours</h2>
+                    <h2>Sign-in attacks, last {w.signinHours} hours</h2>
                     {sign === null ? <p className="muted">Could not be read.</p> : !sign.available ? (
                       <>
                         <p className="muted">Not switched on: {sign.why}.</p>
@@ -334,7 +357,7 @@ function CloudPage({ w }: { w: Words }) {
               {s.activity !== undefined && (
                 <section className={`cl-panel cl-wide ${risky.length ? "tone-warn" : "tone-good"}`} aria-label="Changes and activity">
                   <div className="cl-panel-head"><h2>Changes and activity, last 48 hours</h2><span className="muted small">{activity.length} security-relevant change(s)</span></div>
-                  {s.activity === null ? <p className="muted">Could not be read.</p> : activity.length === 0 ? (
+                  {s.activity === null ? <p className="muted">{na.activity ? `Not available: ${na.activity}.` : "Could not be read."}</p> : activity.length === 0 ? (
                     <p className="cl-clear"><span>No security-relevant change<small>Watched: access granted, firewall rules changed, logging or protection removed, commands run on machines, deletions, and callers refused many times.</small></span></p>
                   ) : (
                     <div className="table-wrap">
@@ -364,7 +387,7 @@ function CloudPage({ w }: { w: Words }) {
           <div className="cl-grid">
             <section className={`cl-panel ${alerts.length ? "tone-bad" : "tone-good"}`} aria-label={w.alerts}>
               <h2>{w.alerts}</h2>
-              {alerts.length === 0 ? (s.alerts === null ? <p className="muted">Could not be read.</p> : <p className="cl-clear"><span>No active alerts<small>{w.alertsEmpty}</small></span></p>) : (
+              {alerts.length === 0 ? (na.alerts ? <p className="muted">Not available: {na.alerts}.</p> : s.alerts === null ? <p className="muted">Could not be read.</p> : <p className="cl-clear"><span>No active alerts<small>{w.alertsEmpty}</small></span></p>) : (
                 <div className="table-wrap">
                   <table aria-label={`${w.title} alerts`} className="compact">
                     <thead><tr><th>Severity</th><th>Alert</th><th>Resource</th><th>When</th></tr></thead>
@@ -412,30 +435,33 @@ function CloudPage({ w }: { w: Words }) {
 
           {pol !== undefined && (
             <section className={`cl-panel cl-wide ${pol && pol.resources ? "tone-warn" : "tone-good"}`} aria-label="Policy and compliance">
-              <div className="cl-panel-head"><h2>Policy and compliance</h2>{pol && <span className="muted small">{pol.resources} resource(s) do not comply, with {pol.policies} policy rule(s)</span>}</div>
+              <div className="cl-panel-head"><h2>Policy and compliance</h2>{pol && (pol.resources > 0 || pol.policies > 0) && <span className="muted small">{pol.resources} resource(s) do not comply, with {pol.policies} {pol.assignments ? "policy rule(s)" : "check(s)"}</span>}</div>
               {pol === null ? <p className="muted">Could not be read.</p> : (
                 <div className="cl-cols">
-                  <div>
-                    <h3>Azure Policy assignments</h3>
-                    {pol.assignments.length === 0 ? <p className="cl-clear"><span>Every resource complies with the assigned policies</span></p> : (
-                      <ul className="cl-bars" aria-label="Policy assignments">
-                        {pol.assignments.map((a) => (
-                          <li key={`${a.account}/${a.name}`}>
-                            <span>{a.name}</span><span className="cl-count">{a.resources} resource(s)</span>
-                            <span className="cl-track" aria-hidden="true"><span className="cl-fill" style={{ width: `${(100 * a.resources) / maxPolicy}%` }} /></span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                  {pol.assignments && (
+                    <div>
+                      <h3>Azure Policy assignments</h3>
+                      {pol.assignments.length === 0 ? <p className="cl-clear"><span>Every resource complies with the assigned policies</span></p> : (
+                        <ul className="cl-bars" aria-label="Policy assignments">
+                          {pol.assignments.map((a) => (
+                            <li key={`${a.account}/${a.name}`}>
+                              <span>{a.name}</span><span className="cl-count">{a.resources} resource(s)</span>
+                              <span className="cl-track" aria-hidden="true"><span className="cl-fill" style={{ width: `${(100 * a.resources) / maxPolicy}%` }} /></span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                   <div>
                     <h3>Regulatory standards</h3>
-                    {pol.standards.length === 0 ? <p className="muted small">No standard is being assessed (Defender for Cloud, Regulatory compliance).</p> : (
+                    {pol.standards.length === 0 ? <p className="muted small">{na.standards ? `Not available: ${na.standards}.` : "No standard is being assessed."}</p> : (
                       <ul className="cl-gains" aria-label="Regulatory standards">
                         {pol.standards.map((x) => (
                           <li key={`${x.account}/${x.name}`}>
-                            <span>{x.name}</span><span className="cl-gain">{x.passed} of {x.passed + x.failed} pass</span>
-                            <span className="cl-track" aria-hidden="true"><span className="cl-fill" style={{ width: `${(100 * x.passed) / Math.max(1, x.passed + x.failed)}%` }} /></span>
+                            <span>{x.name}</span>
+                            {x.passed === null ? <span className="cl-gain cl-failing">{x.failed} control(s) failing</span> : <span className="cl-gain">{x.passed} of {x.passed + x.failed} pass</span>}
+                            {x.passed !== null && <span className="cl-track" aria-hidden="true"><span className="cl-fill" style={{ width: `${(100 * x.passed) / Math.max(1, x.passed + x.failed)}%` }} /></span>}
                           </li>
                         ))}
                       </ul>
@@ -454,7 +480,7 @@ function CloudPage({ w }: { w: Words }) {
                 {bySev.map((x) => <button key={x.k} type="button" aria-pressed={sev === x.k} onClick={() => setSev(x.k)}>{x.k} {x.n}</button>)}
               </div>
             </div>
-            {recs.length === 0 ? <p className="muted">{s.recommendations === null ? "Could not be read." : "Nothing open."}</p> : (
+            {recs.length === 0 ? <p className="muted">{na.recommendations ? `Not available: ${na.recommendations}.` : s.recommendations === null ? "Could not be read." : "Nothing open."}</p> : (
               <div className="table-wrap">
                 <table aria-label={`${w.title} recommendations`} className="compact">
                   <thead><tr><th>Severity</th><th>What to fix</th><th>Resources</th><th>Where</th></tr></thead>
@@ -483,7 +509,7 @@ function CloudPage({ w }: { w: Words }) {
             )}
             <section className="cl-panel tone-cost" aria-label="Cost by service">
               <h2>Cost by service, this month</h2>
-              {!cost ? <p className="muted">Could not be read.</p> : cost.by_service.length === 0 ? <p className="muted">No cost recorded this month.</p> : (
+              {!cost ? <p className="muted">{na.cost ? `Not shown: ${na.cost}.` : "Could not be read."}</p> : cost.by_service.length === 0 ? <p className="muted">No cost recorded this month.</p> : (
                 <ul className="cl-services" aria-label="Cost by service list">
                   {cost.by_service.map((x) => (
                     <li key={x.name}>
@@ -498,7 +524,7 @@ function CloudPage({ w }: { w: Words }) {
 
           <section className="cl-panel cl-wide tone-good" aria-label={w.savings}>
             <div className="cl-panel-head"><h2>{w.savings}</h2>{totalSaving > 0 && <span className="small">up to <strong>{money(totalSaving, cur)}</strong> {w.savingPeriod}</span>}</div>
-            {savings.length === 0 ? <p className="muted">{s.savings === null ? "Could not be read." : "No saving recommendations."}</p> : (
+            {savings.length === 0 ? <p className="muted">{na.savings ? `Not available: ${na.savings}.` : s.savings === null ? "Could not be read." : "No saving recommendations."}</p> : (
               <>
                 <ul className="cl-savings" aria-label="Savings">
                   {groups.map((g) => (
@@ -526,6 +552,14 @@ function CloudPage({ w }: { w: Words }) {
 
 export function CloudAzure() {
   return <CloudPage w={AZURE} />;
+}
+
+export function CloudAws() {
+  return <CloudPage w={AWS} />;
+}
+
+export function CloudGoogle() {
+  return <CloudPage w={GOOGLE} />;
 }
 
 export function CloudOracle() {

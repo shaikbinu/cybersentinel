@@ -1572,4 +1572,60 @@ describe("incident investigation", () => {
     expect(screen.getByRole("region", { name: "Open to the internet" })).toHaveTextContent("No machine can be reached on a management or database port");
     expect(screen.getByRole("region", { name: "Changes and activity" })).toHaveTextContent("No security-relevant change");
   });
+
+  it("shows Amazon Web Services and Google Cloud with the same page, and says why a part is not offered", async () => {
+    const at = new Date(now).toISOString();
+    const empty = { controls: [], rec_counts: {}, advisor_counts: {}, stale: [], missing: [], savings: [], activity: [] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "assessments.read"] } }),
+      "GET /api/v1/cloud/google/summary": () => ({ status: 200, body: { provider: "gcp", label: "Google Cloud", configured: true, enabled: true, last_success: at, last_error: null, history: [],
+        snapshot: { ...empty, provider: "gcp", checked_at: at, accounts: [{ id: "acme-prod-123456", name: "Acme Production", state: "Enabled" }],
+          score: null, alerts: [], cost: null,
+          recommendations: [{ name: "Open firewall", severity: "high", resources: 2, accounts: ["Acme Production"] }],
+          plans: [{ account: "Acme Production", name: "Security Command Center", on: true, tier: "projects/acme-prod-123456" }],
+          network: { nsgs: 5, public: 1, exposed: [{ vm: "web-01", ip: "34.1.2.3", ports: ["SSH (22)"], account: "acme-prod-123456" }], rules: [] },
+          policy: { resources: 3, policies: 2, assignments: null, standards: [{ name: "cis 1.2", state: "Failed", passed: null, failed: 2, account: "" }] },
+          unavailable: { score: "Google Cloud gives no overall security score through its API", cost: "name the billing export table on the card to show cost" } } } }),
+      "GET /api/v1/cloud/aws/summary": () => ({ status: 200, body: { provider: "aws", label: "Amazon Web Services", configured: true, enabled: true, last_success: at, last_error: null, history: [],
+        snapshot: { ...empty, provider: "aws", checked_at: at, accounts: [{ id: "123456789012", name: "acme-prod", state: "Enabled" }],
+          score: null, alerts: [], recommendations: [], cost: null,
+          plans: [{ account: "me-central-1", name: "Security Hub", on: false, tier: "me-central-1" }, { account: "account", name: "Root user MFA", on: true, tier: "IAM" }],
+          network: { nsgs: 2, public: 1, exposed: [], rules: [] },
+          signins: { available: true, why: null, failed: 12, users: 1, attacks: [
+            { kind: "guessing", severity: "medium", subject: "admin", time: at, count: 12, title: "Password guessing against admin: 12 failed sign-ins", detail: "from 1 address(es): 203.0.113.9" }] },
+          policy: { resources: 0, policies: 0, assignments: null, standards: [] },
+          unavailable: { score: "Security Hub is not switched on in me-central-1", recommendations: "Security Hub is not switched on in me-central-1",
+            standards: "Security Hub is not switched on in me-central-1", savings: "Cost Optimization Hub is not switched on" } } } }),
+    };
+    window.history.pushState({}, "", "/cloud/google");
+    render(<App />);
+    const hero = await screen.findByLabelText("Google Cloud summary");
+    expect(hero).toHaveTextContent("Not available");
+    expect(hero).toHaveTextContent("Google Cloud gives no overall security score through its API.");
+    expect(hero).toHaveTextContent("Not shown: name the billing export table on the card to show cost.");
+    expect(hero).toHaveTextContent(/1\s*Open to the internet/);
+    expect(hero).not.toHaveTextContent("Sign-in attacks");
+    expect(screen.queryByRole("region", { name: "Sign-in attacks" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Parts not read" })).not.toBeInTheDocument();
+    const policy = screen.getByRole("region", { name: "Policy and compliance" });
+    expect(policy).toHaveTextContent("3 resource(s) do not comply, with 2 check(s)");
+    expect(policy).toHaveTextContent(/cis 1\.2\s*2 control\(s\) failing/);
+    expect(policy).not.toHaveTextContent("Azure Policy");
+    expect(screen.getByRole("region", { name: "Threat findings" })).toHaveTextContent("No active alerts");
+    expect(screen.getByRole("table", { name: "Google Cloud recommendations" })).toHaveTextContent("Open firewall");
+    expect(within(screen.getByRole("navigation")).getByRole("link", { name: /Amazon Web Services/ })).toBeInTheDocument();
+    cleanup();
+
+    window.history.pushState({}, "", "/cloud/aws");
+    render(<App />);
+    const top = await screen.findByLabelText("Amazon Web Services summary");
+    expect(top).toHaveTextContent("Security Hub is not switched on in me-central-1.");
+    expect(top).toHaveTextContent(/1\s*Sign-in attacks\s*last 48 hours/);
+    expect(top).toHaveTextContent(/1\s*Protection off\s*of 2 plan\(s\)/);
+    expect(screen.getByRole("list", { name: "Sign-in attack list" })).toHaveTextContent("Password guessing against admin: 12 failed sign-ins");
+    expect(screen.getByRole("region", { name: "Policy and compliance" })).toHaveTextContent("Not available: Security Hub is not switched on in me-central-1.");
+    expect(screen.getByRole("region", { name: "Security Hub failed controls" })).toHaveTextContent("Not available: Security Hub is not switched on in me-central-1.");
+    expect(screen.getByRole("region", { name: "Cost Optimization Hub savings" })).toHaveTextContent("Not available: Cost Optimization Hub is not switched on.");
+    expect(screen.getByRole("region", { name: "Basic protection" })).toHaveTextContent("Security Hub: off");
+  });
 });

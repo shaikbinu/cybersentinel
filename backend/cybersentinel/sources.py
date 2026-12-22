@@ -22,7 +22,7 @@ log = logging.getLogger("cybersentinel.sources")
 _creds_cache: dict[str, tuple[object, dict]] = {}
 SEVERITIES = ("critical", "high", "medium")
 URL_FEEDS = ("feed", "advisory_feed")   # always import (no separate "feed" switch)
-CLOUDS = ("azure", "oci")
+CLOUDS = ("azure", "oci", "aws", "gcp")
 ALWAYS = (*URL_FEEDS, *exposure.KINDS, "hudsonrock", "email_dns", "attack_surface", *CLOUDS)
 
 
