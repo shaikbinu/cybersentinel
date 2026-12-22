@@ -52,9 +52,10 @@ path "kv/data/connectors/fortigate" { capabilities = ["deny"] }
 path "kv/data/connectors/clear_ndr" { capabilities = ["deny"] }
 path "kv/data/connectors/sentinelone" { capabilities = ["deny"] }
 path "kv/data/connectors/m365" { capabilities = ["deny"] }
-path "kv/data/connectors/paloalto" { capabilities = ["deny"] }'
+path "kv/data/connectors/paloalto" { capabilities = ["deny"] }
+path "kv/data/connectors/veeam" { capabilities = ["deny"] }'
 issue cs-intel intel_bao
-ok "AppRole cs-intel ready (reads API keys of added services; never Wazuh, AD, FortiGate, Clear NDR, SentinelOne, M365 or Palo Alto)"
+ok "AppRole cs-intel ready (reads API keys of added services; never Wazuh, AD, FortiGate, Clear NDR, SentinelOne, M365, Palo Alto or Veeam)"
 
 # AD collector (module 7): reads only the AD service account and the trusted DC certificates
 approle cs-ad 'path "kv/data/connectors/active_directory" { capabilities = ["read"] }'
@@ -75,6 +76,9 @@ ok "AppRole cs-m365 ready (reads kv/connectors/m365 only)"
 approle cs-paloalto 'path "kv/data/connectors/paloalto" { capabilities = ["read"] }'
 issue cs-paloalto pan_bao
 ok "AppRole cs-paloalto ready (reads kv/connectors/paloalto only)"
+approle cs-veeam 'path "kv/data/connectors/veeam" { capabilities = ["read"] }'
+issue cs-veeam veeam_bao
+ok "AppRole cs-veeam ready (reads kv/connectors/veeam only)"
 
 if [[ ! -s $CS_SECRETS/wazuh_role_id || ! -s $CS_SECRETS/wazuh_secret_id ]]; then
   approle cs-wazuh 'path "kv/data/connectors/wazuh" { capabilities = ["read"] }'
