@@ -28,13 +28,41 @@ page ("Not read in the last check") and does not stop the rest.
    - Cost Management Reader
 4. Cyber Sentinel, Integrations, Add integration, Microsoft Azure: enter the Tenant ID, the client ID and the
    client secret. Leave "Subscription IDs" empty to read every subscription the app can see.
-5. Internet access on the same page: approve `management.azure.com` (and `login.microsoftonline.com` if it is not
-   approved yet) with your authentication code.
+5. Internet access on the same page: approve `management.azure.com` and `graph.microsoft.com` (and
+   `login.microsoftonline.com` if it is not approved yet) with your authentication code.
 6. Press Test on the card. It answers with the number of subscriptions it can see. The first check follows within a
    few minutes; after that every 6 hours.
 
 Notes: the secure score and recommendations come with the free tier of Defender for Cloud. Security alerts need a
 paid Defender plan on the subscription. Cost figures can be a day behind.
+
+### Checks that need no paid Defender plan
+
+The same Reader role covers four checks that Cyber Sentinel makes itself, so they work on a subscription where
+every Defender plan is off:
+
+| Check | What it reads | What it reports |
+| --- | --- | --- |
+| Open to the internet | Network security groups, network cards and public addresses | Machines with a public address that any internet address can reach on a management or database port (SSH, RDP, WinRM, SQL and others). Rules are evaluated as Azure does: the lowest priority number decides, and a subnet group and a network card group must both allow. |
+| Changes and activity | The subscription's activity log, last 48 hours | Access granted, firewall rules changed, logging or protection removed, commands run on machines, export links for disks, deletions, and a caller refused ten times or more. |
+| Policy and compliance | Azure Policy and the regulatory compliance standards | Resources that do not comply, per policy assignment, and passed and failed controls per standard. |
+| Sign-in attacks (optional) | Entra ID sign-in failures, last 24 hours | Password guessing against one account, one address trying many accounts (password spray), and a right password entered after several wrong ones that only MFA stopped. |
+
+Sign-in attacks are optional and need two things in the tenant of the subscription:
+
+1. Entra admin center, App registrations, the app, API permissions, Add a permission, Microsoft Graph, Application
+   permissions: `AuditLog.Read.All`. Then Grant admin consent.
+2. Entra ID P1 or P2 in that tenant (Microsoft does not give sign-in logs to the API without it).
+3. Internet access on the Integrations page: approve `graph.microsoft.com` for this integration.
+
+Without them the page says "Not switched on" in that panel and everything else still works.
+
+Limits to know: the network check looks at network security groups only. It does not see Azure Firewall, a
+third-party firewall appliance in front of the machines, or the firewall inside the operating system, so a machine it
+lists can still be protected by one of those, and platform services (storage accounts, databases with their own
+firewall) are covered by the Defender for Cloud recommendations instead. Password guessing against a machine's own
+RDP or SSH service is not visible from Azure: it shows in that machine's logs, which reach Cyber Sentinel when the
+Wazuh agent is installed on it.
 
 ## Oracle Cloud (OCI)
 
@@ -73,3 +101,7 @@ Note: OCI rejects requests whose date is more than five minutes off. The server 
 | AZ-02 / OC-02 | High-severity security recommendations are open | medium |
 | AZ-03 | Defender for Cloud plans switched off | low |
 | OC-03 | Cloud Guard is not enabled | medium |
+| AZ-04 | A machine can be reached from the internet on a management or database port (one finding per machine) | high |
+| AZ-05 | A security-relevant change in the activity log of the last 48 hours (one finding per kind of change) | high or medium |
+| AZ-06 | Resources do not comply with the assigned Azure policies | low |
+| AZ-07 | Password guessing, password spray, or a guessed password stopped by MFA (one finding per attack) | high or medium |

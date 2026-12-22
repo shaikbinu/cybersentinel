@@ -1528,5 +1528,48 @@ describe("incident investigation", () => {
     expect(savings).toHaveTextContent("vm-test-02, high impact");
     expect(savings).toHaveTextContent("Standard_D2s_v3, uaenorth, 3-year term");
     expect(screen.getByRole("region", { name: "Parts not read" })).toHaveTextContent("Showing the previous values for: cost");
+    // a snapshot taken before the checks below existed shows none of their panels
+    expect(screen.queryByRole("region", { name: "Open to the internet" })).not.toBeInTheDocument();
+    cleanup();
+
+    // checks that need no paid plan: internet exposure, sign-in attacks, risky changes, policy
+    const snapshot = (body as { snapshot: Record<string, unknown> }).snapshot;
+    body = { ...body, snapshot: { ...snapshot, stale: [], missing: [],
+      network: { nsgs: 3, public: 2, exposed: [{ vm: "vm-web-01", ip: "20.1.2.3", ports: ["RDP (3389)", "SSH (22)"], account: "Production" }],
+        rules: [{ nsg: "nsg-web", rule: "allow-rdp", ports: ["RDP (3389)"], account: "Production", attached: 1 }] },
+      signins: { available: true, why: null, failed: 28, users: 7, attacks: [
+        { kind: "spray", severity: "high", subject: "198.51.100.50", time: at, count: 10, title: "Password spray from 198.51.100.50 (NL): 5 accounts tried", detail: "10 failed sign-ins" }] },
+      activity: [{ time: at, what: "Command run on a virtual machine", severity: "high", caller: "ops@example.com", ip: "198.51.100.7", resource: "vm-web-01", account: "Production" },
+        { time: at, what: "Public address created or changed", severity: "low", caller: "ops@example.com", ip: null, resource: "pip-web", account: "Production" }],
+      policy: { resources: 7, policies: 3, assignments: [{ name: "SecurityCenterBuiltIn", resources: 7, policies: 3, account: "Production" }],
+        standards: [{ name: "Microsoft cloud security benchmark", state: "Failed", passed: 20, failed: 12, account: "Production" }] } } };
+    render(<App />);
+    const top = await screen.findByLabelText("Microsoft Azure summary");
+    expect(top).toHaveTextContent(/1\s*Open to the internet\s*of 2 public machine\(s\)/);
+    expect(top).toHaveTextContent(/1\s*Sign-in attacks/);
+    expect(top).toHaveTextContent(/1\s*Changes to review/);
+    const open = screen.getByRole("table", { name: "Machines open to the internet" });
+    expect(open).toHaveTextContent("vm-web-01");
+    expect(open).toHaveTextContent("RDP (3389)");
+    expect(screen.getByRole("region", { name: "Open to the internet" })).toHaveTextContent("nsg-web, rule allow-rdp: RDP (3389)");
+    expect(screen.getByRole("list", { name: "Sign-in attack list" })).toHaveTextContent("Password spray from 198.51.100.50 (NL): 5 accounts tried");
+    const changes = screen.getByRole("table", { name: "Microsoft Azure activity" });
+    expect(changes).toHaveTextContent("Command run on a virtual machine");
+    expect(changes).toHaveTextContent("ops@example.com");
+    const policy = screen.getByRole("region", { name: "Policy and compliance" });
+    expect(policy).toHaveTextContent("7 resource(s) do not comply, with 3 policy rule(s)");
+    expect(policy).toHaveTextContent(/SecurityCenterBuiltIn\s*7 resource\(s\)/);
+    expect(policy).toHaveTextContent(/Microsoft cloud security benchmark\s*20 of 32 pass/);
+    expect(screen.queryByRole("region", { name: "Parts not read" })).not.toBeInTheDocument();
+    cleanup();
+
+    // sign-in logs need a licence and a permission: without them the panel says so and nothing is reported as failed
+    body = { ...body, snapshot: { ...(body as { snapshot: Record<string, unknown> }).snapshot,
+      network: { nsgs: 3, public: 2, exposed: [], rules: [] }, activity: [],
+      signins: { available: false, why: "this tenant has no Entra ID P1 or P2 licence", failed: 0, users: 0, attacks: [] } } };
+    render(<App />);
+    expect(await screen.findByRole("region", { name: "Sign-in attacks" })).toHaveTextContent("Not switched on: this tenant has no Entra ID P1 or P2 licence.");
+    expect(screen.getByRole("region", { name: "Open to the internet" })).toHaveTextContent("No machine can be reached on a management or database port");
+    expect(screen.getByRole("region", { name: "Changes and activity" })).toHaveTextContent("No security-relevant change");
   });
 });

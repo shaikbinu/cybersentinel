@@ -18,6 +18,10 @@ The two collectors (cloud_azure, cloud_oci) return the same shape, so one page a
     savings           [{title, impact, resource, detail, saving, currency, period}]
     missing           ["part (account): why"]                     parts that could not be read this time
 
+Azure adds four checks that need no paid plan (cloud_azure_soc): network {exposed, rules, nsgs, public}, policy
+{resources, policies, assignments, standards}, activity [{time, what, severity, caller, ip, resource}] and signins
+{available, why, failed, users, attacks}. The page and the findings show them only when the snapshot has them.
+
 A part is None when it could not be read for any account; the last good value is then kept and named in `stale`.
 The snapshot is kept in core.connector_status under the integration's name (detail.snapshot), replaced on every
 check, with one score per day in detail.history.
@@ -31,7 +35,13 @@ from . import providers
 from .feeds import _status, clean
 from .models import ConnectorStatus, FeedStatus
 
-PARTS = ("score", "controls", "recommendations", "plans", "alerts", "cost", "savings")
+PARTS = ("score", "controls", "recommendations", "plans", "alerts", "cost", "savings", "network", "policy", "activity", "signins")
+STEPS = {
+    "exposed": "Close the port to the internet in the network security group, or limit its source to your own office and VPN addresses. For administration use Azure Bastion, a VPN or just-in-time access. A management port open to the internet is found and attacked by password guessing within minutes.",
+    "activity": "Open the Azure page, Changes and activity: check with the person named that each change was intended. If nobody recognises it, treat the account as compromised: reset its password, revoke its sessions and review what else it did in the activity log.",
+    "policy": "Azure portal, Policy, Compliance: open the assignment and fix or exempt the resources it lists.",
+    "signin": "Check the account's recent sign-ins in Entra ID. If the password was guessed, change it now and revoke the sessions. Make sure MFA is enforced for the account, and block the attacking addresses with a Conditional Access named location.",
+}
 HISTORY_DAYS = 90
 SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
@@ -152,4 +162,26 @@ def findings(db: Session) -> list[dict]:
                         "subject": clean(", ".join(accounts) or info["label"], 120),
                         "title": clean(info["plan_title"].format(names=", ".join(names[:12])), 300),
                         "steps": info["plan_steps"]})
+        for x in ((snap.get("network") or {}).get("exposed") or [])[:20]:
+            out.append({**base, "code": f"{code}-04", "severity": "high", "subject": clean(x.get("vm"), 120),
+                        "title": clean(f"{x.get('vm')} ({x.get('ip')}) can be reached from the internet on {', '.join(x.get('ports') or [])}", 300),
+                        "steps": STEPS["exposed"]})
+        groups: dict[str, list[dict]] = {}
+        for e in snap.get("activity") or []:
+            if e.get("severity") in ("high", "medium"):
+                groups.setdefault(str(e.get("what")), []).append(e)
+        for what, items in list(groups.items())[:20]:
+            who = sorted({clean(e.get("caller"), 80) for e in items})
+            out.append({**base, "code": f"{code}-05", "severity": items[0]["severity"], "subject": clean(", ".join(who[:3]), 120),
+                        "title": clean(f"{info['label']}: {what}" + (f" ({len(items)} times)" if len(items) > 1 else "")
+                                       + (f", on {items[0]['resource']}" if len(items) == 1 and items[0].get("resource") else ""), 300),
+                        "steps": STEPS["activity"]})
+        pol = snap.get("policy") or {}
+        if pol.get("resources"):
+            out.append({**base, "code": f"{code}-06", "severity": "low", "subject": f"{pol['resources']} resource(s)",
+                        "title": f"{pol['resources']} resource(s) do not comply with the policies assigned in {info['label']}",
+                        "steps": STEPS["policy"]})
+        for a in ((snap.get("signins") or {}).get("attacks") or [])[:20]:
+            out.append({**base, "code": f"{code}-07", "severity": a.get("severity") or "medium", "subject": clean(a.get("subject"), 120),
+                        "title": clean(a.get("title"), 300), "steps": STEPS["signin"]})
     return out

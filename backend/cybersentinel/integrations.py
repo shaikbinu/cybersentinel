@@ -245,7 +245,7 @@ CATALOGUE: tuple[Kind, ...] = (
           Field("subscriptions", "Subscription IDs (optional)", required=False,
                 help="Comma-separated subscription IDs to limit the checks to. Empty: every subscription the app can see."),
           _interval(360)),
-         worker="cs-intel", addable=True, hosts=("login.microsoftonline.com", "management.azure.com"), feed=True,
+         worker="cs-intel", addable=True, hosts=("login.microsoftonline.com", "management.azure.com", "graph.microsoft.com"), feed=True,
          notes=("Give the app three built-in roles on each subscription (Subscriptions, Access control (IAM), Add role "
                 "assignment), or once on a management group above them: Reader, Security Reader and Cost Management "
                 "Reader. All three are read-only.",
@@ -253,8 +253,15 @@ CATALOGUE: tuple[Kind, ...] = (
                 "named on the page; the rest still shows.",
                 "Secure score, recommendations and alerts come from Defender for Cloud. Its free tier gives the score "
                 "and recommendations; security alerts need a paid Defender plan on the subscription.",
-                "Requests go through the egress proxy to login.microsoftonline.com and management.azure.com only, after "
-                "approval under Internet access.")),
+                "The same Reader role also covers the checks that need no paid plan: machines the internet can reach on "
+                "management or database ports (network security group rules), Azure Policy compliance, and the activity "
+                "log of the last 48 hours (access granted, firewall rules changed, logging removed, commands run on "
+                "machines). These raise findings on the Alerts page.",
+                "Optional, for password-guessing and password-spray detection on this tenant's sign-ins: add the "
+                "Microsoft Graph application permission AuditLog.Read.All to the app and grant admin consent. Microsoft "
+                "requires Entra ID P1 or P2 in the tenant for sign-in logs.",
+                "Requests go through the egress proxy to login.microsoftonline.com, management.azure.com and "
+                "graph.microsoft.com only, after approval under Internet access.")),
     Kind("oci", "Oracle Cloud (OCI)", "Cloud security",
          "Cloud Guard security score and problems, cost by service and Cloud Advisor savings for an Oracle Cloud "
          "tenancy. Read-only, on the Oracle Cloud page.", True,
