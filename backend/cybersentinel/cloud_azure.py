@@ -34,7 +34,9 @@ PLAN_NAMES = {
     "AppServices": "App Service", "StorageAccounts": "Storage", "KeyVaults": "Key Vault", "Arm": "Resource Manager",
     "Dns": "DNS", "OpenSourceRelationalDatabases": "Open-source databases", "CosmosDbs": "Cosmos DB",
     "Containers": "Containers", "CloudPosture": "Defender CSPM", "Api": "APIs", "AI": "AI services",
+    "Discovery": "Resource discovery (free)", "FoundationalCspm": "Foundational CSPM (free)",
 }
+TERMS = {"P1Y": "1-year term", "P3Y": "3-year term", "P5Y": "5-year term"}
 
 
 def _d(v) -> dict:
@@ -94,7 +96,8 @@ def _call(http, tok: str, method: str, url: str, body: bytes | None = None) -> d
         raise Skip(f"not allowed ({code}): the app is missing a role here")
     if status == 429:
         raise Skip("Azure rate limit (429): the next check tries again")
-    raise Skip(f"Azure answered {status} ({code})")
+    why = clean(_d(doc.get("error")).get("message"), 160)
+    raise Skip(f"Azure answered {status} ({code}{': ' + why if why else ''})")
 
 
 def _list(http, tok: str, path: str, version: str, extra: str = "", pages: int = 10) -> list[dict]:
@@ -209,14 +212,55 @@ def _cost(http, tok: str, base: str, timeframe: str) -> tuple[float, Counter, st
     return sum(by.values()), by, currency
 
 
+def _cost_days(http, tok: str, base: str, now: datetime) -> tuple[float, Counter, str | None]:
+    """(last month's total, cost per day from the first of last month until today, currency). Asked with explicit
+    dates: the ready-made "last month" period is refused for some subscription types."""
+    this = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    prev = (this - timedelta(days=1)).replace(day=1)
+    body = json.dumps({"type": "ActualCost", "timeframe": "Custom",
+                       "timePeriod": {"from": prev.strftime("%Y-%m-%dT00:00:00+00:00"), "to": now.strftime("%Y-%m-%dT23:59:59+00:00")},
+                       "dataset": {"granularity": "Daily", "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}}}}).encode()
+    doc = _call(http, tok, "POST", f"{ARM}{base}/Microsoft.CostManagement/query?api-version=2023-11-01", body)
+    props = _d(doc.get("properties"))
+    cols = [str(_d(c).get("name")) for c in props.get("columns") or []]
+    i_cost = next((cols.index(c) for c in ("Cost", "PreTaxCost", "CostUSD") if c in cols), None)
+    i_day = cols.index("UsageDate") if "UsageDate" in cols else None
+    i_cur = cols.index("Currency") if "Currency" in cols else None
+    days: Counter = Counter()
+    currency = None
+    if i_cost is None or i_day is None:
+        raise Skip("Azure returned the daily cost in an unexpected form")
+    for row in props.get("rows") or []:
+        if not isinstance(row, list) or len(row) <= max(i_cost, i_day):
+            continue
+        digits = re.sub(r"\D", "", str(row[i_day]))[:8]          # 20261201 or 2026-12-01T00:00:00
+        if len(digits) == 8:
+            days[f"{digits[:4]}-{digits[4:6]}-{digits[6:]}"] += _num(row[i_cost])
+        if i_cur is not None and len(row) > i_cur and not currency:
+            currency = clean(row[i_cur], 3).upper() or None
+    month = prev.strftime("%Y-%m")
+    return sum(v for d, v in days.items() if d.startswith(month)), days, currency
+
+
+def _advisor_detail(ext: dict) -> str | None:
+    """What a saving recommendation is about, from the fields Advisor adds (size, region, term, quantity)."""
+    size = ext.get("displaySKU") or ext.get("vmSize") or ext.get("sku") or ext.get("targetSku")
+    qty = clean(ext.get("displayQty") or ext.get("qty") or ext.get("targetResourceCount"), 10)
+    parts = [clean(size, 50), clean(ext.get("location") or ext.get("region"), 30),
+             TERMS.get(str(ext.get("term") or "").upper(), clean(ext.get("term"), 20)), f"quantity {qty}" if qty else ""]
+    return ", ".join(p for p in parts if p) or None
+
+
 def _advisor(http, tok: str, base: str) -> list[dict]:
     out = []
     for r in _list(http, tok, f"{base}/Microsoft.Advisor/recommendations", "2023-01-01", pages=5):
         p = _d(r.get("properties"))
         ext, short = _d(p.get("extendedProperties")), _d(p.get("shortDescription"))
+        impacted = clean(p.get("impactedValue"), 120)
         out.append({"category": clean(p.get("category"), 40) or "Other", "impact": clean(p.get("impact"), 10).lower() or None,
                     "title": clean(short.get("problem") or short.get("solution"), 200) or "Recommendation",
-                    "resource": clean(p.get("impactedValue"), 120) or None,
+                    "resource": None if GUID.match(impacted.lower()) else impacted or None,     # a bare ID names the subscription
+                    "detail": _advisor_detail(ext),
                     "saving": _num(ext.get("annualSavingsAmount")) or None,
                     "currency": clean(ext.get("savingsCurrency"), 3).upper() or None})
     return out
@@ -251,6 +295,7 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
     recs: dict[str, dict] = {}
     plans, alerts, advice = [], [], []
     by_service: Counter = Counter()
+    daily: Counter = Counter()
     currency = None
     for s in active:
         base = f"/subscriptions/{s['id']}/providers"
@@ -274,8 +319,10 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
             mtd += month[0]
             by_service.update(month[1])
             currency = currency or month[2]
-            before = part("cost_last", "cost last month", s, _cost, base, "TheLastMonth")
-            last += before[0] if before else 0.0
+            before = part("cost_days", "cost per day and last month", s, _cost_days, base, now)
+            if before:
+                last += before[0]
+                daily.update(before[1])
         advice += [{**a, "account": s["name"]} for a in part("savings", "Advisor", s, _advisor, base) or []]
 
     rec_rows = sorted(({**r, "accounts": sorted(r["accounts"])} for r in recs.values()),
@@ -293,10 +340,11 @@ def collect(creds: dict, st: dict, http=None, now: datetime | None = None) -> di
         "plans": plans[:400] if got["plans"] else None,
         "alerts": (sorted(sorted(alerts, key=lambda a: a["time"], reverse=True),
                           key=lambda a: -RANK[a["severity"]])[:50] if got["alerts"] else None),
-        "cost": ({"currency": currency, "month_to_date": round(mtd, 2), "last_month": round(last, 2) if got["cost_last"] else None,
-                  "by_service": [{"name": n, "amount": round(v, 2)} for n, v in by_service.most_common(12) if v > 0]}
+        "cost": ({"currency": currency, "month_to_date": round(mtd, 2), "last_month": round(last, 2) if got["cost_days"] else None,
+                  "by_service": [{"name": n, "amount": round(v, 2)} for n, v in by_service.most_common(12) if v > 0],
+                  "daily": [{"d": d, "amount": round(v, 2)} for d, v in sorted(daily.items())][-62:] if got["cost_days"] else None}
                  if got["cost"] else None),
-        "savings": ([{"title": a["title"], "impact": a["impact"], "resource": a["resource"], "account": a["account"],
+        "savings": ([{"title": a["title"], "impact": a["impact"], "resource": a["resource"], "detail": a["detail"], "account": a["account"],
                       "saving": a["saving"], "currency": a["currency"], "period": "year"} for a in saving_rows[:30]]
                     if got["savings"] else None),
         "advisor_counts": dict(Counter(a["category"] for a in advice)),
