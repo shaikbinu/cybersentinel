@@ -78,7 +78,7 @@ def test_ruleset_is_well_formed_and_matches_the_module():
     ids = [r["id"] for r in rules]
     assert len(ids) == len(set(ids)) and all(119900 <= int(i) <= 119949 for i in ids)
     parent = next(r for r in rules if r["id"] == PARENT)
-    assert parent["no_log"] and parent["parent"] == "60000" and parent["fields"]["win.system.channel"].search("Veeam Backup")
+    assert parent["no_log"] and parent["parent"] == "60000, 60009, 60010, 60011, 60012" and parent["fields"]["win.system.channel"].search("Veeam Backup")
     assert all(r["parent"] or r["after"] for r in rules)                # every rule hangs off the event log
     stored = {r["id"] for r in rules if not r["no_log"] and r["level"] > 0}
     assert stored == set(backup.KINDS)                                  # every stored rule has a meaning on the page
