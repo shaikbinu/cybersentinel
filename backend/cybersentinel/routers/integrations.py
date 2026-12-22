@@ -8,6 +8,7 @@ helper (cs-egress-sync) then copies valid approved host names into the egress pr
 intel worker only. Step 35 on the server does the same from the command line.
 """
 
+import json
 import re
 import urllib.parse
 from datetime import UTC, datetime
@@ -224,10 +225,12 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
             v = str(v).strip()
             if k.name == "oci" and f.key == "private_key":
                 v = _private_key(v)
-            limit = 1000 if f.key == "webhook_url" else 8000 if f.key == "private_key" else 500
+            if k.name == "gcp" and f.key == "service_account_key":
+                v = _service_account_key(v)
+            limit = 1000 if f.key == "webhook_url" else 8000 if f.key in ("private_key", "service_account_key") else 500
             if len(v) > limit or any(c in v for c in "\r\n\0"):
                 raise Problem(400, f"{f.label} is not valid")
-            if k.name in ("azure", "oci") and v:
+            if k.name in ("azure", "oci", "aws", "gcp") and v:
                 v = _cloud_value(k.name, f, v)
             if k.name == "teams" and f.key == "webhook_url" and v:
                 from .. import notify
@@ -292,9 +295,41 @@ def _private_key(value: str) -> str:
     return re.sub(r"\s+", " ", value)
 
 
+def _service_account_key(value: str) -> str:
+    """A Google Cloud service-account key file, kept as one line with only the three parts that are used. Checked
+    before it is stored."""
+    from .. import cloud_gcp
+    if len(value) > 12000:
+        raise Problem(400, "The key file is too long")
+    try:
+        return json.dumps(cloud_gcp.key(value), separators=(",", ":"))
+    except ValueError as e:
+        raise Problem(400, str(e)[:1].upper() + str(e)[1:]) from None
+
+
 def _cloud_value(name: str, f: ig.Field, v: str) -> str:
-    """Identifiers of a cloud account: GUIDs for Azure; OCIDs, key fingerprint and region for Oracle Cloud."""
-    from .. import cloud_azure, cloud_oci
+    """Identifiers of a cloud account: GUIDs for Azure; OCIDs, key fingerprint and region for Oracle Cloud; key ID and
+    regions for AWS; project IDs, organization and billing table for Google Cloud."""
+    from .. import cloud_aws, cloud_azure, cloud_gcp, cloud_oci
+    if name == "aws" and f.key == "access_key_id":
+        v = v.upper()
+        if not cloud_aws.KEY_ID.match(v):
+            raise Problem(400, "The access key ID is 16 to 128 capital letters and digits, starting with A")
+    if name == "aws" and f.key in ("region", "regions"):
+        parts = [x.strip().lower() for x in v.split(",") if x.strip()]
+        most = 1 if f.key == "region" else cloud_aws.MAX_REGIONS - 1
+        if not parts or len(parts) > most or not all(cloud_aws.REGION.match(x) for x in parts):
+            raise Problem(400, "Enter the region identifier, for example me-central-1" + ("" if most == 1 else f" (at most {most}, comma-separated)"))
+        v = ", ".join(parts)
+    if name == "gcp" and f.key == "projects":
+        parts = [x.strip().lower() for x in v.split(",") if x.strip()]
+        if len(parts) > cloud_gcp.MAX_PROJECTS or not all(cloud_gcp.PROJECT.match(x) for x in parts):
+            raise Problem(400, f"Enter at most {cloud_gcp.MAX_PROJECTS} project IDs, comma-separated, for example my-project-123456")
+        v = ", ".join(parts)
+    if name == "gcp" and f.key == "organization" and not cloud_gcp.ORG.match(v):
+        raise Problem(400, "The organization ID is a number, for example 123456789012")
+    if name == "gcp" and f.key == "billing_table" and not cloud_gcp.TABLE.match(v):
+        raise Problem(400, "Write the billing export table as project.dataset.table")
     if name == "azure" and f.key in ("tenant_id", "client_id"):
         v = v.lower()
         if not cloud_azure.GUID.match(v):

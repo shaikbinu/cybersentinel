@@ -289,6 +289,66 @@ CATALOGUE: tuple[Kind, ...] = (
                 "Cloud Guard is free and must be enabled in the tenancy for the score and problems.",
                 "Requests go through the egress proxy to four Oracle hosts of your region only (identity, "
                 "cloudguard-cp-api, usageapi and optimizer), after approval under Internet access.")),
+    Kind("aws", "Amazon Web Services", "Cloud security",
+         "Security Hub controls and standards, GuardDuty findings, machines open to the internet, risky changes and "
+         "console sign-in attacks from CloudTrail, with cost and savings, for one AWS account. Read-only, on the "
+         "Amazon Web Services page.", True,
+         (Field("access_key_id", "Access key ID", help="IAM, Users, the read-only user made for this, Security credentials, "
+                                                       "Create access key: the Access key ID."),
+          Field("secret_access_key", "Secret access key", secret=True, kind="password",
+                help="Shown once when the access key is created."),
+          Field("region", "Home region", help="The region where Security Hub collects findings and most resources run, "
+                                              "for example me-central-1, eu-west-1 or us-east-1."),
+          Field("regions", "Further regions (optional)", required=False,
+                help="Up to 3 more regions to check for GuardDuty findings and machines open to the internet, comma-separated."),
+          Field("read_cost", "Read cost", kind="bool", required=False, default=1,
+                help="AWS charges 0.01 USD for each Cost Explorer request: about 1.50 USD a month at the default interval."),
+          _interval(360)),
+         worker="cs-intel", addable=True, feed=True,
+         notes=("Create an IAM user for this (no console access) and attach two AWS-managed policies, both read-only: "
+                "SecurityAudit and AWSBillingReadOnlyAccess. Then create an access key for it.",
+                "Read-only: nothing is created, changed or deleted in AWS. A part whose permission is missing is skipped "
+                "and named on the page; the rest still shows.",
+                "Security Hub gives the recommendations, the score and the compliance standards; GuardDuty gives the "
+                "alerts, including SSH and RDP brute force. Both are paid AWS services switched on per region. The "
+                "checks that need neither still work: machines open to the internet, changes and console sign-in "
+                "attacks from CloudTrail (the free 90-day event history), root user MFA and access keys.",
+                "Savings come from Cost Optimization Hub, which is free but must be enrolled once (Billing and Cost "
+                "Management, Cost Optimization Hub).",
+                "Requests go through the egress proxy to the AWS API hosts of your regions only, after approval under "
+                "Internet access.")),
+    Kind("gcp", "Google Cloud", "Cloud security",
+         "Security Command Center findings and compliance standards, machines open to the internet, risky changes "
+         "from the admin activity logs, saving recommendations and cost, for your Google Cloud projects. Read-only, on "
+         "the Google Cloud page.", True,
+         (Field("service_account_key", "Service account key (JSON)", secret=True, kind="password",
+                help="IAM & Admin, Service Accounts, the account made for this, Keys, Add key, JSON. Paste the whole "
+                     "downloaded file, from { to }."),
+          Field("projects", "Project IDs (optional)", required=False,
+                help="Comma-separated project IDs to check (at most 10). Empty: the service account's own project."),
+          Field("organization", "Organization ID (optional)", required=False,
+                help="Only if Security Command Center is activated for the whole organization: its numeric ID "
+                     "(IAM & Admin, Settings). Empty: findings are read per project."),
+          Field("billing_table", "Billing export table (optional)", required=False,
+                help="For cost: the BigQuery table of the standard usage cost export, written project.dataset.table "
+                     "(Billing, Billing export). Empty: no cost is shown."),
+          _interval(360)),
+         worker="cs-intel", addable=True, feed=True,
+         hosts=("oauth2.googleapis.com", "cloudresourcemanager.googleapis.com", "securitycenter.googleapis.com",
+                "compute.googleapis.com", "logging.googleapis.com", "recommender.googleapis.com", "bigquery.googleapis.com"),
+         notes=("Create a service account for this and give it these roles, all read-only: Security Center Findings "
+                "Viewer (on the organization, or on each project), and on each project Compute Viewer, Logs Viewer and "
+                "Recommender Viewer. For cost add BigQuery Job User on the billing project and BigQuery Data Viewer on "
+                "the export dataset.",
+                "Read-only: nothing is created, changed or deleted in Google Cloud. A part whose role is missing is "
+                "skipped and named on the page; the rest still shows.",
+                "Findings come from Security Command Center. Its free Standard tier gives misconfigurations; threat "
+                "alerts such as SSH brute force need the Premium tier. Google Cloud has no overall security score in "
+                "its API, and user sign-ins are in Google Workspace, not in the project, so neither is shown.",
+                "Google has no cost API: cost is read from the billing export table in BigQuery when one is named. "
+                "BigQuery bills the query by bytes scanned, which for this table is normally within the free allowance.",
+                "Requests go through the egress proxy to seven googleapis.com hosts only, after approval under "
+                "Internet access.")),
     Kind("clear_ndr", "Clear NDR", "Network",
          "Suricata network detections from Clear NDR, read-only through its API.", True,
          (Field("address", "Clear NDR address", help="Private IP address of the Clear NDR web interface, with :port if "
@@ -523,6 +583,9 @@ def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
     if kind.name == "oci":
         from . import cloud_oci
         return cloud_oci.hosts(values)
+    if kind.name == "aws":
+        from . import cloud_aws
+        return cloud_aws.hosts(values)
     return kind.hosts
 
 

@@ -20,7 +20,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from . import cloud_azure as az
-from .cloud import Skip
+from .cloud import Skip, Unavailable
 from .feeds import clean
 
 GRAPH = "https://graph.microsoft.com"
@@ -180,7 +180,13 @@ def policy(http, tok: str, base: str, account: str) -> dict:
 
 def standards(http, tok: str, base: str, account: str) -> list[dict]:
     out = []
-    for r in az._list(http, tok, f"{base}/Microsoft.Security/regulatoryComplianceStandards", "2019-01-01-preview"):
+    try:
+        rows = az._list(http, tok, f"{base}/Microsoft.Security/regulatoryComplianceStandards", "2019-01-01-preview")
+    except Skip as e:
+        if "pricing bundle" in str(e) or "not supported" in str(e):     # no paid plan: Azure does not offer it, not a failure
+            raise Unavailable("Azure offers regulatory compliance only with a paid Defender for Cloud plan on the subscription") from None
+        raise
+    for r in rows:
         p = az._d(r.get("properties"))
         if str(p.get("state")).lower() in ("unsupported", "none"):
             continue
@@ -245,25 +251,38 @@ def signins(creds: dict, st: dict, http, now: datetime) -> dict:
         url = str(doc.get("@odata.nextLink") or "")
         if not url.startswith(GRAPH + "/"):
             break
-    users: dict[str, dict] = {}
-    addresses: dict[str, dict] = {}
+    events = []
     for x in rows:
         code = int(az._num(az._d(x.get("status")).get("errorCode")))
-        user, ip = clean(x.get("userPrincipalName"), 120).lower(), clean(x.get("ipAddress"), 45)
+        events.append({"user": clean(x.get("userPrincipalName"), 120).lower(), "ip": clean(x.get("ipAddress"), 45),
+                       "time": clean(x.get("createdDateTime"), 40), "locked": code == 50053,
+                       "country": clean(az._d(x.get("location")).get("countryOrRegion"), 2).upper(),
+                       "stage": "guess" if code in GUESS else "past" if code in PAST_PASSWORD else ""})
+    attacks, users = attacks_from(events)
+    return {"available": True, "why": None, "failed": len(rows), "users": users, "attacks": attacks}
+
+
+def attacks_from(events: list[dict]) -> tuple[list[dict], int]:
+    """(attacks, accounts seen) from failed sign-ins of any cloud. Each event: user, ip, country, time, locked, and
+    stage: "guess" (stopped at the password) or "past" (the password was right; MFA or a policy stopped it)."""
+    users: dict[str, dict] = {}
+    addresses: dict[str, dict] = {}
+    for x in events:
+        user, ip = x["user"], x["ip"]
         if not user:
             continue
         u = users.setdefault(user, {"guess": Counter(), "locked": 0, "past": set(), "last": ""})
-        u["last"] = max(u["last"], clean(x.get("createdDateTime"), 40))
-        if code in GUESS:
+        u["last"] = max(u["last"], x["time"])
+        if x["stage"] == "guess":
             u["guess"][ip] += 1
-            u["locked"] += code == 50053
+            u["locked"] += bool(x.get("locked"))
             if ip:
                 a = addresses.setdefault(ip, {"users": set(), "n": 0, "last": "", "country": ""})
                 a["users"].add(user)
                 a["n"] += 1
                 a["last"] = max(a["last"], u["last"])
-                a["country"] = a["country"] or clean(az._d(x.get("location")).get("countryOrRegion"), 2).upper()
-        elif code in PAST_PASSWORD and ip:
+                a["country"] = a["country"] or x.get("country") or ""
+        elif x["stage"] == "past" and ip:
             u["past"].add(ip)
     attacks = []
     for user, u in users.items():
@@ -284,5 +303,4 @@ def signins(creds: dict, st: dict, http, now: datetime) -> dict:
                             "title": f"Password spray from {ip}{' (' + a['country'] + ')' if a['country'] else ''}: {len(a['users'])} accounts tried",
                             "detail": f"{a['n']} failed sign-ins"})
     rank = {"high": 0, "medium": 1}
-    return {"available": True, "why": None, "failed": len(rows), "users": len(users),
-            "attacks": sorted(attacks, key=lambda a: (rank[a["severity"]], -a["count"]))[:30]}
+    return sorted(attacks, key=lambda a: (rank[a["severity"]], -a["count"]))[:30], len(users)
