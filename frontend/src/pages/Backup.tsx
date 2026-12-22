@@ -4,7 +4,7 @@ import { ago, fmtDateTime } from "../time";
 
 // Backup Security: Veeam Backup & Replication. The Wazuh agent on the backup server reads the "Veeam Backup" event
 // log, the Cyber Sentinel rules on the Wazuh server pick out the events, and this page shows them. Nothing is sent
-// to the Veeam server.
+// to the Veeam server for that part. Repository free space and immutability come from the optional Veeam connector.
 
 type Result = "success" | "warning" | "failed";
 interface Run {
@@ -26,6 +26,64 @@ interface Summary {
   config_backup: { last_run: string; last_result: Result; last_success: string | null } | null;
   restore_tests: { runs: number; failed: number; last_run: string | null; last_result: Result | null };
   tamper: Event[]; changes: Event[]; failures: Event[];
+  repositories?: Repositories;
+}
+// Read by the Veeam connector through the Veeam REST API (read-only account), when it is set up.
+interface Repository {
+  name: string; type: string; host: string | null; path: string | null; capacity_gb: number | null; free_gb: number | null;
+  free_percent: number | null; immutable: boolean | null; immutable_days: number | null; online: boolean | null; member_of: string | null;
+}
+interface Repositories {
+  set_up: boolean; enabled: boolean; last_success: string | null; error: string | null; fresh: boolean;
+  server: { name?: string; version?: string } | null; skipped: string[]; rows: Repository[];
+}
+
+function size(gb: number | null): string {
+  if (gb === null) return "";
+  return gb >= 1024 ? `${(gb / 1024).toFixed(1)} TB` : `${Math.round(gb)} GB`;
+}
+
+function RepositoriesCard({ rep }: { rep: Repositories }) {
+  return (
+    <section className="card" aria-label="Repositories">
+      <h2>Repositories</h2>
+      {!rep.set_up ? (
+        <p className="muted small">
+          Free space and immutability are not read yet: the event log does not say either. To show them, add
+          &quot;Veeam Backup &amp; Replication&quot; under Integrations with a read-only Veeam account (role Veeam Backup Viewer).
+        </p>
+      ) : (
+        <>
+          {rep.error && <p className="small error">The last read failed: {rep.error}</p>}
+          {!rep.enabled && <p className="small muted">The Veeam integration is switched off; this is the last data read.</p>}
+          {rep.rows.length === 0 ? <p className="muted small">{rep.last_success ? "Veeam reported no repository." : "Nothing read yet. Run Test on the Veeam integration."}</p> : (
+            <div className="table-wrap"><table className="compact">
+              <thead><tr><th>Repository</th><th>Type</th><th>Free</th><th>Capacity</th><th>Immutability</th><th>State</th></tr></thead>
+              <tbody>{rep.rows.map((r) => (
+                <tr key={`${r.member_of ?? ""}/${r.name}`}>
+                  <td>{r.name}{r.member_of && <span className="muted small"> in {r.member_of}</span>}{r.host && <div className="muted small">{r.host}{r.path ? ` ${r.path}` : ""}</div>}</td>
+                  <td>{r.type}</td>
+                  <td>{r.free_percent === null ? <span className="muted">not reported</span> : (
+                    <><span className={`chip ${r.free_percent < 5 ? "bad" : r.free_percent < 10 ? "warn" : "good"}`}>{r.free_percent}%</span> {size(r.free_gb)}</>
+                  )}</td>
+                  <td>{size(r.capacity_gb)}</td>
+                  <td>{r.immutable === null ? <span className="muted">not reported for this type</span>
+                    : r.immutable ? <span className="chip good">on{r.immutable_days ? `, ${r.immutable_days} days` : ""}</span>
+                      : <span className="chip warn">off</span>}</td>
+                  <td>{r.online === false ? <span className="chip bad">offline</span> : r.online ? "online" : ""}</td>
+                </tr>
+              ))}</tbody></table></div>
+          )}
+          <p className="small muted">
+            {rep.server?.name ? `Backup server ${rep.server.name}${rep.server.version ? `, Veeam ${rep.server.version}` : ""}. ` : ""}
+            {rep.last_success ? <>Read {ago(rep.last_success)} through the Veeam REST API, read-only.</> : "Not read yet."}
+            {rep.skipped.length > 0 && <> Not read: {rep.skipped.join(", ")}.</>}
+            {" "}Tape and other offline copies are not listed here.
+          </p>
+        </>
+      )}
+    </section>
+  );
 }
 
 const CHIP: Record<Result, string> = { success: "good", warning: "warn", failed: "bad" };
@@ -171,6 +229,7 @@ export function Backup() {
           </section>
         </>
       )}
+      {data?.repositories && <RepositoriesCard rep={data.repositories} />}
     </>
   );
 }
