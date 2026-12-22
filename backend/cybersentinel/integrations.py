@@ -416,6 +416,24 @@ CATALOGUE: tuple[Kind, ...] = (
                 "The certificate is pinned: a test shows the certificate the firewall presents, and an administrator "
                 "trusts it.",
                 "The server firewall lets only this connector reach the Palo Alto address, over TCP to that port only.")),
+    Kind("veeam", "Veeam Backup & Replication", "Backup",
+         "Backup repositories from the Veeam backup server: free space, and whether immutability is switched on. "
+         "Read-only through the Veeam REST API. Job results and tampering come from the event log through Wazuh.", True,
+         (Field("address", "Backup server address", help="Private IP address of the Veeam Backup & Replication "
+                "server, with :port if the REST API is not on 9419 (for example 172.16.60.100). Changing it asks for "
+                "your authentication code; the server firewall follows within a minute."),
+          Field("username", "Veeam account (read-only)", vault=True,
+                help="An account with the Veeam role Veeam Backup Viewer only, for example svc-cybersentinel or "
+                     "DOMAIN\\svc-cybersentinel. In Veeam, Users and Roles, mark it as a service account: the REST API "
+                     "cannot answer an MFA prompt."),
+          Field("password", "Account password", secret=True, kind="password")),
+         worker="cs-veeam",
+         notes=("Read-only: the connector signs in and then only reads (GET) the repository lists. The Veeam Backup "
+                "Viewer role cannot change or delete anything in Veeam.",
+                "Needs the Veeam REST API (Veeam 12 or later; Enterprise Plus or Veeam Universal Licence).",
+                "The certificate is pinned: a test shows the certificate the backup server presents, and an "
+                "administrator trusts it. The password is sent only after that.",
+                "The server firewall lets only this connector reach the Veeam address, over TCP to that port only.")),
     Kind("sentinelone", "SentinelOne", "Endpoint and SIEM",
          "EDR threats and agent status from the SentinelOne management console, read-only through its API.", True,
          (Field("console_url", "Management console address", kind="url",
