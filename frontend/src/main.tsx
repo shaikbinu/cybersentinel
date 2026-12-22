@@ -5,6 +5,7 @@ import { applyTheme, getTheme } from "./theme";
 import "./styles.css";
 import "./glass.css";
 import "./command.css";
+import "./signin.css";
 
 applyTheme(getTheme());
 
