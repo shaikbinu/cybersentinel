@@ -29,6 +29,7 @@ from .routers import (
     network,
     paloalto,
     reports,
+    response,
     settings,
     switches,
     system,
@@ -94,6 +95,7 @@ def create_app() -> FastAPI:
     api.include_router(switches.router)
     api.include_router(cloud.router)
     api.include_router(backup.router)
+    api.include_router(response.router)
     api.include_router(reports.router)
     app.include_router(api)
     return app
