@@ -7,6 +7,8 @@ A SOC that has gone blind looks exactly like a quiet day, so these conditions ar
     nothing for longer than its limit, unless it was switched off on the Integrations page,
   - Wazuh running but storing no alerts at any level for over two hours (its indexer refused them, for example when
     the shard limit or the disk was full: on 9 December 2026 this went unnoticed for four and a half days),
+  - Clear NDR answering but holding no alert of any severity for 24 hours (its log shipper stopped storing events:
+    from 27 November 2026 this went unnoticed for almost four weeks, because every request still succeeded),
   - agents that stopped reporting (last seen 24 hours to 30 days ago; older ones are treated as retired).
 
 The API computes the problems live for the console (Overview banner, Platform health page), so they show even when a
@@ -36,6 +38,7 @@ AGENT_RETIRED = timedelta(days=30)
 AGENT_SOURCES = {"wazuh": "Wazuh", "sentinelone": "SentinelOne"}
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2}
 WAZUH_QUIET = timedelta(hours=2)            # Wazuh writes alerts every few seconds; two silent hours mean none are kept
+NDR_COUNT_FRESH = timedelta(hours=3)        # the connector counts Clear NDR's own alerts of the day once an hour
 
 
 def vault_state() -> dict:
@@ -81,6 +84,24 @@ def _wazuh_quiet(row: ConnectorStatus, now: datetime) -> dict | None:
                     "or disk watermark error, and the indexer disk space.", newest)
 
 
+def _ndr_quiet(row: ConnectorStatus, now: datetime) -> dict | None:
+    """The connector reaches Clear NDR, but Clear NDR itself holds no alert of any severity for the last 24 hours.
+    The connector counts that once an hour (day_total, day_total_at in milliseconds)."""
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    try:
+        total = detail.get("day_total")
+        at = datetime.fromtimestamp(int(detail["day_total_at"]) / 1000, UTC) if detail.get("day_total_at") else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    if at is None or now - at > NDR_COUNT_FRESH or isinstance(total, bool) or not isinstance(total, int) or total > 0:
+        return None                     # not measured lately (no guess), or Clear NDR does hold alerts
+    return _problem("quiet:clear_ndr", "high", "Clear NDR has stored no alerts in the last 24 hours",
+                    "The connector reaches Clear NDR, but Clear NDR itself holds no alert of any severity for the "
+                    "last 24 hours, so its own dashboards are empty too. The sensor may still be capturing. On the "
+                    "Clear NDR server, check that today's logstash indices exist and grow, and the fluentd "
+                    "container log for errors pushing to OpenSearch.", at - timedelta(hours=24))
+
+
 def problems(db: Session, now: datetime | None = None, vault_now: dict | None = None) -> list[dict]:
     """The platform's current problems, most serious first."""
     now = now or datetime.now(UTC)
@@ -108,7 +129,8 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
             limit = timedelta(hours=hours + 2)
         last = row.last_success
         if last is not None and now - last <= limit:
-            quiet = _wazuh_quiet(row, now) if row.name == "wazuh" else None
+            quiet = (_wazuh_quiet(row, now) if row.name == "wazuh"
+                     else _ndr_quiet(row, now) if row.name == "clear_ndr" else None)
             if quiet:
                 out.append(quiet)
             continue
