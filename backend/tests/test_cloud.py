@@ -432,7 +432,7 @@ def aws_http(calls: list, hub: bool = True, enrolled: bool = True, deny: tuple =
         calls.append((method, u.netloc, u.path))
         service, _, region = u.netloc.removesuffix(".amazonaws.com").partition(".")
         # every request is signed for its own service and region, over the host, the date and the target when there is one
-        m = re.fullmatch(r"AWS4-HMAC-SHA256 Credential=(\w+)/20\d{6}/([a-z0-9-]+)/([a-z-]+)/aws4_request, SignedHeaders=([a-z;-]+), Signature=[0-9a-f]{64}", headers["Authorization"])
+        m = re.fullmatch(r"AWS4-HMAC-SHA256 Credential=(\w+)/20\d{6}/([a-z0-9-]+)/([a-z0-9-]+)/aws4_request, SignedHeaders=([a-z;-]+), Signature=[0-9a-f]{64}", headers["Authorization"])
         assert m and m.group(1) == AW["access_key_id"] and (m.group(2), m.group(3)) == (region or "us-east-1", service), headers["Authorization"]
         signed = m.group(4).split(";")
         assert {"host", "x-amz-date"} <= set(signed) and ("x-amz-target" in signed) == ("X-Amz-Target" in headers) and re.fullmatch(r"\d{8}T\d{6}Z", headers["X-Amz-Date"])
