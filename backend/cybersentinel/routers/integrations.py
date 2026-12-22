@@ -319,12 +319,14 @@ def _cloud_value(name: str, f: ig.Field, v: str) -> str:
         parts = [x.strip().lower() for x in v.split(",") if x.strip()]
         most = 1 if f.key == "region" else cloud_aws.MAX_REGIONS - 1
         if not parts or len(parts) > most or not all(cloud_aws.REGION.match(x) for x in parts):
-            raise Problem(400, "Enter the region identifier, for example me-central-1" + ("" if most == 1 else f" (at most {most}, comma-separated)"))
+            raise Problem(400, "Enter the region identifier, for example me-central-1"
+                               + ("" if most == 1 else f" (at most {most}, comma-separated)"))
         v = ", ".join(parts)
     if name == "gcp" and f.key == "projects":
         parts = [x.strip().lower() for x in v.split(",") if x.strip()]
         if len(parts) > cloud_gcp.MAX_PROJECTS or not all(cloud_gcp.PROJECT.match(x) for x in parts):
-            raise Problem(400, f"Enter at most {cloud_gcp.MAX_PROJECTS} project IDs, comma-separated, for example my-project-123456")
+            raise Problem(400, f"Enter at most {cloud_gcp.MAX_PROJECTS} project IDs, comma-separated, "
+                               "for example my-project-123456")
         v = ", ".join(parts)
     if name == "gcp" and f.key == "organization" and not cloud_gcp.ORG.match(v):
         raise Problem(400, "The organization ID is a number, for example 123456789012")
