@@ -159,6 +159,56 @@ describe("console", () => {
     expect(screen.getByRole("region", { name: "Waiting for approval" })).toHaveTextContent("Nothing is waiting.");
   });
 
+  it("shows an isolation Cyber Sentinel carries out itself: the agent before approval, a failure, and reconnecting", async () => {
+    const base = {
+      created_at: new Date(now - 600e3).toISOString(), action: "isolate_endpoint", label: "Isolate a computer from the network", system: "SentinelOne",
+      reason: "Ransomware note found on this computer", incident_id: null, requested_by: "ana", expires_at: new Date(now + 23 * 3600e3).toISOString(),
+      decided_by: null, decided_at: null, decision_note: null, self_approved: false, closed_by: null, closed_at: null, closed_note: null,
+      done_by: null, done_at: null, done_note: null, undone_by: null, undone_at: null, undone_note: null,
+      by_hand: "Disconnect it in the SentinelOne console.", undo: "Reconnect it in the SentinelOne console.",
+      can_approve: false, why_not: null, can_reject: false, can_cancel: true, can_record: false,
+      auto: false, auto_why: "", agent: null, error: null, undo_requested_by: null, can_retry: false, can_reconnect: false,
+    };
+    const rows = [
+      { ...base, id: 3, target: "PC-HR-02", status: "pending", can_approve: true, can_reject: true, auto: true,
+        agent: { name: "PC-HR-02", ip: "172.16.40.12", os: "Windows 11", last_seen: new Date(now - 120e3).toISOString(), status: "active" } },
+      { ...base, id: 2, target: "PC-LAB-09", status: "failed", decided_by: "lead", auto: true, can_retry: true, can_record: true,
+        error: "SentinelOne refused the response token (403)" },
+      { ...base, id: 1, target: "PC-FINANCE-01", status: "done", decided_by: "lead", auto: true, done_by: "cybersentinel",
+        done_at: new Date(now - 300e3).toISOString(), done_note: "Disconnected from the network by Cyber Sentinel through SentinelOne", can_reconnect: true, can_record: true },
+    ];
+    const page = (r: unknown[]) => ({ automatic: true, automatic_why: "", auto_window_minutes: 30, can_request: false, can_approve: true, approvers: 2, expiry_hours: 24, actions: [], rows: r });
+    let sent: Record<string, unknown> = {};
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "response.approve"] } }),
+      "GET /api/v1/dashboard/health": () => ({ status: 200, body: HEALTH }),
+      "GET /api/v1/response": () => ({ status: 200, body: page(rows) }),
+      "POST /api/v1/response/1/reconnect": (init) => {
+        sent = JSON.parse(String(init?.body));
+        return { status: 200, body: page([rows[0], rows[1], { ...rows[2], status: "undoing", undo_requested_by: "jdoe", can_reconnect: false }]) };
+      },
+    };
+    window.history.pushState({}, "", "/response");
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Cyber Sentinel isolates a computer itself, after approval" })).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting for approval" });
+    expect(waiting).toHaveTextContent("On approval Cyber Sentinel disconnects this computer itself");
+    expect(waiting).toHaveTextContent("PC-HR-02, 172.16.40.12, Windows 11");
+    const approved = screen.getByRole("region", { name: "Approved" });
+    expect(approved).toHaveTextContent("Cyber Sentinel could not carry this out: SentinelOne refused the response token (403).");
+    expect(within(approved).getByRole("button", { name: "Approve again" })).toBeEnabled();
+    expect(within(approved).getByRole("button", { name: "Record as carried out" })).toBeInTheDocument();
+    const done = screen.getByRole("region", { name: "Carried out" });
+    expect(done).toHaveTextContent("carried out by Cyber Sentinel");
+    await user.click(within(done).getByRole("button", { name: "Reconnect" }));
+    await user.type(within(done).getByLabelText("Authentication code for request 1"), "654321");
+    await user.click(within(done).getByRole("button", { name: "Confirm: reconnect" }));
+    expect(await within(done).findByText(/Cyber Sentinel is reconnecting this computer through SentinelOne, asked by jdoe/)).toBeInTheDocument();
+    expect(sent).toEqual({ code: "654321", note: "" });
+    expect(within(done).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+  });
+
   it("shows the live threat ticker from the public feeds, or a clear not-connected state", async () => {
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
