@@ -411,8 +411,14 @@ class ResponseAction(Base):
     target: Mapped[str] = mapped_column(String(256))
     reason: Mapped[str] = mapped_column(String(1000))
     incident_id: Mapped[int | None] = mapped_column(BigInteger)
-    # pending / approved / rejected / cancelled / expired / done / undone
+    # pending / approved / rejected / cancelled / expired / done / undone, and for actions Cyber Sentinel carries
+    # out itself: failed (the attempt did not work) / undoing (reconnect asked, the connector has not done it yet)
     status: Mapped[str] = mapped_column(String(16), default="pending")
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)          # decided at approval: carried out by us
+    agent_id: Mapped[str | None] = mapped_column(String(64))            # the SentinelOne agent it applies to
+    error: Mapped[str | None] = mapped_column(String(500))              # why the last attempt failed
+    undo_requested_by: Mapped[str | None] = mapped_column(String(64))
+    undo_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     requested_by: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[str | None] = mapped_column(String(64))          # who approved or rejected
