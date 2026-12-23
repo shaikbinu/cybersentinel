@@ -29,8 +29,8 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
 
     devices = []
     for name, label in SOURCES.items():
-        row = db.get(Integration, name)
-        st = db.get(ConnectorStatus, name)
+        row = Integration.find(db, name)
+        st = ConnectorStatus.find(db, name)
         d = (st.detail or {}) if st else {}
         devices.append({
             "source": name, "label": label, "configured": bool(row and row.secret_fields),
@@ -131,7 +131,7 @@ def _ndr(db: Session, base: tuple) -> dict:
         if len(hosts) >= 12:
             break
     sev = dict(db.execute(select(Alert.severity, func.count()).where(*b).group_by(Alert.severity)).all())
-    st = db.get(ConnectorStatus, "clear_ndr")
+    st = ConnectorStatus.find(db, "clear_ndr")
     d = (st.detail or {}) if st else {}
     return {"categories": top(cat), "destinations": top(dst), "protocols": top(proto, 8), "hosts": hosts,
             "severity": sev, "coverage": {"day_total": d.get("day_total"), "severity_copied": d.get("severity_copied"),

@@ -119,8 +119,8 @@ def summary(days: int = Query(30, ge=1, le=90), p: Principal = Depends(require("
     connectors, breakdown, latest = [], {}, {}
     outdated = 0
     for name, label in SOURCES.items():
-        row = db.get(Integration, name)
-        st = db.get(ConnectorStatus, name)
+        row = Integration.find(db, name)
+        st = ConnectorStatus.find(db, name)
         d = (st.detail or {}) if st else {}
         state, why = connector_state(db, name, now)
         mine = [a for a in agents if a.source == name]

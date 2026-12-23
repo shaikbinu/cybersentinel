@@ -37,8 +37,8 @@ def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require
     since = now - timedelta(hours=hours)
     base = (Alert.source == NAME, Alert.ts >= since, noise.visible())
     blocked = blocked_sql()
-    row = db.get(Integration, NAME)
-    st = db.get(ConnectorStatus, NAME)
+    row = Integration.find(db, NAME)
+    st = ConnectorStatus.find(db, NAME)
     d = (st.detail or {}) if st else {}
     device = {"configured": bool(row and row.secret_fields), "enabled": bool(row and row.enabled),
               "last_success": st.last_success if st else None, "last_error": st.last_error if st else None,

@@ -47,7 +47,7 @@ def _findings(db: Session) -> list[dict]:
     from ..models import AdAssessment, AdFinding, ConnectorStatus
     from .identity import checks
     out = []
-    st = db.get(ConnectorStatus, m365.NAME)
+    st = ConnectorStatus.find(db, m365.NAME)
     posture = ((st.detail or {}) if st else {}).get("posture") or {}
     for c in checks(posture):
         if c["status"] == "pass":
