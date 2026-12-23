@@ -31,8 +31,9 @@ def test_a_platform_administrator_adds_and_renames_customers(db, client, login_a
     first = client.get(CUSTOMERS).json()
     assert [(c["slug"], c["users"], c["active"]) for c in first] == [("first", 1, True)]
 
-    r = client.post(CUSTOMERS, json={"name": "  Northwind Clinics ", "slug": "Northwind"}, headers=H)
+    r = client.post(CUSTOMERS, json={"name": "  Northwind Clinics ", "slug": "northwind"}, headers=H)
     assert r.status_code == 201, r.text
+    assert client.post(CUSTOMERS, json={"name": "Upper", "slug": "Upper"}, headers=H).status_code == 422
     new = r.json()
     assert (new["name"], new["slug"], new["users"]) == ("Northwind Clinics", "northwind", 0)
     assert client.post(CUSTOMERS, json={"name": "Again", "slug": "northwind"}, headers=H).status_code == 409
