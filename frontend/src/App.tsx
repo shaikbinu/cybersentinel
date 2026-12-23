@@ -35,6 +35,7 @@ import { SignIn } from "./pages/SignIn";
 import { AiAnalyst } from "./pages/AiAnalyst";
 import { AiAdmin } from "./pages/admin/AiAdmin";
 import { Audit } from "./pages/admin/Audit";
+import { Clients } from "./pages/admin/Clients";
 import { Users } from "./pages/admin/Users";
 
 const LIVE: Record<string, () => React.JSX.Element> = {
@@ -66,6 +67,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/ad": ActiveDirectory,
   "/passwords": PasswordAudit,
   "/admin/ai": AiAdmin,
+  "/admin/clients": Clients,
   "/admin/users": Users,
   "/admin/audit": Audit,
   "/admin/health": PlatformHealth,

@@ -41,9 +41,17 @@ export interface Me {
   stage: Stage;
   server_time: string;
   display_timezone: string;
+  // The client this session works for (none: all clients, provider staff only) and the ones it may work for.
+  customer?: ClientRef | null;
+  customers?: ClientRef[];
 }
 
+// A client is an organisation whose estate is monitored; the API calls it a customer.
+export interface ClientRef { id: number; name: string }
+export interface ClientRow extends ClientRef { slug: string; active: boolean; users: number; created_at: string }
+
 export interface UserRow {
+  customer_id?: number | null;
   id: string;
   username: string;
   display_name: string;
