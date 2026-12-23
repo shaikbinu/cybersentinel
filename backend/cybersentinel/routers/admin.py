@@ -16,6 +16,9 @@ from ..models import AuditLog, Customer, SessionRow, User, UserRole
 from ..schemas import (
     AuditOut,
     ChainOut,
+    CustomerCreateIn,
+    CustomerOut,
+    CustomerPatchIn,
     Page,
     RoleOut,
     TempPasswordOut,
@@ -221,6 +224,50 @@ def reset_mfa(user_id: uuid.UUID, request: Request, p: Principal = Depends(can_m
     _revoke_sessions(db, user.id)
     _audit(db, p, request, "user.reset_mfa", user)
     db.commit()
+
+
+def _customer_out(c: Customer, users: int) -> CustomerOut:
+    return CustomerOut(id=c.id, slug=c.slug, name=c.name, active=c.active, users=users, created_at=c.created_at)
+
+
+@router.get("/customers", response_model=list[CustomerOut])
+def list_customers(p: Principal = Depends(require("settings.manage")), db: Session = Depends(get_db)):
+    counts = dict(db.execute(select(User.customer_id, func.count()).where(User.customer_id.is_not(None))
+                             .group_by(User.customer_id)).all())
+    return [_customer_out(c, counts.get(c.id, 0)) for c in db.execute(select(Customer).order_by(Customer.id)).scalars()]
+
+
+@router.post("/customers", response_model=CustomerOut, status_code=201)
+def create_customer(body: CustomerCreateIn, request: Request, p: Principal = Depends(require("settings.manage")),
+                    db: Session = Depends(get_db)):
+    """A new customer starts empty: its own users, and later its own integrations and data. Nothing that exists
+    moves to it."""
+    if db.execute(select(Customer.id).where(Customer.slug == body.slug)).first():
+        raise Problem(409, "That short name is already used")
+    c = Customer(slug=body.slug, name=body.name)
+    db.add(c)
+    db.flush()
+    audit.record(db, "customer.create", actor_id=p.user.id, actor=p.user.username, object_type="customer",
+                 object_id=str(c.id), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
+                 details={"slug": c.slug, "name": c.name})
+    db.commit()
+    return _customer_out(c, 0)
+
+
+@router.patch("/customers/{customer_id}", response_model=CustomerOut)
+def rename_customer(customer_id: int, body: CustomerPatchIn, request: Request,
+                    p: Principal = Depends(require("settings.manage")), db: Session = Depends(get_db)):
+    c = db.get(Customer, customer_id, with_for_update=True)
+    if c is None:
+        raise Problem(404, "Customer not found")
+    if body.name != c.name:
+        was, c.name = c.name, body.name
+        audit.record(db, "customer.rename", actor_id=p.user.id, actor=p.user.username, object_type="customer",
+                     object_id=str(c.id), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
+                     details={"from": was, "to": c.name})
+        db.commit()
+    users = db.execute(select(func.count()).select_from(User).where(User.customer_id == c.id)).scalar_one()
+    return _customer_out(c, users)
 
 
 @router.get("/roles", response_model=list[RoleOut])
