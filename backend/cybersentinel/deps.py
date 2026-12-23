@@ -2,6 +2,9 @@
 
 Every API route declares ``Depends(require("<permission>"))``; anything else is refused. The UI only
 hides what the API would refuse anyway.
+
+Every signed-in request also gets its customer scope here (db.py): a customer user always works for their own
+customer, provider staff for the customer they picked or for all of them.
 """
 
 import ipaddress
@@ -14,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from . import audit, rbac
 from .config import get_settings
-from .db import get_db
+from .db import bind_request_scope, get_db, set_scope
 from .errors import Problem
 from .models import SessionRow, User
 from .security import token_hash
@@ -42,6 +45,7 @@ class Principal:
     session: SessionRow
     stage: str
     permissions: set[str]
+    customer_id: int | None = None   # the customer this request works for; None: all customers (provider staff)
 
     @property
     def id(self):
@@ -73,11 +77,20 @@ def _load_session(request: Request, db: Session) -> SessionRow | None:
     return sess
 
 
-def current_session(request: Request, db: Session = Depends(get_db)) -> Principal:
-    """Any authenticated session, including one still in a login stage (MFA, password change)."""
+def _scope_for(sess: SessionRow) -> int | None:
+    if sess.user.org != rbac.CUSTOMER:
+        return sess.scope_customer_id
+    if sess.user.customer_id is None:   # the database refuses such a user; never fall back to "all customers"
+        raise Problem(403, "This account is not assigned to an organisation")
+    return sess.user.customer_id
+
+
+def _session_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     sess = _load_session(request, db)
     if sess is None:
         raise Problem(401, "Sign in required")
+    scope = _scope_for(sess)
+    set_scope(db, scope)   # before anything customer-owned is read or written
     if sess.mfa_ok:
         now = datetime.now(UTC)
         if now - sess.last_seen_at > timedelta(seconds=30):  # limit write load
@@ -86,7 +99,16 @@ def current_session(request: Request, db: Session = Depends(get_db)) -> Principa
     stage = stage_of(sess)
     perms = rbac.permissions_for(sess.user.role_codes) if stage == STAGE_ACTIVE else set()
     request.state.principal_id = sess.user_id
-    return Principal(sess.user, sess, stage, perms)
+    return Principal(sess.user, sess, stage, perms, scope)
+
+
+async def current_session(p: Principal = Depends(_session_principal)) -> Principal:
+    """Any authenticated session, including one still in a login stage (MFA, password change).
+
+    Async on purpose: it runs in the request's own context, so the scope it binds reaches every database session
+    opened later in this request and in its background work, not only the one from get_db."""
+    bind_request_scope(p.customer_id)
+    return p
 
 
 def require_stage(*stages: str):

@@ -26,6 +26,19 @@ class Base(DeclarativeBase):
     pass
 
 
+class Customer(Base):
+    """An organisation whose estate is monitored. Customer-owned tables carry its id in customer_id, and the
+    database shows a session only the rows of the customer it works for (db.py, migration 0033)."""
+    __tablename__ = "customers"
+    __table_args__ = {"schema": "core"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slug: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = {"schema": "core"}
@@ -35,6 +48,8 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(128))
     email: Mapped[str | None] = mapped_column(String(254))
     org: Mapped[str] = mapped_column(String(16))
+    # the one customer a customer user belongs to; empty for provider staff (the database enforces both)
+    customer_id: Mapped[int | None] = mapped_column(Integer)
     password_hash: Mapped[str] = mapped_column(Text)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=True)
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -115,6 +130,8 @@ class SessionRow(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ip: Mapped[str | None] = mapped_column(INET)
     user_agent: Mapped[str | None] = mapped_column(String(512))
+    # the customer a provider user picked for this session; empty: all customers
+    scope_customer_id: Mapped[int | None] = mapped_column(Integer)
 
     user: Mapped[User] = relationship(lazy="joined")
 
