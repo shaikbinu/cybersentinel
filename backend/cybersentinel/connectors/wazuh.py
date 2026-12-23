@@ -241,6 +241,61 @@ def min_level(db: Session) -> int:
     return int(integrations.settings(db, NAME).get("min_level") or get_settings().wazuh_min_level)
 
 
+def target(db: Session) -> tuple[str, str] | None:
+    """This customer's Wazuh as (indexer URL, manager API URL): the address on its Integrations card or, for the
+    first customer, the server fixed at deployment. None: this customer has no Wazuh server of its own set up."""
+    from .. import integrations
+    address = str(integrations.settings(db, NAME).get("address") or "").strip()
+    if address:
+        return f"https://{address}:9200", f"https://{address}:55000"
+    if integrations.vault_path(db, NAME) == f"connectors/{NAME}":   # the first customer, or no customer at all
+        s = get_settings()
+        return s.wazuh_indexer_url, s.wazuh_api_url
+    return None
+
+
+def _here() -> tuple[str, str, str]:
+    """(indexer URL, manager API URL, place of the credentials in OpenBao) for the customer this pass works for."""
+    from .. import integrations
+    from ..db import _sessionmaker
+    with _sessionmaker()() as db:
+        urls = target(db)
+        if urls is None:
+            raise VaultError("no Wazuh server address is set for this client")
+        return urls[0], urls[1], integrations.vault_path(db, NAME)
+
+
+def _waiting_for_firewall() -> str:
+    """The address on the card while the server firewall does not allow it yet ("" otherwise)."""
+    from .. import integrations
+    from ..db import _sessionmaker
+    with _sessionmaker()() as db:
+        r = integrations.Integration.find(db, NAME)
+        st = (r.settings or {}) if r else {}
+        address = str(st.get("address") or "").strip()
+        return address if address and address not in (st.get("firewall_ips") or []) else ""
+
+
+def record_applied(db: Session, ips: list[str]) -> bool:
+    """The host helper (cs-firewall-sync) allows these Wazuh addresses now: note on this customer's card whether its
+    own address is among them."""
+    from .. import audit, integrations
+    r = integrations.Integration.find(db, NAME)
+    address = str(((r.settings or {}) if r else {}).get("address") or "").strip()
+    if r is None or not address:
+        return False
+    mine = [address] if address in ips else []
+    st = dict(r.settings or {})
+    if list(st.get("firewall_ips") or []) == mine:
+        return False
+    st["firewall_ips"], st["firewall_at"] = mine, datetime.now(UTC).isoformat()
+    r.settings = st
+    audit.record(db, "firewall.wazuh_applied", actor="cs-firewall-sync", object_type="integration", object_id=NAME,
+                 details={"addresses": ", ".join(mine), "ports": [9200, 55000], "protocol": "tcp"})
+    db.commit()
+    return True
+
+
 def presented_fingerprint(url: str, timeout: float = 10) -> str:
     u = urllib.parse.urlsplit(url)
     ctx = ssl.create_default_context()
@@ -255,14 +310,21 @@ def presented_fingerprint(url: str, timeout: float = 10) -> str:
 
 def connection_test() -> tuple[bool, str, dict]:
     """Test from the connector: certificates (pinned vs presented), indexer and API accounts. Nothing is stored."""
-    s = get_settings()
     try:
-        presented = {"indexer_fingerprint": presented_fingerprint(s.wazuh_indexer_url),
-                     "api_fingerprint": presented_fingerprint(s.wazuh_api_url)}
+        indexer_url, api_url, path = _here()
+    except VaultError:
+        return False, "Enter the Wazuh server address first", {}
+    blocked = _waiting_for_firewall()
+    if blocked:
+        return False, (f"The firewall is being updated for {blocked} (within a minute of saving). Test again shortly; "
+                       "if this stays, check that cs-firewall-sync runs on the server"), {}
+    try:
+        presented = {"indexer_fingerprint": presented_fingerprint(indexer_url),
+                     "api_fingerprint": presented_fingerprint(api_url)}
     except OSError as e:
         return False, f"Wazuh not reachable: {e}", {}
     try:
-        c = read_kv("connectors/wazuh")
+        c = read_kv(path)
     except VaultError as e:
         return False, str(e), {"presented": presented}
     pinned = {k: (c.get(k) or "").replace(":", "").lower() for k in presented}
@@ -276,13 +338,13 @@ def connection_test() -> tuple[bool, str, dict]:
     if missing:
         return False, "Credentials missing: " + ", ".join(missing), extra
     try:
-        idx = PinnedClient(s.wazuh_indexer_url, presented["indexer_fingerprint"], timeout=15)
+        idx = PinnedClient(indexer_url, presented["indexer_fingerprint"], timeout=15)
         today = daily_indices(datetime.now(UTC))
         status, body = idx.request("GET", f"/{urllib.parse.quote(today, safe='*,-.')}/_count?ignore_unavailable=true",
                                    {"Authorization": _basic(c["indexer_user"], c["indexer_password"])})
         if status != 200:
             return False, f"Indexer refused {c['indexer_user']} (HTTP {status})", extra
-        api = PinnedClient(s.wazuh_api_url, presented["api_fingerprint"], timeout=15)
+        api = PinnedClient(api_url, presented["api_fingerprint"], timeout=15)
         status, _ = api.request("POST", "/security/user/authenticate",
                                 {"Authorization": _basic(c["api_user"], c["api_password"])})
         if status != 200:
@@ -459,10 +521,10 @@ def _sysmon(db: Session, indexer: PinnedClient, auth: str, api: PinnedClient, cr
 
 def run_once(creds: dict, agents: bool = True) -> dict:
     from ..db import _sessionmaker
-    s = get_settings()
+    indexer_url, api_url, _ = _here()
     db = _sessionmaker()()
     try:
-        indexer = PinnedClient(s.wazuh_indexer_url, creds["indexer_fingerprint"])
+        indexer = PinnedClient(indexer_url, creds["indexer_fingerprint"])
         new = pull_alerts(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         detail: dict[str, Any] = {"new_alerts": new}
         try:   # for platform health: are alerts still being stored? A failure here never stops the feed
@@ -472,7 +534,7 @@ def run_once(creds: dict, agents: bool = True) -> dict:
             log.warning("wazuh newest alert: %s", exc)
         _vulns(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         if agents:
-            api = PinnedClient(s.wazuh_api_url, creds["api_fingerprint"])
+            api = PinnedClient(api_url, creds["api_fingerprint"])
             detail["agents"] = pull_agents(db, api, creds["api_user"], creds["api_password"])
             _sysmon(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]), api, creds)
         set_status(db, detail=detail)
@@ -501,7 +563,8 @@ def healthy() -> bool:
     try:
         if not integrations.enabled(db, NAME):
             return True   # switched off on purpose
-        last = db.execute(select(ConnectorStatus.last_success).where(ConnectorStatus.name == NAME)).scalar_one_or_none()
+        status = ConnectorStatus.find(db, NAME)   # the first customer's: the Wazuh this deployment was built around
+        last = status.last_success if status else None
     finally:
         db.close()
     return last is not None and datetime.now(UTC) - last < timedelta(minutes=15)
@@ -516,11 +579,12 @@ def _note_deployed(creds: dict) -> None:
 
 
 def _creds() -> dict:
-    c = read_kv("connectors/wazuh")
+    path = _here()[2]
+    c = read_kv(path)
     missing = [k for k in ("indexer_user", "indexer_password", "indexer_fingerprint",
                            "api_user", "api_password", "api_fingerprint") if not c.get(k)]
     if missing:
-        raise VaultError(f"kv/connectors/wazuh is missing {', '.join(missing)}")
+        raise VaultError(f"kv/{path} is missing {', '.join(missing)}")
     return c
 
 
@@ -559,39 +623,59 @@ def main(argv: list[str]) -> int:
         except Exception as exc:  # noqa: BLE001 (printed for the operator)
             print(f"failed: {type(exc).__name__}: {exc}")
             return 1
-    state: dict = {"creds": None}
-    last_agents = 0.0
-    last_prune = 0.0
+    from .. import integrations
+    from ..db import _sessionmaker, customer_scope
+    states: dict[int, dict] = {}
     while True:
         try:
-            if not _control(state):
-                integrations_wait(60)   # switched off on the Integrations page: no collection, data kept
-                continue
-            if state["creds"] is None:
-                state["creds"] = _creds()   # kept in memory only; re-read after a failure or a credential change
-                _note_deployed(state["creds"])
-            due = time.monotonic() - last_agents >= s.wazuh_agents_minutes * 60
-            detail = run_once(state["creds"], agents=due)
-            if due:
-                last_agents = time.monotonic()
-            if time.monotonic() - last_prune > 86400:
-                from ..db import _sessionmaker
-                with _sessionmaker()() as db:
-                    prune(db)
-                last_prune = time.monotonic()
-            if detail.get("new_alerts"):
-                log.info("wazuh: %s", detail)
-        except (PermissionError, VaultError, PinError) as exc:
+            with _sessionmaker()() as db:
+                customers = integrations.customer_ids(db)
+        except Exception as exc:  # noqa: BLE001 (database restart and the like)
             log.warning("wazuh: %s", exc)
-            state["creds"] = None
-            if not isinstance(exc, VaultError):
-                with_status(f"{type(exc).__name__}: {exc}")
-            integrations_wait(60)
-            continue
-        except Exception as exc:  # noqa: BLE001 (keep the connector running; status shows the error)
-            log.warning("wazuh pass failed: %s", exc)
+            customers = []
+        for cid in customers:
+            with customer_scope(cid):
+                turn(states.setdefault(cid, {"creds": None}))
         integrations_wait(s.wazuh_poll_seconds)
 
+
+def turn(state: dict) -> None:
+    """One customer's turn, inside its scope: its own Wazuh server, credentials, switch and schedule. A customer
+    without a Wazuh server of its own is passed over. Never raises: one customer's failure must not stop the others."""
+    from ..db import _sessionmaker
+    s = get_settings()
+    try:
+        with _sessionmaker()() as db:
+            if target(db) is None:
+                return
+        if not _control(state):
+            return   # switched off on the Integrations page: no collection, data kept
+        if time.monotonic() < state.get("wait_until", 0.0):
+            return
+        if state["creds"] is None:
+            state["creds"] = _creds()   # kept in memory only; re-read after a failure or a credential change
+            _note_deployed(state["creds"])
+        due = time.monotonic() - state.get("last_agents", 0.0) >= s.wazuh_agents_minutes * 60
+        detail = run_once(state["creds"], agents=due)
+        if due:
+            state["last_agents"] = time.monotonic()
+        if time.monotonic() - state.get("last_prune", 0.0) > 86400:
+            with _sessionmaker()() as db:
+                prune(db)
+            state["last_prune"] = time.monotonic()
+        if detail.get("new_alerts"):
+            log.info("wazuh: %s", detail)
+    except (PermissionError, VaultError, PinError) as exc:
+        log.warning("wazuh: %s", exc)
+        state["creds"] = None
+        state["wait_until"] = time.monotonic() + 60
+        if not isinstance(exc, VaultError):
+            try:
+                with_status(f"{type(exc).__name__}: {exc}")
+            except Exception as again:  # noqa: BLE001
+                log.warning("wazuh: %s", again)
+    except Exception as exc:  # noqa: BLE001 (keep the connector running; status shows the error)
+        log.warning("wazuh pass failed: %s", exc)
 
 def integrations_wait(seconds: float) -> None:
     from .. import integrations

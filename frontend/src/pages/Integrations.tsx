@@ -135,7 +135,7 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       code = window.prompt("Changing the domain controller addresses also changes the server firewall. Enter a current code from your authenticator app:")?.trim();
       if (!code) return;
     }
-    if (LAN.includes(c.template) && v.address !== undefined && String(v.address).trim() !== String(c.settings.address ?? "")) {
+    if ((LAN.includes(c.template) || c.template === "wazuh") && v.address !== undefined && String(v.address).trim() !== String(c.settings.address ?? "")) {
       code = window.prompt(`Changing the ${c.label} address also changes the server firewall. Enter a current code from your authenticator app:`)?.trim();
       if (!code) return;
     }
@@ -423,7 +423,7 @@ export function Integrations() {
         <p role="note" className="small">
           These are the sources of {page.scope.client}. Services shared by all clients, such as threat intelligence
           feeds and reputation lookups, are under All clients.
-          {!page.scope.collecting && " For this client, collection runs for FortiGate, Palo Alto, Clear NDR, Veeam, SentinelOne and Microsoft 365; its other sources can be set up now and are collected after a later update."}
+          {!page.scope.collecting && " For this client, collection runs for Wazuh (its own server), FortiGate, Palo Alto, Clear NDR, Veeam, SentinelOne and Microsoft 365; its other sources can be set up now and are collected after a later update."}
         </p>
       )}
       {page?.scope?.view === "platform" && (

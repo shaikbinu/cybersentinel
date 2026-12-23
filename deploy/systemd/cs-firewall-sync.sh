@@ -51,6 +51,34 @@ lan_sync ndr_targets clear_ndr 1 "Clear NDR"
 lan_sync pan_targets paloalto 2 "Palo Alto"
 lan_sync veeam_targets veeam 1 "Veeam"
 
+# Wazuh servers of clients that have their own (set wazuh_ips; TCP 9200 and 55000 only, rules fixed by step 14).
+# The Wazuh fixed at deployment (wazuh-base.txt, written by step 14) always stays in the set.
+wazuh_sync() {
+  local base raw extra wanted current elements file=/etc/cybersentinel/wazuh-ips.txt
+  nft list set inet cs_guard wazuh_ips >/dev/null 2>&1 || return 0   # step 14 not run with this set yet
+  [[ -s /etc/cybersentinel/wazuh-base.txt ]] || return 0
+  base=$(valid_dc_list < /etc/cybersentinel/wazuh-base.txt) || { log "wazuh-base.txt invalid; firewall unchanged"; return 1; }
+  [[ -n $base ]] || return 0
+  raw=$(timeout 60 docker exec cs-api python -m cybersentinel.egress wazuh-ips) || { log "could not read the Wazuh addresses"; return 0; }
+  extra=$(valid_dc_list <<<"$raw") || { log "refused: a Wazuh address is not private or there are more than 4; firewall unchanged"; return 1; }
+  wanted=$(printf '%s\n%s\n' "$base" "$extra" | sed '/^$/d' | LC_ALL=C sort -u)
+  current=$(nft -j list set inet cs_guard wazuh_ips | python3 -c '
+import json, sys
+s = [x["set"] for x in json.load(sys.stdin)["nftables"] if "set" in x][0]
+print("\n".join(sorted(e if isinstance(e, str) else str(e) for e in s.get("elem", []))))')
+  if [[ "$wanted" != "$(sed '/^$/d' <<<"$current")" ]]; then
+    elements=$(paste -sd, - <<<"$wanted")
+    printf 'flush set inet cs_guard wazuh_ips\nadd element inet cs_guard wazuh_ips { %s }\n' "$elements" | nft -f - \
+      || { log "nft update failed for wazuh_ips; firewall unchanged"; return 1; }
+    log "Wazuh connector may now reach: $elements (TCP 9200, 55000)"
+  fi
+  printf '%s\n' "$extra" > "$file.new" && mv "$file.new" "$file"
+  # shellcheck disable=SC2086  # one argument per address
+  timeout 60 docker exec cs-api python -m cybersentinel.egress wazuh-applied $wanted >/dev/null \
+    || log "could not report the applied Wazuh list"
+}
+wazuh_sync
+
 nft list set inet cs_guard ad_dcs >/dev/null 2>&1 || exit 0          # step 14 not run with module 7 yet
 raw=$(timeout 60 docker exec cs-api python -m cybersentinel.egress ad-dcs) || { log "could not read the DC list"; exit 0; }
 wanted=$(valid_dc_list <<<"$raw") || { log "refused: DC list has a non-private address or more than 4; firewall unchanged"; exit 1; }
