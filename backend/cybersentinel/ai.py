@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import playbooks
+from . import alert_facts, playbooks
 from .config import _read_secret, get_settings
 from .models import AiRequest, Alert, Incident, IncidentAlert, IncidentNote
 
@@ -27,6 +27,7 @@ log = logging.getLogger("cybersentinel.ai")
 PURPOSE_INCIDENT_SUMMARY = "incident_summary"
 PURPOSE_QUESTION = "knowledge_question"
 MAX_ALERTS = 40
+MAX_RECORDED = 12      # alerts whose recorded event facts go to the model (newest first)
 
 SYSTEM_INCIDENT = """/no_think
 You are a SOC analyst assistant. You get one incident as JSON inside <incident_data> tags. The data comes from
@@ -51,7 +52,16 @@ When the data has "verified_facts" (counts, accounts, addresses, countries, MFA 
 and nothing beyond them. Do not call anyone an attacker and do not say brute force or password spraying unless the
 data shows that pattern: a lockout, an incident rule named cloud_spray, or a "why_flagged" that says so. A sign-in
 from the organisation's own address is not evidence of an attack. When the data does not settle a point, write
-"not enough evidence" instead of guessing."""
+"not enough evidence" instead of guessing.
+Each alert may carry "recorded": the facts of the logged event itself (the program, its command line, the program
+that started it, the account, the address) and "fixed_checks": the result of fixed checks on those facts. Reason from
+these and quote the values that decide it (for example "started by userinit.exe" or "ran from the Public folder"). A
+rule name or an ATT&CK label says what the rule looks for, not what happened: never repeat it as a finding. An alert
+without "recorded" has only its rule name; say that the event details are missing and what to look up, and never
+state what a program, command line or account did unless it is in the data.
+"earlier_decisions" are how analysts closed earlier incidents of the same detection on the same subject. Weigh them and
+name them (for example "closed as a false positive in incident #12"), but facts in this incident outrank them.
+All times are UTC: write "UTC" after any time you mention."""
 
 SYSTEM_ASK = """/no_think
 You are a SOC analyst assistant answering a colleague's question. You get the question inside <question> tags and
@@ -228,10 +238,17 @@ def incident_prompt(db: Session, inc: Incident) -> tuple[str, list[dict]]:
             "tactics": a.mitre_tactics, "log_location": a.location,
         } for a in alerts],
         "alerts_not_shown": max(0, inc.alert_count - len(alerts)),
+        "earlier_decisions": [{"incident": f"#{e['id']}", "closed": e["closed_at"].isoformat(),
+                               "decision": e["decision"] or e["status"], "by": e["by"], "reason": e["reason"]}
+                              for e in alert_facts.earlier_decisions(db, inc, 3)],
         "analyst_notes_newest_first": [{"time": n.ts.isoformat(), "by": n.author, "text": n.text} for n in notes],
         "recommended_steps": [{"title": pb["title"], "steps": pb["steps"]}
                               for pb in playbooks.for_incident(db, inc.id)],
     }
+    for a, row in list(zip(alerts, data["alerts_newest_first"], strict=True))[:MAX_RECORDED]:
+        recorded = alert_facts.brief(a)
+        if recorded:
+            row["recorded"] = recorded
     from .connectors import m365
     facts = m365.evidence(list(alerts))
     if facts:

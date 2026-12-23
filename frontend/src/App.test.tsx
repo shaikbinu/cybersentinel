@@ -341,6 +341,55 @@ describe("console", () => {
     expect(posted).toEqual([{ source: "wazuh", rule_id: "61110", reason: "Known noisy RDP host", category: "noise" }]);
   });
 
+  it("shows what an alert recorded, why its rule fired and earlier decisions, and records the analyst's decision", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 225, title: "Sysmon - Suspicious Process - explorer.exe on TSH-FILESRV01", severity: "critical", status: "new", rule: "high_level",
+      summary: "Wazuh rule 61640 at level 12.", agent_name: "TSH-FILESRV01", src_ip: null, mitre_ids: ["T1055"], alert_count: 1,
+      first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null,
+      disposition: null as string | null, disposition_by: null as string | null };
+    const detail = { event: "Sysmon event 1: a program was started",
+      fields: [{ label: "Program", value: "C:\\Windows\\explorer.exe" }, { label: "Started by", value: "C:\\Windows\\System32\\userinit.exe" }, { label: "Run as", value: "TSH\\j.smith" }],
+      message: "Process Create: Image: C:\\Windows\\explorer.exe",
+      why: ['Wazuh rule 61640 matched this event: "Sysmon - Suspicious Process - explorer.exe" (level 12).', "This is a stock Wazuh rule that goes by the program's name."],
+      checks: [{ weight: "against", text: "It was started by userinit.exe, which normally starts explorer.exe." }] };
+    const patches: unknown[] = [];
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/225": () => ({ status: 200, body: { incident: inc, notes: [], playbooks: [],
+        alerts: [{ id: 1, ts: t, severity: "critical", level: 12, rule_id: "61640", rule: "Sysmon - Suspicious Process - explorer.exe", agent: "TSH-FILESRV01",
+          src_ip: null, mitre: ["T1055"], tactics: [], location: null, source: "wazuh", detail }],
+        earlier: [{ id: 179, closed_at: t, status: "false_positive", decision: "false_positive", by: "ana", reason: "Admin RDP logon" }],
+        decisions: [{ key: "true_positive", label: "True positive", meaning: "a real attack or a real breach of policy" },
+          { key: "benign", label: "Benign", meaning: "real activity, but expected or authorised" },
+          { key: "false_positive", label: "False positive", meaning: "the detection is wrong about what happened" }] } }),
+      "PATCH /api/v1/incidents/225": (init) => {
+        patches.push(JSON.parse(String(init?.body)));
+        inc.status = "resolved"; inc.disposition = "benign"; inc.disposition_by = "jdoe";
+        return { status: 200, body: inc };
+      },
+    };
+    window.history.pushState({}, "", "/incidents?id=225");
+    render(<App />);
+    const page = await screen.findByRole("region", { name: "Incident detail" });
+    const alerts = within(page).getByRole("table", { name: "Incident alerts" });
+    expect(alerts).toHaveTextContent("Sysmon event 1: a program was started");
+    expect(alerts).toHaveTextContent("Started byC:\\Windows\\System32\\userinit.exe");
+    expect(alerts).toHaveTextContent("Why it fired: Wazuh rule 61640 matched this event");
+    expect(within(alerts).getByRole("list", { name: "Checks on the facts" })).toHaveTextContent("It was started by userinit.exe, which normally starts explorer.exe.");
+    expect(within(page).getByRole("region", { name: "Earlier decisions" })).toHaveTextContent("#179, closed");
+    expect(within(page).getByRole("region", { name: "Earlier decisions" })).toHaveTextContent("by ana: False positive. Admin RDP logon");
+    const mine = within(page).getByRole("region", { name: "Your decision" });
+    expect(within(mine).getByRole("button", { name: "Record decision" })).toBeDisabled();
+    await userEvent.click(within(mine).getByLabelText("Benign"));
+    expect(mine).toHaveTextContent("Benign: real activity, but expected or authorised.");
+    await userEvent.type(within(mine).getByLabelText("Why"), "Admin RDP logon, started by userinit.exe");
+    await userEvent.click(within(mine).getByRole("button", { name: "Record decision" }));
+    expect(patches).toEqual([{ disposition: "benign", resolution: "Admin RDP logon, started by userinit.exe" }]);
+    expect(await within(page).findByText("Benign, by jdoe")).toBeInTheDocument();
+  });
+
   it("lists incidents and lets an analyst triage one", async () => {
     const t = new Date(now).toISOString();
     const inc = { id: 7, title: "Rootkit detected on web-01", severity: "critical", status: "new", rule: "high_level",

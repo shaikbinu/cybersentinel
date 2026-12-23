@@ -143,6 +143,7 @@ export interface Incident {
   code?: string | null; subject?: string | null; agent_name: string | null; src_ip: string | null; mitre_ids: string[]; alert_count: number;
   first_seen: string; last_seen: string; assignee: string | null; resolution: string | null;
   created_by: string; created_at: string; updated_at: string; closed_at: string | null;
+  disposition?: Decision | null; disposition_by?: string | null;
   verdict?: Verdict | null; verdict_confidence?: number | null; verdict_reason?: string | null; verdict_action?: string | null;
   verdict_evidence?: { source: string; weight: "for" | "against" | "neutral"; text: string }[];
   handled_auto?: boolean; handled_reason?: string | null;
@@ -155,6 +156,13 @@ export interface Incident {
 }
 export interface EscalationPolicy {
   enabled: boolean; critical: number; high: number; medium: number; low: number; updated_at?: string | null; levels?: number;
+}
+// The analyst's decision when closing an incident.
+export type Decision = "true_positive" | "benign" | "false_positive";
+// What one alert actually recorded: the event, its facts, why the rule fired, and fixed checks on the facts.
+export interface AlertDetail {
+  event: string | null; fields: { label: string; value: string }[]; message: string | null; why: string[];
+  checks: { weight: "for" | "against" | "neutral"; text: string }[];
 }
 export type AiProposal = "close_benign" | "close_false_positive" | "escalate";
 export type Verdict = "confirmed" | "likely" | "check" | "patch" | "expected" | "false_positive";
@@ -176,7 +184,9 @@ export interface Investigation {
 export interface IncidentDetail {
   incident: Incident;
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
-    src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null }[];
+    src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null; source?: string; detail?: AlertDetail }[];
+  earlier?: { id: number; closed_at: string; status: string; decision: Decision | null; by: string | null; reason: string }[];
+  decisions?: { key: Decision; label: string; meaning: string }[];
   notes: { id: number; ts: string; author: string; kind: string; text: string }[];
   playbooks?: { id: string; title: string; steps: string[] }[];
   evidence?: SigninEvidence | null;

@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
+import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
 import { InvestigationPanel } from "../components/InvestigationPanel";
 
 // Incidents are opened automatically only by level 12+ alerts and by the correlation rules; suppressed alerts never
-// open one. Analysts triage them here: status, owner, notes. Every change is written to the audit log.
+// open one. Analysts triage them here: status, owner, notes, and their decision (true positive, benign or false
+// positive) with the reason. Each alert shows what it actually recorded and why its rule fired. Every change is
+// written to the audit log.
 
 const STATUS: Record<IncidentStatus, string> = {
   new: "New", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive",
@@ -16,6 +18,28 @@ const RULE: Record<string, string> = {
   high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts", lateral_movement: "Lateral movement (Clear NDR)",
 };
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
+const DECISION: Record<Decision, string> = { true_positive: "True positive", benign: "Benign", false_positive: "False positive" };
+const MARK = { for: "▲", against: "▽", neutral: "•" };
+
+// What one alert recorded: fixed checks on the facts first, then the facts, why the rule fired, and the log message.
+function AlertFacts({ d }: { d: AlertDetail }) {
+  return (
+    <div className="alert-facts">
+      {d.checks.length > 0 && (
+        <ul className="plain small" aria-label="Checks on the facts">
+          {d.checks.map((c, n) => <li key={n}><span aria-hidden="true">{MARK[c.weight]}</span> {c.text}</li>)}
+        </ul>
+      )}
+      {d.fields.length > 0 ? (
+        <dl className="facts">
+          {d.fields.map((f, n) => <Fragment key={n}><dt>{f.label}</dt><dd className="mono small">{f.value}</dd></Fragment>)}
+        </dl>
+      ) : <p className="muted small">This alert carries no event fields.</p>}
+      <p className="small"><strong>Why it fired:</strong> {d.why.join(" ")}</p>
+      {d.message && <p className="mono small muted">{d.message}</p>}
+    </div>
+  );
+}
 export const VERDICT: Record<Verdict, { label: string; cls: string }> = {
   confirmed: { label: "Confirmed malicious", cls: "bad" }, likely: { label: "Likely malicious", cls: "bad" },
   check: { label: "Needs check", cls: "warn" }, patch: { label: "Patch needed", cls: "warn" }, expected: { label: "Expected / handled", cls: "good" },
@@ -278,6 +302,8 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const [resolution, setResolution] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [decision, setDecision] = useState<Decision | "">("");
+  const [why, setWhy] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -295,6 +321,8 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
     try {
       await api(`/incidents/${id}`, { method: "PATCH", body });
       setResolution("");
+      setDecision("");
+      setWhy("");
       await load();
       onChange();
     } catch (e) {
@@ -327,6 +355,16 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         <AiProposalPanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
         <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
         <AiOpinion i={i} />
+        {d.earlier && d.earlier.length > 0 && (
+          <section aria-label="Earlier decisions">
+            <h3>Earlier decisions on the same detection</h3>
+            <ul className="plain small">
+              {d.earlier.map((e) => (
+                <li key={e.id}>#{e.id}, closed {fmtDateTime(e.closed_at)}{e.by ? ` by ${e.by}` : ""}: <strong>{e.decision ? DECISION[e.decision] : "Resolved"}</strong>. {e.reason}</li>
+              ))}
+            </ul>
+          </section>
+        )}
         <Evidence d={d} />
         {d.about && (
           <section className="about-rule" aria-label="About this rule">
@@ -339,6 +377,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         <dl className="facts">
           <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
           <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
+          {i.disposition && (<><dt>Decision</dt><dd>{DECISION[i.disposition]}{i.disposition_by ? `, by ${i.disposition_by}` : ""}</dd></>)}
           <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
           {(i.escalation_level || i.escalation_due_at) ? (<><dt>Escalation</dt><dd>
             {i.escalation_level ? `Escalated${i.escalation_level > 1 ? " twice" : ""}${i.escalated_at ? `, last ${fmtDateTime(i.escalated_at)}` : ""}. ` : ""}
@@ -349,6 +388,21 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
           <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
           {i.mitre_ids.length > 0 && (<><dt>ATT&amp;CK</dt><dd className="mono">{i.mitre_ids.join(", ")}</dd></>)}
         </dl>
+
+        {write && d.decisions && (
+          <section aria-label="Your decision">
+            <h3>Your decision</h3>
+            <p className="muted small">Read what the alerts recorded (below), then say what this was. It closes the incident in your name, and the next incident of the same detection shows your decision.</p>
+            <div className="row filters">
+              {d.decisions.map((x) => (
+                <label key={x.key} title={x.meaning}><input type="radio" name="decision" checked={decision === x.key} onChange={() => setDecision(x.key)} /> {x.label}</label>
+              ))}
+              <label className="grow">Why<input value={why} maxLength={1000} onChange={(e) => setWhy(e.target.value)} placeholder="What you checked and what it showed" /></label>
+              <button disabled={!decision || why.trim().length < 5} onClick={() => void patch({ disposition: decision, resolution: why.trim() })}>Record decision</button>
+            </div>
+            {decision && <p className="small">{DECISION[decision]}: {d.decisions.find((x) => x.key === decision)?.meaning}.</p>}
+          </section>
+        )}
 
         {write && (
           <div className="row filters">
@@ -416,12 +470,14 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         )}
 
         <h3>Alerts</h3>
+        <p className="muted small">Under each alert: what the event recorded, fixed checks on those facts (▲ points to an attack, ▽ points away from one), and why the rule fired.</p>
         <div className="table-wrap">
           <table className="compact" aria-label="Incident alerts">
             <thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Endpoint</th><th>Source</th><th>ATT&amp;CK</th></tr></thead>
             <tbody>
-              {d.alerts.map((a) => (
-                <tr key={a.id}>
+              {d.alerts.map((a, n) => (
+                <Fragment key={a.id}>
+                <tr>
                   <td title={fmtDateTime(a.ts)}>{ago(a.ts)}</td>
                   <td><span className={`sev sev-${a.severity}`}>{a.severity}</span> <small className="muted">L{a.level}</small></td>
                   <td>{a.rule} <small className="muted">#{a.rule_id}</small></td>
@@ -429,6 +485,17 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   <td className="mono small">{a.src_ip ?? ""}</td>
                   <td className="mono small">{a.mitre.join(", ")}</td>
                 </tr>
+                {a.detail && (
+                  <tr>
+                    <td colSpan={6}>
+                      <details open={n === 0}>
+                        <summary>{a.detail.event ?? "What this alert recorded"}</summary>
+                        <AlertFacts d={a.detail} />
+                      </details>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>
