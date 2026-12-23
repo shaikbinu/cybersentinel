@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { ROLE_NAMES, visibleNav } from "../nav";
 import { Icon } from "./Icon";
@@ -15,6 +16,39 @@ function ThemeSwitch() {
       title="Switch between the command, glass and classic looks (saved in this browser)">
       {THEME_NAMES[next]}
     </button>
+  );
+}
+
+// Which client the console is showing. A client's own users see their organisation's name; provider staff with
+// more than one client choose one, or all. The API enforces the choice: this only asks for it.
+function ClientScope({ onChanged }: { onChanged: () => void }) {
+  const { me, refresh } = useAuth();
+  const [error, setError] = useState("");
+  const clients = me?.customers ?? [];
+  if (!me || clients.length === 0) return null;
+  if (me.org !== "provider") return <div className="clock" aria-label="Organisation"><span>{clients[0].name}</span></div>;
+  if (clients.length < 2) return null;
+
+  async function choose(value: string) {
+    setError("");
+    try {
+      await api("/auth/scope", { method: "POST", body: { customer_id: value === "" ? null : Number(value) } });
+      await refresh();
+      onChanged();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not switch client");
+    }
+  }
+
+  return (
+    <label className="row small" style={{ gap: "0.5rem", alignItems: "center" }}>
+      <span className="muted">Client</span>
+      <select aria-label="Client" value={me.customer ? String(me.customer.id) : ""} onChange={(e) => void choose(e.target.value)}>
+        <option value="">All clients</option>
+        {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>
+      {error && <span role="alert" className="error">{error}</span>}
+    </label>
   );
 }
 
@@ -36,6 +70,7 @@ function Clock() {
 export function Layout() {
   const { me, logout } = useAuth();
   const [open, setOpen] = useState(false);
+  const [scopeChanges, setScopeChanges] = useState(0);   // a new client: every page loads its data again
   const groups = visibleNav(me?.permissions ?? []);
   const initials = (me?.display_name ?? "?").split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
 
@@ -67,6 +102,7 @@ export function Layout() {
         <header className="topbar">
           <button className="ghost menu-btn" onClick={() => setOpen(!open)} aria-label="Toggle menu">☰</button>
           <div className="spacer" />
+          <ClientScope onChanged={() => setScopeChanges((n) => n + 1)} />
           <Clock />
           <ThemeSwitch />
           {me && (
@@ -81,7 +117,7 @@ export function Layout() {
             </div>
           )}
         </header>
-        <main className="content">
+        <main className="content" key={scopeChanges}>
           <Outlet />
         </main>
       </div>

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, rbac
 from ..config import get_settings
 from ..db import get_db, set_scope
 from ..deps import (
@@ -26,8 +26,17 @@ from ..deps import (
     stage_of,
 )
 from ..errors import Problem
-from ..models import SessionRow, User
-from ..schemas import LoginIn, MeOut, MfaEnrollOut, MfaVerifyIn, PasswordChangeIn, StageOut
+from ..models import Customer, SessionRow, User
+from ..schemas import (
+    CustomerRef,
+    LoginIn,
+    MeOut,
+    MfaEnrollOut,
+    MfaVerifyIn,
+    PasswordChangeIn,
+    ScopeIn,
+    StageOut,
+)
 from ..security import (
     decrypt_totp_secret,
     encrypt_totp_secret,
@@ -189,7 +198,38 @@ def logout(request: Request, response: Response, p: Principal = Depends(current_
 
 
 @router.get("/me", response_model=MeOut)
-def me(p: Principal = Depends(current_session)):
+def me(p: Principal = Depends(current_session), db: Session = Depends(get_db)):
+    customers: list[Customer] = []
+    if p.stage == STAGE_ACTIVE:   # nothing about customers before sign-in is complete
+        q = select(Customer).order_by(Customer.name)
+        if p.user.org == rbac.CUSTOMER:
+            q = q.where(Customer.id == p.user.customer_id)
+        else:
+            q = q.where(Customer.active.is_(True))
+        customers = list(db.execute(q).scalars())
+    refs = [CustomerRef(id=c.id, name=c.name) for c in customers]
     return MeOut(id=p.user.id, username=p.user.username, display_name=p.user.display_name, org=p.user.org,
                  roles=p.user.role_codes, permissions=sorted(p.permissions), stage=p.stage,
-                 server_time=datetime.now(UTC), display_timezone=get_settings().display_timezone)
+                 server_time=datetime.now(UTC), display_timezone=get_settings().display_timezone,
+                 customer=next((r for r in refs if r.id == p.customer_id), None), customers=refs)
+
+
+@router.post("/scope", response_model=MeOut)
+def choose_customer(body: ScopeIn, request: Request, p: Principal = Depends(require_stage(STAGE_ACTIVE)),
+                    db: Session = Depends(get_db)):
+    """Provider staff pick the customer this session works for, or all of them. From the next request on, the
+    database shows this session only that customer's rows. A customer user cannot change theirs."""
+    if p.user.org == rbac.CUSTOMER:
+        raise Problem(403, "Your account belongs to one organisation")
+    if body.customer_id is not None:
+        chosen = db.get(Customer, body.customer_id)
+        if chosen is None or not chosen.active:
+            raise Problem(400, "Unknown customer")
+    if body.customer_id != p.session.scope_customer_id:
+        p.session.scope_customer_id = body.customer_id
+        audit.record(db, "auth.scope", actor_id=p.user.id, actor=p.user.username, ip=client_ip(request),
+                     trace_id=_trace(request), details={"customer_id": body.customer_id})
+        db.commit()
+    set_scope(db, body.customer_id)
+    p.customer_id = body.customer_id
+    return me(p, db)

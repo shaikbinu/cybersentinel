@@ -1486,6 +1486,101 @@ describe("incident investigation", () => {
     expect(puts).toEqual([{ name: "Example Co", work_start: 8, work_end: 18, work_days: [1, 2, 3, 4, 5, 6] }]);
   });
 
+  it("lists clients, adds one and renames one, and switches the console to one client", async () => {
+    const A = { id: 1, slug: "first", name: "First customer", active: true, users: 2, created_at: new Date(now).toISOString() };
+    const B = { id: 2, slug: "northwind", name: "Northwind Clinics", active: true, users: 0, created_at: new Date(now).toISOString() };
+    let rows = [A];
+    let scope: number | null = null;
+    const sent: { url: string; body: unknown }[] = [];
+    const note = (url: string) => (init?: RequestInit) => sent.push({ url, body: JSON.parse(String(init?.body)) });
+    const me = () => ({ ...ME, permissions: [...ME.permissions, "settings.manage"],
+      customers: rows.map((r) => ({ id: r.id, name: r.name })),
+      customer: scope === null ? null : { id: scope, name: rows.find((r) => r.id === scope)?.name ?? "" } });
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: me() }),
+      "GET /api/v1/admin/customers": () => ({ status: 200, body: rows }),
+      "POST /api/v1/admin/customers": (init) => { note("create")(init); rows = [A, B]; return { status: 201, body: B }; },
+      "PATCH /api/v1/admin/customers/1": (init) => { note("rename")(init); rows = [{ ...A, name: "Contoso Hospital" }, B]; return { status: 200, body: rows[0] }; },
+      "POST /api/v1/auth/scope": (init) => { note("scope")(init); scope = (JSON.parse(String(init?.body)) as { customer_id: number | null }).customer_id; return { status: 200, body: me() }; },
+    };
+    window.history.pushState({}, "", "/admin/clients");
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Clients" })).toBeInTheDocument();
+    expect(await screen.findByText("First customer")).toBeInTheDocument();
+    // one client: nothing to switch between
+    expect(screen.queryByLabelText("Client")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add client" }));
+    await user.type(screen.getByLabelText("Name"), "Northwind Clinics");
+    await user.type(screen.getByLabelText("Short name"), "Northwind");
+    await user.click(screen.getByRole("button", { name: "Create client" }));
+    expect(await screen.findByRole("cell", { name: "Northwind Clinics" })).toBeInTheDocument();
+    expect(sent[0]).toEqual({ url: "create", body: { name: "Northwind Clinics", slug: "northwind" } });
+
+    await user.click(screen.getAllByRole("button", { name: "Rename" })[0]);
+    const name = screen.getByLabelText("Name");
+    await user.clear(name);
+    await user.type(name, "Contoso Hospital");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("cell", { name: "Contoso Hospital" })).toBeInTheDocument();
+    expect(sent[1]).toEqual({ url: "rename", body: { name: "Contoso Hospital" } });
+
+    // two clients: the top bar offers all of them or one, and the page loads its data again after a switch
+    const picker = await screen.findByLabelText("Client");
+    expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual(["All clients", "Contoso Hospital", "Northwind Clinics"]);
+    const loads = calls.filter((c) => c.url === "/api/v1/admin/customers" && (c.init?.method ?? "GET") === "GET").length;
+    await user.selectOptions(picker, "Northwind Clinics");
+    expect(sent[2]).toEqual({ url: "scope", body: { customer_id: 2 } });
+    await vi.waitFor(() => expect(screen.getByLabelText("Client")).toHaveValue("2"));
+    await vi.waitFor(() => expect(calls.filter((c) => c.url === "/api/v1/admin/customers" && (c.init?.method ?? "GET") === "GET").length).toBeGreaterThan(loads));
+    await user.selectOptions(screen.getByLabelText("Client"), "All clients");
+    expect(sent[3]).toEqual({ url: "scope", body: { customer_id: null } });
+  });
+
+  it("asks which client a new customer user belongs to, and shows a client's own user their organisation", async () => {
+    const roles = [
+      { code: "soc_analyst", name: "SOC Analyst", org: "provider", description: "Investigates", permissions: ["incidents.read"] },
+      { code: "customer_viewer", name: "Customer Viewer / Auditor", org: "customer", description: "Reads", permissions: ["incidents.read"] },
+    ];
+    const clients = [{ id: 1, name: "Contoso Hospital" }, { id: 2, name: "Northwind Clinics" }];
+    const users = [{ id: "9", username: "nina", display_name: "Nina", email: null, org: "customer", roles: ["customer_viewer"], disabled: false,
+      mfa_enrolled: true, must_change_password: false, locked: false, last_login_at: null, created_at: new Date(now).toISOString(), customer_id: 2 }];
+    let body: Record<string, unknown> = {};
+    let who: Record<string, unknown> = { ...ME, permissions: [...ME.permissions, "users.manage"], customers: clients, customer: null };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: who }),
+      "GET /api/v1/admin/users": () => ({ status: 200, body: users }),
+      "GET /api/v1/admin/roles": () => ({ status: 200, body: roles }),
+      "POST /api/v1/admin/users": (init) => { body = JSON.parse(String(init?.body)); return { status: 201, body: { user: users[0], temporary_password: "one-time-pass-0000001" } }; },
+    };
+    window.history.pushState({}, "", "/admin/users");
+    const user = userEvent.setup();
+    const first = render(<App />);
+    expect(await screen.findByRole("heading", { name: "Users and roles" })).toBeInTheDocument();
+    expect((await screen.findByText("nina")).closest("tr")).toHaveTextContent("Northwind Clinics");
+    await user.click(screen.getByRole("button", { name: "Add user" }));
+    const form = screen.getByRole("heading", { name: "Add user" }).closest("form") as HTMLFormElement;
+    expect(within(form).queryByLabelText("Client")).toBeNull();   // provider staff belong to no client
+    await user.selectOptions(within(form).getByLabelText("Organisation"), "customer");
+    await user.type(within(form).getByLabelText("Username"), "omar");
+    await user.type(within(form).getByLabelText("Display name"), "Omar");
+    await user.selectOptions(within(form).getByLabelText("Client"), "Northwind Clinics");
+    await user.click(within(form).getByLabelText("Customer Viewer / Auditor"));
+    await user.click(within(form).getByRole("button", { name: "Create user" }));
+    expect(await screen.findByText("one-time-pass-0000001")).toBeInTheDocument();
+    expect(body).toEqual({ username: "omar", display_name: "Omar", email: null, org: "customer", roles: ["customer_viewer"], customer_id: 2 });
+    first.unmount();
+
+    // a client's own user: the organisation's name, and nothing to switch
+    who = { ...ME, org: "customer", roles: ["customer_viewer"], customers: [clients[1]], customer: clients[1] };
+    routes["GET /api/v1/dashboard/overview"] = () => ({ status: 200, body: OVERVIEW });
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    expect(await screen.findByLabelText("Organisation")).toHaveTextContent("Northwind Clinics");
+    expect(screen.queryByRole("combobox", { name: "Client" })).not.toBeInTheDocument();
+  });
+
   it("shows ISO 27001 controls with their evidence and the findings behind a gap", async () => {
     const res = { standard: "ISO/IEC 27001:2022", annex_a_total: 93, score: 50, checked_at: new Date(now).toISOString(),
       counts: { met: 1, partial: 0, gap: 1, unknown: 1 },

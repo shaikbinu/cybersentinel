@@ -41,6 +41,11 @@ class PasswordChangeIn(In):
     new_password: Password
 
 
+class CustomerRef(BaseModel):
+    id: int
+    name: str
+
+
 class MeOut(BaseModel):
     id: uuid.UUID
     username: str
@@ -51,6 +56,35 @@ class MeOut(BaseModel):
     stage: str
     server_time: datetime
     display_timezone: str
+    # The customer this session works for (none: all customers, provider staff only) and the ones it may work for.
+    customer: CustomerRef | None = None
+    customers: list[CustomerRef] = []
+
+
+class ScopeIn(In):
+    customer_id: int | None = Field(default=None, ge=1)   # empty: all customers
+
+
+CustomerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+
+
+class CustomerOut(BaseModel):
+    id: int
+    slug: str
+    name: str
+    active: bool
+    users: int
+    created_at: datetime
+
+
+class CustomerCreateIn(In):
+    name: CustomerName
+    # short name used in addresses and file names; cannot be changed later
+    slug: Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-z0-9][a-z0-9-]{1,38}$")]
+
+
+class CustomerPatchIn(In):
+    name: CustomerName
 
 
 class UserOut(BaseModel):

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, type RoleRow, type UserRow } from "../../api";
+import { api, ApiError, type ClientRef, type RoleRow, type UserRow } from "../../api";
 import { useAuth } from "../../auth";
 import { ROLE_NAMES } from "../../nav";
 import { fmtDateTime } from "../../time";
@@ -16,6 +16,8 @@ export function Users() {
   const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
   const [editing, setEditing] = useState<UserRow | null>(null);
   const [creating, setCreating] = useState(false);
+  const clients = me?.customers ?? [];
+  const clientName = (id?: number | null) => clients.find((c) => c.id === id)?.name;
 
   const load = useCallback(async () => {
     try {
@@ -73,6 +75,7 @@ export function Users() {
       {(creating || editing) && (
         <UserForm
           roles={roles}
+          clients={me?.org === "provider" ? clients : []}
           user={editing}
           onCancel={() => { setCreating(false); setEditing(null); }}
           onSaved={async (pw, username) => {
@@ -92,7 +95,7 @@ export function Users() {
             {users.map((u) => (
               <tr key={u.id}>
                 <td><strong>{u.display_name}</strong><br /><small className="muted">{u.username}{u.email ? ` · ${u.email}` : ""}</small></td>
-                <td>{u.org === "provider" ? "SOC provider" : "Customer"}</td>
+                <td>{u.org === "provider" ? "SOC provider" : clientName(u.customer_id) ?? "Customer"}</td>
                 <td>{u.roles.map((r) => ROLE_NAMES[r] ?? r).join(", ")}</td>
                 <td>
                   {u.disabled ? <span className="chip bad">Disabled</span> : u.locked ? <span className="chip warn">Locked</span> : <span className="chip good">Active</span>}{" "}
@@ -131,8 +134,9 @@ export function Users() {
   );
 }
 
-function UserForm({ roles, user, onCancel, onSaved }: {
+function UserForm({ roles, clients, user, onCancel, onSaved }: {
   roles: RoleRow[];
+  clients: ClientRef[];   // the clients a new customer user can be added to; empty when there is no choice to make
   user: UserRow | null;
   onCancel: () => void;
   onSaved: (tempPassword: string | null, username: string) => Promise<void>;
@@ -143,7 +147,9 @@ function UserForm({ roles, user, onCancel, onSaved }: {
   const [email, setEmail] = useState(user?.email ?? "");
   const [org, setOrg] = useState<string>(user?.org ?? orgs[0] ?? "customer");
   const [picked, setPicked] = useState<string[]>(user?.roles ?? []);
+  const [client, setClient] = useState("");
   const [error, setError] = useState("");
+  const askClient = !user && org === "customer" && clients.length > 1;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -155,7 +161,8 @@ function UserForm({ roles, user, onCancel, onSaved }: {
       } else {
         const r = await api<{ temporary_password: string }>("/admin/users", {
           method: "POST",
-          body: { username, display_name: name, email: email || null, org, roles: picked },
+          body: { username, display_name: name, email: email || null, org, roles: picked,
+            ...(askClient ? { customer_id: Number(client) } : {}) },
         });
         await onSaved(r.temporary_password, username);
       }
@@ -177,6 +184,14 @@ function UserForm({ roles, user, onCancel, onSaved }: {
         <label>Organisation
           <select value={org} onChange={(e) => { setOrg(e.target.value); setPicked([]); }}>
             {orgs.map((o) => <option key={o} value={o}>{o === "provider" ? "SOC provider" : "Customer"}</option>)}
+          </select>
+        </label>
+      )}
+      {askClient && (
+        <label>Client
+          <select value={client} onChange={(e) => setClient(e.target.value)} required>
+            <option value="">Choose a client</option>
+            {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </label>
       )}
