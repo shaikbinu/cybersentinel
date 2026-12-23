@@ -178,7 +178,8 @@ def checkpoint(db: Session, source: str, backfill: timedelta) -> datetime:
 def store_alerts(db: Session, rows: list[dict]) -> int:
     if not rows:
         return 0
-    res = db.execute(insert(Alert).values(rows).on_conflict_do_nothing(index_elements=["source", "external_id"])
+    res = db.execute(insert(Alert).values(rows)
+                     .on_conflict_do_nothing(index_elements=["source", "external_id", "customer_id"])
                      .returning(Alert.id))
     return len(res.all())
 
@@ -191,7 +192,7 @@ def set_status(db: Session, name: str, *, error: str | None = None, detail: dict
     else:
         values["last_error"] = error[:500]
     stmt = insert(ConnectorStatus).values(**values)
-    db.execute(stmt.on_conflict_do_update(index_elements=["name"],
+    db.execute(stmt.on_conflict_do_update(index_elements=["name", "customer_id"],
                                           set_={k: v for k, v in values.items() if k != "name"}))
     db.commit()
 

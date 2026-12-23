@@ -559,7 +559,7 @@ def _save_seen(db: Session, seen: dict, keys: set, now: datetime) -> None:
              "last_seen": seen[a][ip][2], "successes": seen[a][ip][3]} for a, ip in sorted(keys)]
     for i in range(0, len(rows), 1000):
         stmt = insert(M365SigninSeen).values(rows[i:i + 1000])
-        db.execute(stmt.on_conflict_do_update(index_elements=["account", "ip"], set_={
+        db.execute(stmt.on_conflict_do_update(index_elements=["account", "ip", "customer_id"], set_={
             "country": func.coalesce(stmt.excluded.country, M365SigninSeen.country),
             "first_seen": func.least(M365SigninSeen.first_seen, stmt.excluded.first_seen),
             "last_seen": func.greatest(M365SigninSeen.last_seen, stmt.excluded.last_seen),

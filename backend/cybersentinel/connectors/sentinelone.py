@@ -264,7 +264,8 @@ def pull_agents(db: Session, base: str, token: str) -> int:
                    "details": agent_details(a)}
             stmt = insert(Endpoint).values(row)
             changes = {k: stmt.excluded[k] for k in row if k not in ("source", "external_id")}
-            db.execute(stmt.on_conflict_do_update(index_elements=["source", "external_id"], set_=changes))
+            db.execute(stmt.on_conflict_do_update(index_elements=["source", "external_id", "customer_id"],
+                                                  set_=changes))
             count += 1
         cursor = (doc.get("pagination") or {}).get("nextCursor")
         if not cursor:
