@@ -32,6 +32,7 @@ _AD_USER = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,200}|[A-Za-z0-9.-]{
 PERM = "connectors.manage"
 # LAN devices polled over HTTPS; the server firewall follows their address (connectors/lan.py)
 _LAN = ("fortigate", "clear_ndr", "paloalto", "veeam")
+_FIREWALLED = (*_LAN, "wazuh")   # a changed address also changes the server firewall: fresh MFA code, audited
 
 
 def _field(f: ig.Field) -> dict:
@@ -225,7 +226,7 @@ def list_integrations(p: Principal = Depends(require(PERM)), db: Session = Depen
     return {"integrations": [_card(db, n, k, r) for n, k, r in items],
             "templates": [_template(k, taken) for k in ig.CATALOGUE
                           if (k.addable or not k.available) and _refused(view, k) is None],
-            # collecting: false while some collectors (Wazuh, AD, the intel worker) read the first customer only
+            # collecting: false while some collectors (AD, the intel worker) read the first customer only
             "scope": {"view": view, "client": client.name if client else None,
                       "collecting": view != "client" or p.customer_id == first}}
 
@@ -307,6 +308,8 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 v = _dcs(v)
             if k.name in _LAN and f.key == "address":
                 v = _lan_address(k.name, v)
+            if k.name == "wazuh" and f.key == "address" and v:
+                v = _wazuh_address(v)
             if f.key == "vdom" and v and not re.fullmatch(r"[A-Za-z0-9_.-]{1,31}", v):
                 raise Problem(400, "The VDOM name may only contain letters, digits, dots, dashes and underscores")
             if k.name == "active_directory" and f.key == "domain":
@@ -426,6 +429,16 @@ def _dcs(value: str) -> str:
     if len(dcs) > ad.MAX_DCS:
         raise Problem(400, f"At most {ad.MAX_DCS} domain controllers")
     return ", ".join(dcs)
+
+
+def _wazuh_address(value: str) -> str:
+    """A client's own Wazuh server: one private IPv4 address (the ports are fixed: 9200 and 55000)."""
+    from ..connectors import lan
+    v = str(value).strip()
+    if not lan.ip_allowed(v):
+        raise Problem(400, "Enter the Wazuh server as one private network address (10.x, 172.16-31.x, 192.168.x), "
+                           "without a port")
+    return v
 
 
 def _lan_address(name: str, value: str) -> str:
@@ -606,7 +619,7 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
     if k.name == "active_directory" and "dcs" in changes:
         # The firewall follows this list (cs-firewall-sync on the server): administrator plus a fresh MFA code.
         _fresh_mfa(db, request, p, body.code, name, "integration.ad_dcs_changed")
-    if k.name in _LAN and "address" in changes:
+    if k.name in _FIREWALLED and "address" in changes:
         _fresh_mfa(db, request, p, body.code, name, "integration.address_changed")
     if k.name == "sentinelone" and "response_isolation" in changes:
         # Lets Cyber Sentinel change something on a protected system: administrator plus a fresh MFA code.
@@ -622,7 +635,7 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
         if k.name == "active_directory" and "dcs" in changes:
             _audit(db, request, p, "integration.ad_dcs_changed", name,
                    {"from": changes["dcs"][0], "to": changes["dcs"][1], "mfa": True, "ports": [389, 636]})
-        if k.name in _LAN and "address" in changes:
+        if k.name in _FIREWALLED and "address" in changes:
             _audit(db, request, p, "integration.address_changed", name,
                    {"from": changes["address"][0], "to": changes["address"][1], "mfa": True, "protocol": "tcp"})
         if k.name == "sentinelone" and "response_isolation" in changes:
