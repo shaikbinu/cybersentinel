@@ -18,16 +18,8 @@ down_revision = "0031"
 branch_labels = None
 depends_on = None
 
-# One rule for upgrade and downgrade: ordinary and partitioned tables outside the system and intel schemas,
-# except the platform tables in core. Tables added by later migrations declare the column themselves.
-OWNED = """
-    SELECT n.nspname AS s, c.relname AS r
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
-      AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'intel') AND n.nspname !~ '^pg_'
-      AND NOT (n.nspname = 'core' AND c.relname IN ('users', 'user_roles', 'roles', 'permissions',
-               'role_permissions', 'sessions', 'settings', 'egress_hosts', 'customers'))
-"""
+# Both loops below use one rule: ordinary and partitioned tables outside the system and intel schemas, except the
+# platform tables in core. Tables added by later migrations declare the column themselves.
 
 
 def upgrade() -> None:
@@ -49,7 +41,14 @@ def upgrade() -> None:
             first_id integer;
         BEGIN
             SELECT id INTO first_id FROM core.customers WHERE slug = 'first';
-            FOR t IN """ + OWNED + """
+            FOR t IN
+                SELECT n.nspname AS s, c.relname AS r
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
+                  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'intel')
+                  AND n.nspname !~ '^pg_'
+                  AND NOT (n.nspname = 'core' AND c.relname IN ('users', 'user_roles', 'roles', 'permissions',
+                           'role_permissions', 'sessions', 'settings', 'egress_hosts', 'customers'))
             LOOP
                 EXECUTE format('ALTER TABLE %I.%I ADD COLUMN customer_id integer NOT NULL DEFAULT %s '
                                'REFERENCES core.customers (id)', t.s, t.r, first_id);
@@ -64,7 +63,14 @@ def downgrade() -> None:
         DECLARE
             t record;
         BEGIN
-            FOR t IN """ + OWNED + """
+            FOR t IN
+                SELECT n.nspname AS s, c.relname AS r
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
+                  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'intel')
+                  AND n.nspname !~ '^pg_'
+                  AND NOT (n.nspname = 'core' AND c.relname IN ('users', 'user_roles', 'roles', 'permissions',
+                           'role_permissions', 'sessions', 'settings', 'egress_hosts', 'customers'))
             LOOP
                 EXECUTE format('ALTER TABLE %I.%I DROP COLUMN IF EXISTS customer_id', t.s, t.r);
             END LOOP;
