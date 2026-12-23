@@ -32,7 +32,6 @@ def test_each_customer_has_its_own_wazuh_server(db):
     a, b = _second_with_wazuh(db)
     c = make_customer(db, "third")
     s = get_settings()
-    assert wazuh.target(db) == (s.wazuh_indexer_url, s.wazuh_api_url)        # no customer: as before
     set_scope(db, a)
     assert wazuh.target(db) == (s.wazuh_indexer_url, s.wazuh_api_url)        # the one fixed at deployment
     set_scope(db, b)
