@@ -863,7 +863,7 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
         return False, ("Waiting for approval of internet access (Integrations, Internet access): "
                        + ", ".join(waiting)), {}
     try:
-        creds = read_kv(f"connectors/{NAME}")
+        creds = read_kv(integrations.vault_path(db, NAME))
     except VaultError as e:
         return False, str(e), {}
     try:

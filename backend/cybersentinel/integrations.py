@@ -659,19 +659,34 @@ def egress_host_allowed(host: str) -> str | None:
     return None if kind == "domain" else "Only public host names can be approved"
 
 
-def approved_hosts(db: Session, only: str | None = None) -> list[str]:
+def customer_ids(db: Session) -> list[int]:
+    """The active customers, the first one first: what a collector goes through on every pass."""
+    return list(db.execute(select(Customer.id).where(Customer.active.is_(True)).order_by(Customer.id)).scalars())
+
+
+def egress_sets(db: Session) -> tuple[dict[str, set[str]], set[str]]:
+    """As this session sees them: the hosts of each connector that has its own proxy allowlist, by connector, and
+    the hosts of the integrations added on the page (the intel worker's)."""
+    own: dict[str, set[str]] = {}
+    other: set[str] = set()
+    for n, k, _ in instances(db):
+        if k.name in OWN_EGRESS:
+            own[n] = set(hosts_for(k, settings(db, n)))
+        if k.addable:
+            other |= set(hosts_for(k, settings(db, n)))
+    return own, other
+
+
+def approved_hosts(db: Session, only: str | None = None,
+                   sets: tuple[dict[str, set[str]], set[str]] | None = None) -> list[str]:
     """The proxy allowlist: approved, valid hosts only, capped. only=None: the intel worker's list (hosts used only
     by a connector with its own allowlist are left out); only=<name>: that connector's approved hosts."""
     rows = list(db.execute(select(EgressHost.host).where(EgressHost.status == "approved")
                            .order_by(EgressHost.decided_at, EgressHost.host)).scalars())
-    own = {n: set(hosts_for(k, settings(db, n))) for n, k, _ in instances(db) if k.name in OWN_EGRESS}
+    own, other = sets or egress_sets(db)
     if only is not None:
         rows = [h for h in rows if h in own.get(only, set())]
     else:
-        other = set()
-        for n, k, _ in instances(db):
-            if k.addable:
-                other |= set(hosts_for(k, settings(db, n)))
         exclusive = set().union(*own.values()) - other if own else set()
         rows = [h for h in rows if h not in exclusive]
     return [h for h in rows if egress_host_allowed(h) is None][:MAX_EGRESS_HOSTS]
@@ -729,10 +744,11 @@ def report_test(db: Session, r: Integration, ok: bool, message: str, **extra) ->
 
 
 def _signature(db: Session, names: tuple[str, ...] | None) -> tuple:
-    rows = db.execute(select(Integration.name, Integration.enabled, Integration.updated_at)).all()
+    rows = db.execute(select(Integration.name, Integration.customer_id, Integration.enabled,
+                             Integration.updated_at)).all()
     if names is not None:
         rows = [r for r in rows if r[0] in names]
-    return tuple(sorted(rows, key=lambda r: r[0]))
+    return tuple(sorted(rows, key=lambda r: (r[0], r[1])))
 
 
 def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, lookups: bool = False,

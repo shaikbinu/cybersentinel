@@ -20,7 +20,32 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from . import integrations as ig
+from .db import set_scope
 from .models import EgressHost
+
+
+def _each_customer(db):
+    """Make the session work for each active customer in turn, then for the whole platform again. The firewall and
+    the proxy serve every customer, so what they allow is put together from all of them."""
+    try:
+        for cid in ig.customer_ids(db):
+            db.expunge_all()   # rows read for the previous customer must not be handed out again
+            set_scope(db, cid)
+            yield cid
+    finally:
+        db.expunge_all()
+        set_scope(db, None)
+
+
+def _egress_sets(db) -> tuple[dict[str, set[str]], set[str]]:
+    own: dict[str, set[str]] = {}
+    other: set[str] = set()
+    for _ in _each_customer(db):
+        mine, others = ig.egress_sets(db)
+        for name, hosts in mine.items():
+            own.setdefault(name, set()).update(hosts)
+        other |= others
+    return own, other
 
 
 def main(argv: list[str]) -> int:
@@ -35,7 +60,8 @@ def main(argv: list[str]) -> int:
                           f"\t{e.requested_by}")
             return 0
         if argv[:1] == ["approved"]:
-            for h in ig.approved_hosts(db, argv[1] if len(argv) > 1 else None):
+            sets = _egress_sets(db)
+            for h in ig.approved_hosts(db, argv[1] if len(argv) > 1 else None, sets):
                 print(h)
             return 0
         if argv[:1] == ["ad-dcs"]:
@@ -48,7 +74,10 @@ def main(argv: list[str]) -> int:
             if argv[1] not in lan.TARGETS:
                 print(f"unknown connector {argv[1]}", file=sys.stderr)
                 return 2
-            for ip, port in lan.wanted(db, argv[1]):
+            targets: list[tuple[str, int]] = []
+            for _ in _each_customer(db):
+                targets += [x for x in lan.wanted(db, argv[1]) if x not in targets]
+            for ip, port in targets:
                 print(f"{ip} {port}")
             return 0
         if argv[:1] == ["lan-applied"] and len(argv) >= 2:
@@ -61,7 +90,9 @@ def main(argv: list[str]) -> int:
                 ip, _, port = x.partition(":")
                 if port.isdigit():
                     pairs.append((ip, int(port)))
-            lan.record_applied(db, argv[1], pairs)
+            for _ in _each_customer(db):   # each customer's card shows its own addresses as applied
+                if ig.Integration.find(db, argv[1]) is not None:
+                    lan.record_applied(db, argv[1], [x for x in pairs if x in lan.configured(db, argv[1])])
             return 0
         if argv[:1] == ["ad-applied"]:
             from .connectors import ad
