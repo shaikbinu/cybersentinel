@@ -1,11 +1,12 @@
 import pytest
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from cybersentinel import audit
+from cybersentinel.db import set_scope
 from cybersentinel.models import AuditLog
 
-from .conftest import H
+from .conftest import ADMIN_TEST_URL, H
 
 
 def test_chain_links_and_verifies(db):
@@ -36,16 +37,21 @@ def test_tampering_is_detected(db):
     for i in range(3):
         audit.record(db, "test.event", actor="tester", details={"i": i})
     db.commit()
-    # Simulate an attacker with superuser rights bypassing the trigger.
-    db.execute(text("SET session_replication_role = replica"))
-    db.execute(text("UPDATE audit.audit_log SET details = '{\"i\": 99}' WHERE id = 2"))
-    db.execute(text("SET session_replication_role = DEFAULT"))
-    db.commit()
+    # Simulate an attacker with superuser rights bypassing the trigger (the application's own role cannot).
+    with pytest.raises(DBAPIError):
+        db.execute(text("SET session_replication_role = replica"))
+    db.rollback()
+    eng = create_engine(ADMIN_TEST_URL)
+    with eng.begin() as c:
+        c.execute(text("SET session_replication_role = replica"))
+        c.execute(text("UPDATE audit.audit_log SET details = '{\"i\": 99}' WHERE id = 2"))
+    eng.dispose()
     assert audit.verify_chain(db) == {"ok": False, "checked": 1, "first_bad_id": 2}
 
 
 def test_audit_api_paginates_and_filters(client, login_as, db):
-    login_as(["customer_viewer"])
+    viewer = login_as(["customer_viewer"])
+    set_scope(db, viewer.customer_id)   # a customer reads the events of their own organisation only
     for i in range(7):
         audit.record(db, "test.event", actor="tester", details={"i": i})
     db.commit()
