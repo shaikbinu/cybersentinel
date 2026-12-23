@@ -637,6 +637,7 @@ class Integration(NamedPerCustomer, Base):
 
     name: Mapped[str] = mapped_column(String(32), primary_key=True)
     customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())   # the session's customer
+    shared: Mapped[bool] = mapped_column(Boolean, default=False)   # one for all customers; every session sees it
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     settings: Mapped[dict] = mapped_column(JSONB, default=dict)
     secret_fields: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
