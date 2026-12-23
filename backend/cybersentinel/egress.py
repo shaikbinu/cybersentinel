@@ -8,6 +8,9 @@
     python -m cybersentinel.egress ad-applied [IP ...]      the host helper applied these to the firewall
     python -m cybersentinel.egress lan-targets NAME         FortiGate / Clear NDR address(es): "IP PORT" per line
     python -m cybersentinel.egress lan-applied NAME [IP:PORT ...]   the host helper applied these
+    python -m cybersentinel.egress wazuh-ips                Wazuh servers set on Integrations cards (clients with
+                                                            their own Wazuh), one address per line
+    python -m cybersentinel.egress wazuh-applied [IP ...]   the host helper allows these Wazuh addresses now
 
 Hosts are approved on the Integrations page (administrator, fresh MFA code, a second administrator when there is
 one) or with step 35 on the server. The host helper copies only valid, approved host names (at most
@@ -93,6 +96,21 @@ def main(argv: list[str]) -> int:
             for _ in _each_customer(db):   # each customer's card shows its own addresses as applied
                 if ig.Integration.find(db, argv[1]) is not None:
                     lan.record_applied(db, argv[1], [x for x in pairs if x in lan.configured(db, argv[1])])
+            return 0
+        if argv[:1] == ["wazuh-ips"]:
+            from .connectors import lan
+            ips: list[str] = []
+            for _ in _each_customer(db):
+                address = str(ig.settings(db, "wazuh").get("address") or "").strip()
+                if address and lan.ip_allowed(address) and address not in ips:
+                    ips.append(address)
+            for ip in ips:
+                print(ip)
+            return 0
+        if argv[:1] == ["wazuh-applied"]:
+            from .connectors import wazuh
+            for _ in _each_customer(db):
+                wazuh.record_applied(db, argv[1:])
             return 0
         if argv[:1] == ["ad-applied"]:
             from .connectors import ad
