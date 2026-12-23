@@ -12,7 +12,7 @@ from .. import audit, rbac
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
-from ..models import AuditLog, SessionRow, User, UserRole
+from ..models import AuditLog, Customer, SessionRow, User, UserRole
 from ..schemas import (
     AuditOut,
     ChainOut,
@@ -37,17 +37,41 @@ def _out(u: User) -> UserOut:
                    roles=u.role_codes, disabled=u.disabled, mfa_enrolled=u.totp_confirmed,
                    must_change_password=u.must_change_password,
                    locked=bool(u.locked_until and u.locked_until > now), last_login_at=u.last_login_at,
-                   created_at=u.created_at)
+                   created_at=u.created_at, customer_id=u.customer_id)
 
 
 def _full_admin(p: Principal) -> bool:
     return "users.manage" in p.permissions
 
 
-def _check_scope(p: Principal, org: str) -> None:
-    """Customer Administrators manage customer users only."""
-    if not _full_admin(p) and org != rbac.CUSTOMER:
+def _check_scope(p: Principal, org: str, customer_id: int | None) -> None:
+    """Customer Administrators manage the users of their own customer only."""
+    if _full_admin(p):
+        return
+    if org != rbac.CUSTOMER:
         raise Problem(403, "Customer administrators can manage customer users only")
+    if p.user.customer_id is None or customer_id != p.user.customer_id:
+        raise Problem(404, "User not found")   # do not reveal that another customer has this user
+
+
+def _customer_for_new_user(db: Session, p: Principal, org: str, wanted: int | None) -> int | None:
+    """The customer a new user will belong to: none for provider staff, exactly one for a customer user."""
+    if org != rbac.CUSTOMER:
+        if wanted is not None:
+            raise Problem(400, "Only customer users belong to a customer")
+        return None
+    if not _full_admin(p):
+        if p.user.customer_id is None or wanted not in (None, p.user.customer_id):
+            raise Problem(403, "You can add users to your own organisation only")
+        return p.user.customer_id
+    if wanted is not None:
+        if db.get(Customer, wanted) is None:
+            raise Problem(400, "Unknown customer")
+        return wanted
+    ids = db.execute(select(Customer.id).where(Customer.active.is_(True)).limit(2)).scalars().all()
+    if len(ids) != 1:
+        raise Problem(400, "Choose the customer this user belongs to")
+    return ids[0]
 
 
 def _check_roles(org: str, roles: list[str]) -> list[str]:
@@ -90,25 +114,29 @@ def _audit(db: Session, p: Principal, request: Request, action: str, user: User,
 def list_users(p: Principal = Depends(can_manage_users), db: Session = Depends(get_db)):
     q = select(User).order_by(User.username)
     if not _full_admin(p):
-        q = q.where(User.org == rbac.CUSTOMER)
+        q = q.where(User.org == rbac.CUSTOMER, User.customer_id == p.user.customer_id)
+    elif p.customer_id is not None:   # provider staff looking at one customer: that customer's users
+        q = q.where(User.customer_id == p.customer_id)
     return [_out(u) for u in db.execute(q).scalars()]
 
 
 @router.post("/users", response_model=UserCreatedOut, status_code=201)
 def create_user(body: UserCreateIn, request: Request, p: Principal = Depends(can_manage_users),
                 db: Session = Depends(get_db)):
-    _check_scope(p, body.org)
+    customer_id = _customer_for_new_user(db, p, body.org, body.customer_id)
+    _check_scope(p, body.org, customer_id)
     roles = _check_roles(body.org, body.roles)
     if db.execute(select(User.id).where(User.username == body.username)).first():
         raise Problem(409, "Username already exists")
     now = datetime.now(UTC)
     temp = generate_temporary_password()
     user = User(username=body.username, display_name=body.display_name, email=body.email, org=body.org,
+                customer_id=customer_id,
                 password_hash=hash_password(temp), must_change_password=True, created_at=now, updated_at=now)
     user.roles = [UserRole(role_code=r, granted_by=p.user.id, granted_at=now) for r in roles]
     db.add(user)
     db.flush()
-    _audit(db, p, request, "user.create", user, {"org": body.org, "roles": roles})
+    _audit(db, p, request, "user.create", user, {"org": body.org, "roles": roles, "customer_id": customer_id})
     db.commit()
     return UserCreatedOut(user=_out(user), temporary_password=temp)
 
@@ -117,7 +145,7 @@ def create_user(body: UserCreateIn, request: Request, p: Principal = Depends(can
 def patch_user(user_id: uuid.UUID, body: UserPatchIn, request: Request, p: Principal = Depends(can_manage_users),
                db: Session = Depends(get_db)):
     user = _get_user(db, user_id)
-    _check_scope(p, user.org)
+    _check_scope(p, user.org, user.customer_id)
     changes: dict = {}
     was_admin = "platform_admin" in user.role_codes and not user.disabled
 
@@ -164,7 +192,7 @@ def patch_user(user_id: uuid.UUID, body: UserPatchIn, request: Request, p: Princ
 def reset_password(user_id: uuid.UUID, request: Request, p: Principal = Depends(can_manage_users),
                    db: Session = Depends(get_db)):
     user = _get_user(db, user_id)
-    _check_scope(p, user.org)
+    _check_scope(p, user.org, user.customer_id)
     if user.id == p.user.id:
         raise Problem(400, "Use Change password for your own account")
     temp = generate_temporary_password()
@@ -183,7 +211,7 @@ def reset_password(user_id: uuid.UUID, request: Request, p: Principal = Depends(
 def reset_mfa(user_id: uuid.UUID, request: Request, p: Principal = Depends(can_manage_users),
               db: Session = Depends(get_db)):
     user = _get_user(db, user_id)
-    _check_scope(p, user.org)
+    _check_scope(p, user.org, user.customer_id)
     if user.id == p.user.id:
         raise Problem(400, "Another administrator must reset your MFA")
     user.totp_secret_enc = None

@@ -66,6 +66,7 @@ class UserOut(BaseModel):
     locked: bool
     last_login_at: datetime | None
     created_at: datetime
+    customer_id: int | None = None
 
 
 class UserCreateIn(In):
@@ -73,6 +74,8 @@ class UserCreateIn(In):
     display_name: Name
     email: EmailStr | None = None
     org: Literal["provider", "customer"]
+    # for a customer user: which customer. May be left out while there is only one, or by a customer administrator.
+    customer_id: int | None = Field(default=None, ge=1)
     roles: list[RoleCode] = Field(min_length=1, max_length=10)
 
 

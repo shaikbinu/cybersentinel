@@ -45,11 +45,17 @@ def test_last_generated_and_recent_scope(client, login_as, db):
     by = {e["key"]: e for e in d["reports"]}
     assert by["posture"]["last"]["by"] == "ana" and by["activity"]["last"] is None
     assert d["scope"] == "own" and [x["action"] for x in d["recent"]] == ["report.posture"]
-    # another user's report is not in an analyst's own history
+    # what provider staff generated across all customers is not a customer's to see
     client.post("/api/v1/auth/logout", headers={"X-CS-Request": "1"})
     login_as(["customer_analyst"], username="cust")
     d = client.get("/api/v1/reports").json()
-    assert d["recent"] == [] and {e["key"]: e for e in d["reports"]}["posture"]["last"]["by"] == "ana"
+    assert d["recent"] == [] and {e["key"]: e for e in d["reports"]}["posture"]["last"] is None
+    assert client.get("/api/v1/reports/posture").status_code == 200
+    # a colleague in the same organisation sees who generated it last, but not in their own history
+    client.post("/api/v1/auth/logout", headers={"X-CS-Request": "1"})
+    login_as(["customer_analyst"], username="cust2")
+    d = client.get("/api/v1/reports").json()
+    assert d["recent"] == [] and {e["key"]: e for e in d["reports"]}["posture"]["last"]["by"] == "cust"
 
 
 def test_activity_report_counts_and_audit(client, login_as, db):

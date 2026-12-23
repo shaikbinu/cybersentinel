@@ -2,6 +2,10 @@
 
 Each row stores sha256(prev_hash || canonical JSON of its fields). Writers take a transaction-level
 advisory lock so the chain stays linear; the table's triggers refuse UPDATE, DELETE and TRUNCATE.
+
+There is one chain for the whole platform. A row belongs to the customer the session works for, or to no customer
+when the session works for the platform; the database shows a customer only its own rows. Linking and verifying
+therefore step outside the customer scope for the moment they read the chain.
 """
 
 import hashlib
@@ -14,6 +18,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from .db import platform_scope
 from .models import AuditLog
 
 GENESIS = b"\x00" * 32
@@ -67,7 +72,8 @@ def record(
 ) -> AuditLog:
     """Add an audit row to the caller's transaction; it commits (or rolls back) with the change it describes."""
     db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _LOCK_KEY})
-    prev = db.execute(select(AuditLog.hash).order_by(AuditLog.id.desc()).limit(1)).scalar_one_or_none()
+    with platform_scope(db):   # the previous row may belong to another customer
+        prev = db.execute(select(AuditLog.hash).order_by(AuditLog.id.desc()).limit(1)).scalar_one_or_none()
     entry = AuditLog(
         ts=datetime.now(UTC),
         actor_id=actor_id,
@@ -88,7 +94,13 @@ def record(
 
 
 def verify_chain(db: Session, batch: int = 5000) -> dict[str, Any]:
-    """Walk the whole log; report the first row whose link or hash does not match."""
+    """Walk the whole log, every customer's rows included; report the first row whose link or hash does not
+    match. Only the result leaves this function."""
+    with platform_scope(db):
+        return _walk(db, batch)
+
+
+def _walk(db: Session, batch: int) -> dict[str, Any]:
     prev = GENESIS
     checked = 0
     last_id = 0

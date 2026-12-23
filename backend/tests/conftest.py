@@ -1,5 +1,8 @@
 """Tests run against a real PostgreSQL (16 or 17). Set CS_TEST_ADMIN_URL to a superuser URL, for example
-postgresql+psycopg://postgres@localhost:5432/postgres . Each test run creates and drops its own database."""
+postgresql+psycopg://postgres@localhost:5432/postgres . Each test run creates and drops its own database.
+
+As in production, the application connects as an ordinary role that owns the database, not as the superuser:
+a superuser skips row-level security, so the customer separation would never be exercised."""
 
 import os
 import secrets
@@ -15,7 +18,12 @@ from sqlalchemy.engine import make_url
 SECRET = secrets.token_urlsafe(48)  # random per run
 ADMIN_URL = os.environ.get("CS_TEST_ADMIN_URL", "postgresql+psycopg://postgres@localhost:5432/postgres")
 DB_NAME = f"cs_test_{uuid.uuid4().hex[:8]}"
-TEST_URL = make_url(ADMIN_URL).set(database=DB_NAME).render_as_string(hide_password=False)
+APP_ROLE = f"{DB_NAME}_app"
+APP_ROLE_PASSWORD = secrets.token_hex(16)
+# superuser on the test database: set-up, clean-up between tests, and tests that play a superuser
+ADMIN_TEST_URL = make_url(ADMIN_URL).set(database=DB_NAME).render_as_string(hide_password=False)
+TEST_URL = make_url(ADMIN_URL).set(database=DB_NAME, username=APP_ROLE,
+                                   password=APP_ROLE_PASSWORD).render_as_string(hide_password=False)
 
 os.environ["CS_DATABASE_URL"] = TEST_URL
 os.environ["CS_SECRET_KEY"] = SECRET
@@ -38,8 +46,9 @@ H = {"X-CS-Request": "1"}
 def database():
     admin = create_engine(ADMIN_URL, isolation_level="AUTOCOMMIT")
     with admin.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{DB_NAME}"'))
-    eng = create_engine(TEST_URL, isolation_level="AUTOCOMMIT")
+        c.execute(text(f"CREATE ROLE \"{APP_ROLE}\" LOGIN PASSWORD '{APP_ROLE_PASSWORD}'"))
+        c.execute(text(f'CREATE DATABASE "{DB_NAME}" OWNER "{APP_ROLE}"'))
+    eng = create_engine(ADMIN_TEST_URL, isolation_level="AUTOCOMMIT")
     with eng.connect() as c:
         c.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
     eng.dispose()
@@ -52,13 +61,14 @@ def database():
     get_engine().dispose()
     with admin.connect() as c:
         c.execute(text(f'DROP DATABASE IF EXISTS "{DB_NAME}" WITH (FORCE)'))
+        c.execute(text(f'DROP ROLE IF EXISTS "{APP_ROLE}"'))
     admin.dispose()
 
 
 @pytest.fixture(autouse=True)
 def clean(database):
     yield
-    eng = create_engine(TEST_URL)
+    eng = create_engine(ADMIN_TEST_URL)
     with eng.begin() as c:
         # Superuser-only switch that skips the append-only triggers, so each test starts empty.
         c.execute(text("SET session_replication_role = replica"))
@@ -73,6 +83,7 @@ def clean(database):
                        "assets.ad_computers, core.noise_proposals, core.notifications, core.settings, "
                        "core.response_actions "
                        "RESTART IDENTITY"))
+        c.execute(text("DELETE FROM core.customers WHERE slug <> 'first'"))
     eng.dispose()
 
 
@@ -89,13 +100,28 @@ def client():
         yield c
 
 
+def first_customer(db) -> int:
+    return db.execute(text("SELECT min(id) FROM core.customers")).scalar_one()
+
+
+def make_customer(db, slug: str = "second") -> int:
+    """Another customer next to the first one; removed again after the test."""
+    cid = db.execute(text("INSERT INTO core.customers (slug, name) VALUES (:s, :n) RETURNING id"),
+                     {"s": slug, "n": f"{slug.title()} customer"}).scalar_one()
+    db.commit()
+    return cid
+
+
 def make_user(db, username: str, roles: list[str], *, org: str | None = None, password: str = PASSWORD,
-              must_change: bool = False, totp: str | None = None) -> User:
+              must_change: bool = False, totp: str | None = None, customer_id: int | None = None) -> User:
+    """A customer user belongs to the first customer unless customer_id says otherwise."""
     from cybersentinel.security import encrypt_totp_secret
     org = org or rbac.ROLES[roles[0]].org
+    if org == rbac.CUSTOMER and customer_id is None:
+        customer_id = first_customer(db)
     now = datetime.now(UTC)
     u = User(username=username, display_name=username.title(), org=org, password_hash=hash_password(password),
-             must_change_password=must_change, created_at=now, updated_at=now)
+             customer_id=customer_id, must_change_password=must_change, created_at=now, updated_at=now)
     u.roles = [UserRole(role_code=r, granted_at=now) for r in roles]
     db.add(u)
     db.flush()
@@ -121,9 +147,11 @@ def sign_in(client, username: str, secret: str, password: str = PASSWORD) -> Non
 @pytest.fixture
 def login_as(client, db):
     """Create a fully enrolled user with the given roles and sign the test client in as them."""
-    def _login(roles: list[str], username: str | None = None, org: str | None = None) -> User:
+    def _login(roles: list[str], username: str | None = None, org: str | None = None,
+               customer_id: int | None = None) -> User:
         secret = pyotp.random_base32()
-        u = make_user(db, username or f"u{uuid.uuid4().hex[:8]}", roles, org=org, totp=secret)
+        u = make_user(db, username or f"u{uuid.uuid4().hex[:8]}", roles, org=org, totp=secret,
+                      customer_id=customer_id)
         sign_in(client, u.username, secret)
         return u
     return _login
