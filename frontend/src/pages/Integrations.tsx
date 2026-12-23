@@ -35,7 +35,9 @@ interface Template {
   name: string; label: string; category: string; about: string; available: boolean; planned: string | null;
   hosts: string[]; notes: string[]; fields: FieldDef[]; lookups: string[]; feed: boolean; added: boolean;
 }
-interface Page { integrations: Card[]; templates: Template[] }
+// view: "all" with one client (its sources and the shared services on one page), else "client" or "platform"
+interface PageScope { view: "all" | "client" | "platform"; client: string | null; collecting: boolean }
+interface Page { integrations: Card[]; templates: Template[]; scope?: PageScope }
 
 const OPTION: Record<string, string> = {
   lines: "One per line", csv: "CSV", auto: "Detect automatically", ip: "IP addresses", cidr: "Networks (CIDR)",
@@ -417,6 +419,18 @@ export function Integrations() {
         are never shown again. A new internet destination must be approved under Internet access before anything is sent.
         Every change is recorded in the audit log.
       </p>
+      {page?.scope?.view === "client" && (
+        <p role="note" className="small">
+          These are the sources of {page.scope.client}. Services shared by all clients, such as threat intelligence
+          feeds and reputation lookups, are under All clients.
+          {!page.scope.collecting && " Settings and credentials can be stored for this client now; collection from its sources starts with a later update."}
+        </p>
+      )}
+      {page?.scope?.view === "platform" && (
+        <p role="note" className="small">
+          These are the services shared by all clients. Choose a client at the top to see or add its own sources.
+        </p>
+      )}
       {error && <p role="alert" className="error">{error}</p>}
       {page && <InternetAccess key={page.integrations.map((c) => c.egress.map((e) => e.host + e.status).join()).join()} reload={load} />}
       {adding && page && <AddIntegration templates={page.templates} onCancel={() => setAdding(false)} onDone={async () => { setAdding(false); await load(); }} />}
