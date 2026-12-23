@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..config import get_settings
-from ..db import get_db
+from ..db import get_db, set_scope
 from ..deps import (
     COOKIE,
     STAGE_ACTIVE,
@@ -73,6 +73,10 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     ip = client_ip(request)
     user = db.execute(select(User).where(User.username == body.username).with_for_update()).scalar_one_or_none()
     ok = verify_password(user.password_hash if user else None, body.password)
+    if user is not None and user.customer_id is not None:
+        # A customer user's sign-in attempts belong to their own organisation's audit trail; an unknown name or a
+        # provider account is a platform event, which no customer sees.
+        set_scope(db, user.customer_id)
 
     if user is None or user.disabled or not ok or (user.locked_until and user.locked_until > now):
         reason = ("unknown_user" if user is None else "disabled" if user.disabled
@@ -189,4 +193,3 @@ def me(p: Principal = Depends(current_session)):
     return MeOut(id=p.user.id, username=p.user.username, display_name=p.user.display_name, org=p.user.org,
                  roles=p.user.role_codes, permissions=sorted(p.permissions), stage=p.stage,
                  server_time=datetime.now(UTC), display_timezone=get_settings().display_timezone)
-
