@@ -69,7 +69,7 @@ def build(db: Session, now: datetime) -> dict:
         c["count"] += n
         c["by"][cat] += n
         c["ips"].add(ip)
-    st = db.get(ConnectorStatus, "fortigate")
+    st = ConnectorStatus.find(db, "fortigate")
     denied = (((st.detail or {}).get("snapshot") or {}).get("denied") or {}) if st else {}
     for row in denied.get("source_countries") or []:
         code = geo.code_of(row.get("value"))

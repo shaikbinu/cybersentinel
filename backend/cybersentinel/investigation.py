@@ -256,7 +256,7 @@ def checks(db: Session, inc: Incident, alerts: list[Alert], ent: dict, tl: dict,
     shorts = sorted({_short(n) for n in ent["computers"]})
 
     if shorts:
-        s1_connected = db.get(ConnectorStatus, "sentinelone") is not None
+        s1_connected = ConnectorStatus.find(db, "sentinelone") is not None
         seen: dict[str, datetime | None] = {}
         for name, last in db.execute(select(Endpoint.name, Endpoint.last_seen).where(
                 Endpoint.source == "sentinelone", func.lower(func.split_part(Endpoint.name, ".", 1)).in_(shorts))):

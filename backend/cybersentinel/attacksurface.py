@@ -161,7 +161,7 @@ def run(db: Session, name: str, settings: dict, http=None, now: datetime | None 
             results.append(check_domain(d, http, now))
         except providers.ServiceError as e:
             results.append({"domain": d, "error": clean(str(e), 300), "hosts": []})
-    row = db.get(ConnectorStatus, name) or ConnectorStatus(name=name)
+    row = ConnectorStatus.find(db, name) or ConnectorStatus(name=name)
     old = (row.detail or {}).get("domains") or []
     # crt.sh is often busy: keep the last good result of a domain that failed this time
     keep = {x["domain"]: x for x in old if not x.get("error")}
@@ -197,7 +197,7 @@ def summary(db: Session) -> dict:
     rows = [r for r in ig.added(db) if r.template == "attack_surface"]
     out = []
     for r in rows:
-        st = db.get(ConnectorStatus, r.name)
+        st = ConnectorStatus.find(db, r.name)
         detail = (st.detail or {}) if st else {}
         out.append({"name": r.name, "enabled": r.enabled, "last_success": st.last_success if st else None,
                     "last_error": st.last_error if st else None, "checked_at": detail.get("checked_at"),

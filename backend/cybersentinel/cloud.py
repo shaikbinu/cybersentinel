@@ -99,7 +99,7 @@ def run(db: Session, name: str, template: str, creds: dict, settings: dict, http
         now: datetime | None = None) -> str:
     """One check of a cloud account. Raises ServiceError when nothing could be read (the last snapshot is kept)."""
     now = now or datetime.now(UTC)
-    row = db.get(ConnectorStatus, name) or ConnectorStatus(name=name)
+    row = ConnectorStatus.find(db, name) or ConnectorStatus(name=name)
     old = dict(row.detail or {})
     row.last_attempt = now
     try:
@@ -144,7 +144,7 @@ def summary(db: Session, template: str) -> dict:
     r = next(iter(ig.added(db, template)), None)
     if r is None:
         return {**out, "configured": False}
-    st = db.get(ConnectorStatus, r.name)
+    st = ConnectorStatus.find(db, r.name)
     detail = (st.detail or {}) if st else {}
     f = db.get(FeedStatus, r.name)
     return {**out, "configured": True, "enabled": r.enabled, "last_success": f.last_success if f else None,

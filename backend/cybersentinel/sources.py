@@ -207,7 +207,7 @@ def process_lookups(db: Session, limit: int = 20) -> int:
         if done >= limit:
             break
         k = ig.kind_of(db, r.provider)
-        row = db.get(ig.Integration, r.provider)
+        row = ig.Integration.find(db, r.provider)
         st = ig.settings(db, r.provider)
         fail = None
         if k is None or row is None or not row.enabled or k.name not in providers.LOOKUP:

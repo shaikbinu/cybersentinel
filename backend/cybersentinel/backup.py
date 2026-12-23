@@ -165,8 +165,8 @@ def repositories(db: Session, now: datetime) -> dict:
     """What the Veeam connector last read: the backup server, and each repository with its free space and whether
     immutability is on (None = this kind of repository does not say). `set_up` is false until the integration has
     an address and an account."""
-    integ = db.get(Integration, CONNECTOR)
-    st = db.get(ConnectorStatus, CONNECTOR)
+    integ = Integration.find(db, CONNECTOR)
+    st = ConnectorStatus.find(db, CONNECTOR)
     detail = (st.detail or {}) if st else {}
     rows = []
     for r in detail.get("repositories") or []:

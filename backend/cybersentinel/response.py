@@ -132,7 +132,7 @@ def sweep(db: Session, now: datetime) -> int:
 def isolation_ready(db: Session) -> tuple[bool, str]:
     """Whether Cyber Sentinel may isolate through SentinelOne itself, and why not."""
     from . import integrations
-    r = db.get(Integration, S1)
+    r = Integration.find(db, S1)
     if r is None or not r.enabled:
         return False, "the SentinelOne integration is switched off"
     if "response_token" not in (r.secret_fields or []):

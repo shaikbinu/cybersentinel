@@ -554,7 +554,7 @@ def kind_of(db: Session, name: str) -> Kind | None:
     k = BY_NAME.get(name)
     if k is not None and not k.addable:
         return k
-    r = db.get(Integration, name)
+    r = Integration.find(db, name)
     return BY_NAME.get(r.template) if r is not None and r.template else None
 
 
@@ -575,7 +575,7 @@ def added(db: Session, template: str | None = None) -> list[Integration]:
 
 
 def row(db: Session, name: str) -> Integration:
-    r = db.get(Integration, name)
+    r = Integration.find(db, name)
     if r is None:
         r = Integration(name=name, enabled=True, settings={}, secret_fields=[], updated_at=datetime.now(UTC),
                         updated_by="system")
@@ -585,13 +585,13 @@ def row(db: Session, name: str) -> Integration:
 
 
 def enabled(db: Session, name: str) -> bool:
-    r = db.get(Integration, name)
+    r = Integration.find(db, name)
     return True if r is None else r.enabled   # integrations deployed before this page stay on
 
 
 def settings(db: Session, name: str) -> dict:
     """Stored settings over the template's defaults (database fields only; secrets live in OpenBao)."""
-    r = db.get(Integration, name)
+    r = Integration.find(db, name)
     k = kind_of(db, name)
     out = {f.key: f.default for f in (k.fields if k else ()) if not f.in_vault and f.default is not None}
     out.update((r.settings or {}) if r else {})
@@ -693,7 +693,7 @@ def note_stored_fields(db: Session, name: str, present: list[str]) -> None:
 
 def take_test(db: Session, name: str) -> Integration | None:
     """The pending test request for this integration, if any (the worker then runs the test)."""
-    r = db.get(Integration, name)
+    r = Integration.find(db, name)
     if r is None or r.test_requested_at is None:
         return None
     done = (r.test_result or {}).get("requested_at")
@@ -754,7 +754,7 @@ def status(db: Session, kind: Kind, name: str | None = None) -> dict:
         return {"last_success": max(ok) if ok else None, "last_attempt": max((r.last_attempt for r in rows
                                                                              if r.last_attempt), default=None),
                 "last_error": "; ".join(errors)[:500] or None}
-    c = db.get(ConnectorStatus, name)
+    c = ConnectorStatus.find(db, name)
     if c is None:
         return {"last_success": None, "last_attempt": None, "last_error": None}
     return {"last_success": c.last_success, "last_attempt": c.last_attempt, "last_error": c.last_error,

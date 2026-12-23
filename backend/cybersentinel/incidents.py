@@ -434,7 +434,7 @@ def m365_accounts(db: Session, now: datetime) -> Iterable[Finding]:
         Alert.source == "m365", Alert.ts >= now - timedelta(hours=24), Alert.rule_groups.any("signin"),
         Alert.rule_id != "m365-signin-old", noise.visible())).scalars())
     org = m365.org_addresses(db)
-    st = db.get(ConnectorStatus, "m365")
+    st = ConnectorStatus.find(db, "m365")
     lst = ((((st.detail or {}) if st else {}).get("posture") or {}).get("mfa") or {}).get("users_without_mfa")
     no_mfa = set(lst) if isinstance(lst, list) else None
     by: dict[str, list[Alert]] = defaultdict(list)

@@ -117,7 +117,7 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
                             "the Platform health page or with deploy step 18, unseal.", None))
     stale_sources = set()
     for row in db.execute(select(ConnectorStatus).where(ConnectorStatus.name.in_(list(CONNECTORS)))).scalars():
-        integ = db.get(Integration, row.name)
+        integ = Integration.find(db, row.name)
         if integ is not None and not integ.enabled:
             continue
         limit = DEFAULT_STALE

@@ -54,7 +54,7 @@ def _own(account: str, doms: list[str]) -> bool:
 def candidates(db: Session, doms: list[str]) -> list[str]:
     """Own accounts to check: administrators and accounts without MFA first, then everyone who signed in."""
     from .connectors import m365
-    st = db.get(ConnectorStatus, m365.NAME)
+    st = ConnectorStatus.find(db, m365.NAME)
     posture = ((st.detail or {}) if st else {}).get("posture") or {}
     first = [*((posture.get("roles") or {}).get("global_admin_upns") or []),
              *((posture.get("mfa") or {}).get("users_without_mfa") or [])]
