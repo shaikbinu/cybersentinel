@@ -1529,11 +1529,11 @@ describe("incident investigation", () => {
     // two clients: the top bar offers all of them or one, and the page loads its data again after a switch
     const picker = await screen.findByLabelText("Client");
     expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual(["All clients", "Contoso Hospital", "Northwind Clinics"]);
-    const loads = calls.filter((c) => c.url === "/api/v1/admin/customers" && !c.init?.method).length;
+    const loads = calls.filter((c) => c.url === "/api/v1/admin/customers" && (c.init?.method ?? "GET") === "GET").length;
     await user.selectOptions(picker, "Northwind Clinics");
     expect(sent[2]).toEqual({ url: "scope", body: { customer_id: 2 } });
     await vi.waitFor(() => expect(screen.getByLabelText("Client")).toHaveValue("2"));
-    await vi.waitFor(() => expect(calls.filter((c) => c.url === "/api/v1/admin/customers" && !c.init?.method).length).toBeGreaterThan(loads));
+    await vi.waitFor(() => expect(calls.filter((c) => c.url === "/api/v1/admin/customers" && (c.init?.method ?? "GET") === "GET").length).toBeGreaterThan(loads));
     await user.selectOptions(screen.getByLabelText("Client"), "All clients");
     expect(sent[3]).toEqual({ url: "scope", body: { customer_id: null } });
   });
