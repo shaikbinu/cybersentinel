@@ -139,7 +139,7 @@ def save(db: Session, source: str, account: str, breaches: list[dict], now: date
     stmt = insert(ExposedAccount).values(source=source, account=account, exposed=exposed, breaches=breaches,
                                          first_seen=now if exposed else None, checked_at=now)
     db.execute(stmt.on_conflict_do_update(
-        index_elements=["source", "account"],
+        index_elements=["source", "account", "customer_id"],
         set_={"exposed": exposed, "breaches": breaches, "checked_at": now,
               "first_seen": func.coalesce(ExposedAccount.first_seen, stmt.excluded.first_seen) if exposed else None}))
 

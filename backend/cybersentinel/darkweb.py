@@ -411,7 +411,7 @@ def run_hr(db: Session, name: str, settings: dict, doms: list[str], now: datetim
             stmt = insert(DarkwebRecord).values(
                 source=name, key=_key("domain_summary", d), kind="domain_summary", account="", site=d, site_host=d,
                 category="own", severity=sev, infected_at=s["last_employee"], details=_jsonable(s), found_at=now)
-            db.execute(stmt.on_conflict_do_update(index_elements=["source", "key"], set_={
+            db.execute(stmt.on_conflict_do_update(index_elements=["source", "key", "customer_id"], set_={
                 "severity": sev, "infected_at": s["last_employee"], "details": stmt.excluded.details, "found_at": now}))
             out.append(f"{d}: {s['employees']} employee and {s['users']} user credentials")
             sleep(EMAIL_PAUSE)
