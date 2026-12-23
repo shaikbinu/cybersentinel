@@ -620,9 +620,10 @@ def poll(db: Session, creds: dict) -> dict:
 
 
 def connection_test(db: Session) -> tuple[bool, str, dict]:
+    from .. import integrations
     from ..vault import VaultError, read_kv
     try:
-        creds = read_kv(f"connectors/{NAME}")
+        creds = read_kv(integrations.vault_path(db, NAME))
     except VaultError as e:
         creds, vault_err = {}, str(e)
     else:

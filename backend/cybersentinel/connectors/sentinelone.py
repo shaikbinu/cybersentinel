@@ -368,7 +368,7 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
     if not ok:
         return False, why, {}
     try:
-        creds = read_kv(f"connectors/{NAME}")
+        creds = read_kv(integrations.vault_path(db, NAME))
     except VaultError as e:
         return False, str(e), {}
     if not creds.get("api_token"):
@@ -398,12 +398,13 @@ def connection_test(db: Session) -> tuple[bool, str, dict]:
 def verify() -> int:
     """Ask the console directly how many threats and STAR alerts it has (every status), next to what this server
     stored. Prints counts only, never the token."""
+    from .. import integrations
     from ..db import _sessionmaker
     from ..models import Alert
     from ..vault import read_kv
     with _sessionmaker()() as db:
         base = base_url(db)
-        token = read_kv(f"connectors/{NAME}").get("api_token") or ""
+        token = read_kv(integrations.vault_path(db, NAME)).get("api_token") or ""
         r = reported(base, token)
         since = datetime.now(UTC) - timedelta(days=30)
         stored = db.execute(select(func.count()).select_from(Alert).where(Alert.source == NAME, Alert.ts >= since)

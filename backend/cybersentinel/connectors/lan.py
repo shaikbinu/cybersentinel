@@ -225,16 +225,58 @@ def healthy(name: str) -> bool:
         return False
 
 
+def one_pass(db: Session, name: str, state: dict, poll, test, poll_seconds: int = 60, ready=None) -> None:
+    """One customer's turn (db works for that customer): answer a connection test, re-read credentials after a
+    change, and poll when switched on and due. state is that customer's own: creds, version, last_poll."""
+    from .. import integrations
+    from ..vault import VaultError, read_kv
+    r = integrations.take_test(db, name)
+    if r is not None:
+        try:
+            ok, msg, extra = test(db)
+        except Exception as exc:  # noqa: BLE001 (shown on the card)
+            ok, msg, extra = False, f"{type(exc).__name__}: {str(exc)[:300]}", {}
+        integrations.report_test(db, r, ok, msg, **extra)
+        log.info("%s: connection test %s: %s", name, "passed" if ok else "failed", msg)
+    row = integrations.Integration.find(db, name)
+    version = row.secret_updated_at if row else None
+    if version != state["version"]:
+        state["version"], state["creds"] = version, None
+    on = bool(row and row.enabled and row.secret_fields and (ready(db) if ready else wanted(db, name)))
+    if not on or time.monotonic() - state["last_poll"] < poll_seconds:
+        return
+    state["last_poll"] = time.monotonic()
+    try:
+        if state["creds"] is None:
+            state["creds"] = read_kv(integrations.vault_path(db, name))
+        detail = poll(db, state["creds"])
+        set_status(db, name, detail=detail)
+        if detail.get("new_alerts"):
+            log.info("%s: %s", name, detail)
+    except (PinError, PermissionError, VaultError) as exc:
+        db.rollback()
+        state["creds"] = None
+        set_status(db, name, error=f"{type(exc).__name__}: {exc}")
+        log.warning("%s: %s", name, exc)
+    except Exception as exc:  # noqa: BLE001 (status shows the error; keep running)
+        db.rollback()
+        set_status(db, name, error=f"{type(exc).__name__}: {str(exc)[:400]}")
+        log.warning("%s pass failed: %s", name, exc)
+
+
+def new_state() -> dict:
+    return {"creds": None, "version": None, "last_poll": -1e12}
+
+
 def loop(name: str, poll, test, poll_seconds: int = 60, ready=None) -> None:
-    """Answer connection tests, re-read credentials after a change, and poll while switched on.
+    """Go through the active customers again and again; each gets its turn (one_pass) inside its own scope, so what
+    is read and stored belongs to that customer, with its own credentials and its own schedule.
 
     poll(db, creds) -> dict (status detail);  test(db) -> (ok, message, extra);  ready(db) -> bool (default: a LAN
     address is set)."""
     from .. import integrations
-    from ..db import _sessionmaker
-    from ..vault import VaultError, read_kv
-    state: dict = {"creds": None, "version": None}
-    last_poll = 0.0
+    from ..db import _sessionmaker, customer_scope
+    states: dict[int, dict] = {}
     while True:
         try:
             with open(heartbeat_file(name), "w") as f:
@@ -243,37 +285,14 @@ def loop(name: str, poll, test, poll_seconds: int = 60, ready=None) -> None:
             pass
         try:
             with _sessionmaker()() as db:
-                r = integrations.take_test(db, name)
-                if r is not None:
-                    try:
-                        ok, msg, extra = test(db)
-                    except Exception as exc:  # noqa: BLE001 (shown on the card)
-                        ok, msg, extra = False, f"{type(exc).__name__}: {str(exc)[:300]}", {}
-                    integrations.report_test(db, r, ok, msg, **extra)
-                    log.info("%s: connection test %s: %s", name, "passed" if ok else "failed", msg)
-                row = db.get(integrations.Integration, name)
-                version = row.secret_updated_at if row else None
-                if version != state["version"]:
-                    state["version"], state["creds"] = version, None
-                on = bool(row and row.enabled and row.secret_fields and (ready(db) if ready else wanted(db, name)))
-                if on and time.monotonic() - last_poll >= poll_seconds:
-                    last_poll = time.monotonic()
-                    try:
-                        if state["creds"] is None:
-                            state["creds"] = read_kv(f"connectors/{name}")
-                        detail = poll(db, state["creds"])
-                        set_status(db, name, detail=detail)
-                        if detail.get("new_alerts"):
-                            log.info("%s: %s", name, detail)
-                    except (PinError, PermissionError, VaultError) as exc:
-                        db.rollback()
-                        state["creds"] = None
-                        set_status(db, name, error=f"{type(exc).__name__}: {exc}")
-                        log.warning("%s: %s", name, exc)
-                    except Exception as exc:  # noqa: BLE001 (status shows the error; keep running)
-                        db.rollback()
-                        set_status(db, name, error=f"{type(exc).__name__}: {str(exc)[:400]}")
-                        log.warning("%s pass failed: %s", name, exc)
+                customers = integrations.customer_ids(db)
         except Exception as exc:  # noqa: BLE001 (database restart and the like)
             log.warning("%s: %s", name, exc)
+            customers = []
+        for cid in customers:
+            try:
+                with customer_scope(cid), _sessionmaker()() as db:
+                    one_pass(db, name, states.setdefault(cid, new_state()), poll, test, poll_seconds, ready)
+            except Exception as exc:  # noqa: BLE001 (one customer's failure must not stop the others)
+                log.warning("%s: %s", name, exc)
         integrations.wait(10, (name,))
