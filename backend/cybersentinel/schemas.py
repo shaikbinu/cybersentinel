@@ -206,6 +206,8 @@ class IncidentPatch(In):
     status: Literal["new", "acknowledged", "investigating", "resolved", "false_positive"] | None = None
     assignee: str | None = Field(default=None, max_length=64)
     resolution: str | None = Field(default=None, max_length=1000)
+    # closes the incident with the analyst's decision (the resolution is the reason)
+    disposition: Literal["true_positive", "benign", "false_positive"] | None = None
 
 
 class IncidentNoteIn(In):
@@ -233,6 +235,8 @@ class IncidentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     closed_at: datetime | None
+    disposition: str | None = None
+    disposition_by: str | None = None
     verdict: str | None = None
     verdict_confidence: int | None = None
     verdict_reason: str | None = None
