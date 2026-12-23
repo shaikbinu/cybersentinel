@@ -177,8 +177,8 @@ def _infostealer(db: Session) -> list[dict]:
 def summary(days: int = Query(7, ge=1, le=30), p: Principal = Depends(require("assessments.read")),
             db: Session = Depends(get_db)):
     since = datetime.now(UTC) - timedelta(days=days)
-    row = db.get(Integration, m365.NAME)
-    st = db.get(ConnectorStatus, m365.NAME)
+    row = Integration.find(db, m365.NAME)
+    st = ConnectorStatus.find(db, m365.NAME)
     d = (st.detail or {}) if st else {}
     posture = d.get("posture") or {}
     base = (Alert.source == m365.NAME, Alert.ts >= since, noise.visible())

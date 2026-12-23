@@ -45,7 +45,7 @@ def _findings(db: Session, a: AdAssessment, previous: AdAssessment | None, deep:
 
 
 def _configured(db: Session) -> dict:
-    r = db.get(ig.Integration, NAME)
+    r = ig.Integration.find(db, NAME)
     st = ig.settings(db, NAME)
     secrets = set(r.secret_fields or []) if r else set()
     return {"enabled": r.enabled if r else False, "dcs": st.get("dcs") or "", "domain": st.get("domain") or "",

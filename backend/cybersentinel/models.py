@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Integer,
     LargeBinary,
@@ -15,15 +16,29 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    select,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, REAL, UUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from .ids import uuid7
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class NamedPerCustomer:
+    """For the tables whose rows are named within one customer (an integration, a connector's status): the
+    database key is (name, customer_id). A session that works for one customer sees one row per name. A session
+    that works for the whole platform may see one per customer; find() then gives the first customer's, where
+    Session.get() would refuse to choose."""
+
+    @classmethod
+    def find(cls, db: Session, name: str):
+        # populate_existing: a session that changed customer must not be handed the row it loaded for the last one
+        q = select(cls).where(cls.name == name).order_by(cls.customer_id).limit(1)
+        return db.execute(q.execution_options(populate_existing=True)).scalar_one_or_none()
 
 
 class Customer(Base):
@@ -364,11 +379,12 @@ class Kev(Base):
     name: Mapped[str | None] = mapped_column(String(300))
 
 
-class ConnectorStatus(Base):
+class ConnectorStatus(NamedPerCustomer, Base):
     __tablename__ = "connector_status"
     __table_args__ = {"schema": "core"}
 
     name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())   # the session's customer
     last_attempt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_success: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(500))
@@ -614,12 +630,13 @@ class KnowledgeChunk(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class Integration(Base):
+class Integration(NamedPerCustomer, Base):
     """On/off switch, settings and credential metadata for one integration (secrets live in OpenBao)."""
     __tablename__ = "integrations"
     __table_args__ = {"schema": "core"}
 
     name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())   # the session's customer
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     settings: Mapped[dict] = mapped_column(JSONB, default=dict)
     secret_fields: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)

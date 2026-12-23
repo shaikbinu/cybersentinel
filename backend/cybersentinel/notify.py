@@ -161,7 +161,7 @@ def send(db: Session, now: datetime | None = None) -> int:
             continue
         if per.get(n.channel, 0) >= PER_ROUND or n.channel in failed:
             continue
-        r = db.get(Integration, n.channel)
+        r = Integration.find(db, n.channel)
         inc = db.get(Incident, n.incident_id)
         why = None
         if r is None or not r.enabled:

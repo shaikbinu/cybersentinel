@@ -41,7 +41,7 @@ def own_domains(db: Session) -> set[str]:
         if r.template in (*exposure.KINDS, "hudsonrock"):
             doms |= set(exposure.domains(ig.settings(db, r.name)))
     if not doms:
-        st = db.get(ConnectorStatus, "m365")
+        st = ConnectorStatus.find(db, "m365")
         doms = set((((st.detail or {}).get("activity") or {}).get("domains") or []) if st else [])
     return {d.lower() for d in doms if "onmicrosoft.com" not in d}
 

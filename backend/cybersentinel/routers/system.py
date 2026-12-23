@@ -66,7 +66,7 @@ def _feed_state(db: Session, now: datetime, sources: tuple[str, ...] = ("cisa_ke
 
 
 def connector_state(db: Session, name: str, now: datetime) -> tuple[str, str | None]:
-    row = db.get(ConnectorStatus, name)
+    row = ConnectorStatus.find(db, name)
     if row is None:
         return "not_connected", None
     if row.last_success and now - row.last_success < _CONNECTOR_FRESH and not (

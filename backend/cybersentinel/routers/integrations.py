@@ -87,7 +87,7 @@ def _firewall(r: ig.Integration | None) -> dict:
 def _lan_firewall(db: Session, name: str) -> dict:
     """What the server firewall allows for a LAN connector (FortiGate, Clear NDR), reported by cs-firewall-sync."""
     from ..connectors import lan
-    r = db.get(ig.Integration, name)
+    r = ig.Integration.find(db, name)
     st = (r.settings or {}) if r else {}
     applied = lan.applied(db, name)
     return {"applied": [f"{ip}:{p}" for ip, p in applied], "applied_at": st.get("firewall_at"), "ports": [],
@@ -98,7 +98,7 @@ def _get(db: Session, name: str) -> tuple[ig.Kind, ig.Integration | None]:
     k = ig.kind_of(db, name)
     if k is None:
         raise Problem(404, "Unknown integration")
-    return k, db.get(ig.Integration, name)
+    return k, ig.Integration.find(db, name)
 
 
 def _audit(db: Session, request: Request, p: Principal, action: str, name: str, details: dict,
@@ -466,7 +466,7 @@ def add_integration(body: IntegrationCreateIn, request: Request, p: Principal = 
         name = f"{k.name}-{n}"
     else:
         name = k.name
-        if db.get(ig.Integration, name) is not None:
+        if ig.Integration.find(db, name) is not None:
             raise Problem(409, f"{k.label} is already added; edit it instead")
     settings = _validate(k, body.values, vault=False)
     creds = _validate(k, {key: v for key, v in body.credentials.items() if str(v).strip()}, vault=True)
@@ -548,7 +548,7 @@ def set_credentials(name: str, body: IntegrationValuesIn, request: Request, p: P
         details["host"] = host["webhook_host"]
     _audit(db, request, p, "integration.credentials", name, details)
     db.commit()
-    return _card(db, name, k, db.get(ig.Integration, name))
+    return _card(db, name, k, ig.Integration.find(db, name))
 
 
 @router.put("/{name}/settings")

@@ -75,7 +75,7 @@ class Context:
         self.db, self.now = db, now
         self.who = Directory.load(db, now)
         self.matcher = Matcher.load(db)
-        st = db.get(ConnectorStatus, "fortigate")
+        st = ConnectorStatus.find(db, "fortigate")
         snap = ((st.detail or {}).get("snapshot") or {}) if st else {}
         self.sites: dict[str, str] = {}               # /24 of each IPsec peer -> tunnel name (partner or branch)
         for t in snap.get("ipsec") or []:

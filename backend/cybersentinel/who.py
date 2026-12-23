@@ -70,7 +70,7 @@ class Directory:
             d = e.details or {}
             for ip in {e.ip, *(d.get("ips") or [])}:
                 add(ip, e.name, d.get("last_user"), e.source)
-        st = db.get(ConnectorStatus, "fortigate")
+        st = ConnectorStatus.find(db, "fortigate")
         for v in (((st.detail or {}).get("snapshot") or {}).get("ssl_vpn") or []) if st else []:
             h = add(v.get("tunnel_ip"))
             if h is not None:
