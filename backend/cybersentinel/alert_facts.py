@@ -350,7 +350,7 @@ def earlier_decisions(db: Session, inc: Incident, limit: int = 5) -> list[dict]:
     rows = db.execute(select(Incident).where(
         Incident.dedup_key == inc.dedup_key, Incident.id != inc.id, Incident.closed_at.is_not(None),
         Incident.status.in_(("resolved", "false_positive"))).order_by(Incident.closed_at.desc()).limit(limit)
-    ).scalars().all()
+        .execution_options(populate_existing=True)).scalars().all()      # as stored now, not as remembered
     return [{"id": r.id, "closed_at": r.closed_at, "status": r.status,
              "decision": r.disposition or ("false_positive" if r.status == "false_positive" else None),
              "by": r.disposition_by, "reason": (r.resolution or "")[:300]} for r in rows]
