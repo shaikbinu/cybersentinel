@@ -1138,7 +1138,7 @@ describe("console", () => {
     render(<App />);
     const note = await screen.findByRole("note");
     expect(note).toHaveTextContent("These are the sources of Northwind.");
-    expect(note).toHaveTextContent("collection from its sources starts with a later update");
+    expect(note).toHaveTextContent("its other sources can be set up now and are collected after a later update");
   });
 
   it("changes the AD domain controllers with an authentication code and shows the firewall state", async () => {
