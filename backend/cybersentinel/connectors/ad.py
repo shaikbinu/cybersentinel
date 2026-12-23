@@ -541,7 +541,7 @@ def set_status(db: Session, *, error: str | None = None, detail: dict | None = N
     else:
         values["last_error"] = error[:500]
     stmt = insert(ConnectorStatus).values(**values)
-    db.execute(stmt.on_conflict_do_update(index_elements=["name"],
+    db.execute(stmt.on_conflict_do_update(index_elements=["name", "customer_id"],
                                           set_={k: v for k, v in values.items() if k != "name"}))
     db.commit()
 

@@ -229,7 +229,8 @@ def _checkpoint(db: Session, backfill: timedelta) -> datetime:
 def store_alerts(db: Session, rows: list[dict]) -> int:
     if not rows:
         return 0
-    res = db.execute(insert(Alert).values(rows).on_conflict_do_nothing(index_elements=["source", "external_id"])
+    res = db.execute(insert(Alert).values(rows)
+                     .on_conflict_do_nothing(index_elements=["source", "external_id", "customer_id"])
                      .returning(Alert.id))
     return len(res.all())
 
@@ -308,7 +309,8 @@ def _control(state: dict) -> bool:
         on = integrations.enabled(db, NAME)
         if not on and not state.get("off"):
             stmt = insert(ConnectorStatus).values(name=NAME, detail={"disabled": True})
-            db.execute(stmt.on_conflict_do_update(index_elements=["name"], set_={"detail": {"disabled": True}}))
+            db.execute(stmt.on_conflict_do_update(index_elements=["name", "customer_id"],
+                                                  set_={"detail": {"disabled": True}}))
             db.commit()
         state["off"] = not on
         return on
@@ -390,7 +392,8 @@ def pull_agents(db: Session, client: PinnedClient, user: str, password: str) -> 
                    "groups": _strs(a.get("group")), "last_seen": seen, "updated_at": now}
             stmt = insert(Endpoint).values(row)
             changes = {k: stmt.excluded[k] for k in row if k not in ("source", "external_id")}
-            db.execute(stmt.on_conflict_do_update(index_elements=["source", "external_id"], set_=changes))
+            db.execute(stmt.on_conflict_do_update(index_elements=["source", "external_id", "customer_id"],
+                                                  set_=changes))
             count += 1
         offset += len(items)
         if not items or offset >= body["data"].get("total_affected_items", 0):
@@ -409,7 +412,7 @@ def set_status(db: Session, *, error: str | None = None, detail: dict | None = N
     else:
         values["last_error"] = error[:500]
     stmt = insert(ConnectorStatus).values(**values)
-    db.execute(stmt.on_conflict_do_update(index_elements=["name"],
+    db.execute(stmt.on_conflict_do_update(index_elements=["name", "customer_id"],
                                           set_={k: v for k, v in values.items() if k != "name"}))
     db.commit()
 
