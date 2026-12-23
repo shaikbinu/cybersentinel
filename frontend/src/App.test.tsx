@@ -1127,6 +1127,20 @@ describe("console", () => {
     ]);
   });
 
+  it("says whose integrations the page shows when there are several clients", async () => {
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: ["dashboard.read", "connectors.manage"] } }),
+      "GET /api/v1/integrations": () => ({ status: 200, body: { integrations: [], templates: [],
+        scope: { view: "client", client: "Northwind", collecting: false } } }),
+      "GET /api/v1/integrations/egress": () => ({ status: 200, body: { max: 25, hosts: [] } }),
+    };
+    window.history.pushState({}, "", "/integrations");
+    render(<App />);
+    const note = await screen.findByRole("note");
+    expect(note).toHaveTextContent("These are the sources of Northwind.");
+    expect(note).toHaveTextContent("collection from its sources starts with a later update");
+  });
+
   it("changes the AD domain controllers with an authentication code and shows the firewall state", async () => {
     const puts: unknown[] = [];
     const F = { required: false, help: "", min: null, max: null, default: null, options: [], secret: false, vault: false };

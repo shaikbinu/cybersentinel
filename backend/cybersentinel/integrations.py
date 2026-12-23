@@ -16,7 +16,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AdAssessment, ConnectorStatus, EgressHost, FeedStatus, Integration, Lookup
+from .db import scope_of
+from .models import AdAssessment, ConnectorStatus, Customer, EgressHost, FeedStatus, Integration, Lookup
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,11 @@ class Kind:
     hosts: tuple[str, ...] = ()           # fixed internet destinations (egress approval on the server)
     lookup_kinds: tuple[str, ...] = ()    # indicator kinds this service can look up
     feed: bool = False                    # can import indicators on a schedule
+
+    @property
+    def shared(self) -> bool:
+        """One for all customers (SHARED below); every other kind belongs to one customer."""
+        return self.name in SHARED
 
 
 def _interval(default: int, help: str = "") -> Field:
@@ -542,6 +548,11 @@ CATALOGUE: tuple[Kind, ...] = (
 )
 BY_NAME = {k.name: k for k in CATALOGUE}
 
+# Services the platform runs once for every customer: the MISP on this server, public feeds, and reputation lookups
+# with the platform's own API keys. Everything else is one customer's own source. Migration 0035 marks their rows.
+SHARED = frozenset({"misp", "indicator_feeds", "public_feeds", "virustotal", "otx", "abuseipdb", "abusech", "feed",
+                    "advisory_feed"})
+
 
 # Built-in integrations with their own connector container and their own proxy allowlist (only their hosts)
 OWN_EGRESS = ("sentinelone", "m365")
@@ -577,11 +588,22 @@ def added(db: Session, template: str | None = None) -> list[Integration]:
 def row(db: Session, name: str) -> Integration:
     r = Integration.find(db, name)
     if r is None:
-        r = Integration(name=name, enabled=True, settings={}, secret_fields=[], updated_at=datetime.now(UTC),
-                        updated_by="system")
+        r = Integration(name=name, shared=name in SHARED, enabled=True, settings={}, secret_fields=[],
+                        updated_at=datetime.now(UTC), updated_by="system")
         db.add(r)
         db.flush()
     return r
+
+
+def vault_path(db: Session, name: str) -> str:
+    """Where an integration's credentials live in OpenBao. The first customer's and the shared services' stay at
+    connectors/<name>, where they were before there were customers; every other customer has its own branch."""
+    cid = scope_of(db)
+    k = kind_of(db, name)
+    if cid is None or (k is not None and k.shared):
+        return f"connectors/{name}"
+    first = db.execute(select(func.min(Customer.id))).scalar_one()
+    return f"connectors/{name}" if cid == first else f"customers/{cid}/connectors/{name}"
 
 
 def enabled(db: Session, name: str) -> bool:
