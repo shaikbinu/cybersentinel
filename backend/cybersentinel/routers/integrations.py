@@ -14,7 +14,7 @@ import urllib.parse
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import audit, rbac
@@ -22,7 +22,7 @@ from .. import integrations as ig
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
-from ..models import EgressHost, FeedItem, Indicator, User
+from ..models import Customer, EgressHost, FeedItem, Indicator, User
 from ..schemas import EgressApproveIn, IntegrationCreateIn, IntegrationSwitchIn, IntegrationValuesIn
 from ..security import decrypt_totp_secret, verify_totp
 from ..vault import VaultError, delete_kv, write_kv
@@ -94,10 +94,39 @@ def _lan_firewall(db: Session, name: str) -> dict:
             "in_sync": sorted(lan.configured(db, name)) == sorted(applied)}
 
 
-def _get(db: Session, name: str) -> tuple[ig.Kind, ig.Integration | None]:
+def _view(db: Session, p: Principal) -> str:
+    """Whose integrations this request works with. "all": there is one customer, so its own sources and the shared
+    services sit on one page, as before. With more customers it is "client" (the customer the request works for:
+    its own sources) or "platform" (provider staff who chose no customer: the services every customer shares)."""
+    active = select(func.count()).select_from(Customer).where(Customer.active.is_(True))
+    if db.execute(active).scalar_one() < 2:
+        return "all"
+    return "platform" if p.customer_id is None else "client"
+
+
+def _refused(view: str, k: ig.Kind) -> str | None:
+    """Why this kind of integration is not on the page in this view; None when it is."""
+    if view == "client" and k.shared:
+        return f"{k.label} is shared by all clients: choose All clients to change it"
+    if view == "platform" and not k.shared:
+        return f"{k.label} belongs to one client: choose the client first"
+    return None
+
+
+def _allow(db: Session, p: Principal, k: ig.Kind) -> None:
+    why = _refused(_view(db, p), k)
+    if why is None:
+        return
+    if p.user.org == rbac.CUSTOMER:      # a client's own staff never see the shared services
+        raise Problem(404, "Unknown integration")
+    raise Problem(409, why)
+
+
+def _get(db: Session, name: str, p: Principal) -> tuple[ig.Kind, ig.Integration | None]:
     k = ig.kind_of(db, name)
     if k is None:
         raise Problem(404, "Unknown integration")
+    _allow(db, p, k)
     return k, ig.Integration.find(db, name)
 
 
@@ -188,10 +217,17 @@ def _audit_egress(db: Session, request: Request, p: Principal, action: str, host
 
 @router.get("")
 def list_integrations(p: Principal = Depends(require(PERM)), db: Session = Depends(get_db)):
-    items = ig.instances(db)
+    view = _view(db, p)
+    items = [(n, k, r) for n, k, r in ig.instances(db) if _refused(view, k) is None]
     taken = {k.name for _, k, _ in items}
+    client = db.get(Customer, p.customer_id) if view == "client" else None
+    first = db.execute(select(func.min(Customer.id))).scalar_one()
     return {"integrations": [_card(db, n, k, r) for n, k, r in items],
-            "templates": [_template(k, taken) for k in ig.CATALOGUE if k.addable or not k.available]}
+            "templates": [_template(k, taken) for k in ig.CATALOGUE
+                          if (k.addable or not k.available) and _refused(view, k) is None],
+            # collecting: the collectors read the first customer's sources only, until they run once per customer
+            "scope": {"view": view, "client": client.name if client else None,
+                      "collecting": view != "client" or p.customer_id == first}}
 
 
 def _url(value: str) -> str:
@@ -426,7 +462,7 @@ def _fresh_mfa(db: Session, request: Request, p: Principal, code: str | None, na
 
 def _store_secret(db: Session, name: str, values: dict, by: str) -> None:
     try:
-        stored = write_kv(f"connectors/{name}", values)
+        stored = write_kv(ig.vault_path(db, name), values)
     except VaultError as e:
         raise Problem(503, f"Could not store the credentials in OpenBao: {e}") from None
     r = ig.row(db, name)
@@ -460,6 +496,7 @@ def add_integration(body: IntegrationCreateIn, request: Request, p: Principal = 
         raise Problem(409, f"{k.label} is not available yet")
     if not k.addable:
         raise Problem(409, f"{k.label} is built in")
+    _allow(db, p, k)
     if k.multiple:
         n = 1 + max([int(m.group(1)) for r in ig.added(db, k.name)
                      if (m := re.fullmatch(rf"{k.name}-(\d+)", r.name))], default=0)
@@ -475,7 +512,7 @@ def add_integration(body: IntegrationCreateIn, request: Request, p: Principal = 
         raise Problem(400, f"Required: {', '.join(missing)}")
     settings.update(_webhook_host(k, creds))
     now = datetime.now(UTC)
-    r = ig.Integration(name=name, template=k.name, label=_label(body.label, k.label), enabled=True,
+    r = ig.Integration(name=name, template=k.name, shared=k.shared, label=_label(body.label, k.label), enabled=True,
                        settings=settings, secret_fields=[], created_at=now, created_by=p.user.username,
                        updated_at=now, updated_by=p.user.username, test_requested_at=now,
                        test_requested_by=p.user.username)
@@ -496,12 +533,12 @@ def remove_integration(name: str, request: Request, p: Principal = Depends(requi
                        db: Session = Depends(get_db)):
     """Remove an added integration: its stored credentials (all versions) and the indicators it imported.
     Lookup results already shown in incidents stay. Built-in integrations can only be switched off."""
-    k, r = _get(db, name)
+    k, r = _get(db, name, p)
     if not k.addable or r is None:
         raise Problem(409, f"{k.label} is built in; switch it off instead")
     if r.secret_fields:
         try:
-            delete_kv(f"connectors/{name}")
+            delete_kv(ig.vault_path(db, name))
         except VaultError as e:
             raise Problem(503, f"Could not remove the credentials from OpenBao: {e}") from None
     removed = db.execute(delete(Indicator).where(Indicator.source == name)).rowcount
@@ -517,7 +554,7 @@ def remove_integration(name: str, request: Request, p: Principal = Depends(requi
 @router.put("/{name}/enabled")
 def switch(name: str, body: IntegrationSwitchIn, request: Request, p: Principal = Depends(require(PERM)),
            db: Session = Depends(get_db)):
-    k, _ = _get(db, name)
+    k, _ = _get(db, name, p)
     if not k.available:
         raise Problem(409, f"{k.label} is not available yet")
     r = ig.row(db, name)
@@ -531,8 +568,8 @@ def switch(name: str, body: IntegrationSwitchIn, request: Request, p: Principal 
 @router.put("/{name}/credentials")
 def set_credentials(name: str, body: IntegrationValuesIn, request: Request, p: Principal = Depends(require(PERM)),
                     db: Session = Depends(get_db)):
-    """Store credential and account fields in OpenBao (kv/connectors/<name>); blank fields keep their value."""
-    k, _ = _get(db, name)
+    """Store credential and account fields in OpenBao (ig.vault_path); blank fields keep their value."""
+    k, _ = _get(db, name, p)
     if not k.available or not any(f.in_vault for f in k.fields):
         raise Problem(409, f"{k.label} has no credentials to set here")
     values = _validate(k, {key: v for key, v in body.values.items() if str(v).strip()}, vault=True)
@@ -554,7 +591,7 @@ def set_credentials(name: str, body: IntegrationValuesIn, request: Request, p: P
 @router.put("/{name}/settings")
 def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Principal = Depends(require(PERM)),
                  db: Session = Depends(get_db)):
-    k, _ = _get(db, name)
+    k, _ = _get(db, name, p)
     values = dict(body.values)
     label = values.pop("label", None)
     if label is not None and not k.addable:
@@ -600,7 +637,7 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
 
 @router.post("/{name}/test", status_code=202)
 def test(name: str, request: Request, p: Principal = Depends(require(PERM)), db: Session = Depends(get_db)):
-    k, _ = _get(db, name)
+    k, _ = _get(db, name, p)
     if not k.available:
         raise Problem(409, f"{k.label} is not available yet")
     r = ig.row(db, name)
@@ -615,12 +652,12 @@ def trust_certificates(name: str, request: Request, p: Principal = Depends(requi
                        db: Session = Depends(get_db)):
     """Pin the certificates the last connection test saw (Wazuh, domain controllers). The administrator compares
     them first."""
-    k, r = _get(db, name)
+    k, r = _get(db, name, p)
     presented = ((r.test_result or {}).get("presented") or {}) if r else {}
     if not presented:
         raise Problem(409, "Run a connection test first: it shows the certificates to trust")
     try:
-        write_kv(f"connectors/{name}", presented)
+        write_kv(ig.vault_path(db, name), presented)
     except VaultError as e:
         raise Problem(503, f"Could not store the certificates in OpenBao: {e}") from None
     now = datetime.now(UTC)
