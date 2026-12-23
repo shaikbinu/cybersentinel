@@ -71,6 +71,7 @@ ok "stored kv/connectors/wazuh in OpenBao"
 
 b policy write cs-wazuh - >/dev/null <<'HCL'
 path "kv/data/connectors/wazuh" { capabilities = ["read"] }
+path "kv/data/customers/+/connectors/wazuh" { capabilities = ["read"] }
 HCL
 bn write auth/approle/role/cs-wazuh token_policies=cs-wazuh token_ttl=10m token_max_ttl=30m \
   secret_id_ttl=0 secret_id_bound_cidrs="$CS_NET_DATA" token_bound_cidrs="$CS_NET_DATA" >/dev/null
