@@ -1,4 +1,5 @@
-"""Incidents: list, detail, triage (status, assignee, resolution) and notes. Every change is audited."""
+"""Incidents: list, detail, triage (status, assignee, the analyst's decision and its reason) and notes. The detail
+shows what every alert actually recorded and why its rule fired. Every change is audited."""
 
 from datetime import UTC, datetime
 from typing import Literal
@@ -7,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import ai_risk, audit, escalation, incidents, investigation, playbooks, rulebook
+from .. import ai_risk, alert_facts, audit, escalation, incidents, investigation, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -108,6 +109,7 @@ def accept_ai_proposal(iid: int, request: Request, p: Principal = Depends(requir
     who = p.user.username
     if kind in ai_risk.CLOSE:
         inc.status, inc.closed_at = ai_risk.CLOSE[kind], now
+        inc.disposition, inc.disposition_by = ai_risk.CLOSE_DECISION[kind], who
         inc.resolution = f"{reason or 'Closed on the AI proposal'} (AI proposal accepted by {who})"[:1000]
         text = f"Status: {before} → {inc.status}. {inc.resolution}"
     else:   # escalate
@@ -214,7 +216,11 @@ def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db
         "facts": _facts(list(alerts)),
         "alerts": [{"id": a.id, "ts": a.ts, "severity": a.severity, "level": a.level, "rule_id": a.rule_id,
                     "rule": a.rule_description, "agent": a.agent_name, "src_ip": a.src_ip, "mitre": a.mitre_ids,
-                    "tactics": a.mitre_tactics, "location": a.location} for a in alerts],
+                    "tactics": a.mitre_tactics, "location": a.location, "source": a.source,
+                    "detail": alert_facts.describe(a)} for a in alerts],
+        "earlier": alert_facts.earlier_decisions(db, inc),
+        "decisions": [{"key": k, "label": label, "meaning": meaning}
+                      for k, (_, label, meaning) in alert_facts.DISPOSITIONS.items()],
         "notes": [{"id": n.id, "ts": n.ts, "author": n.author, "kind": n.kind, "text": n.text} for n in notes],
     }
 
@@ -242,9 +248,21 @@ def update_incident(iid: int, body: IncidentPatch, request: Request,
             db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="assign", ts=now,
                                 text=f"Assigned to {who}" if who else "Unassigned"))
             inc.assignee = who
-    if body.status and body.status != inc.status:
+    resolution = (body.resolution or "").strip()
+    if body.disposition and body.disposition != inc.disposition:
+        # the analyst's decision closes the incident: what it was, and why they say so
+        status, label, _ = alert_facts.DISPOSITIONS[body.disposition]
+        if len(resolution) < 5:
+            raise Problem(400, "Say why you decided this (at least 5 characters)")
+        changes["decision"] = [inc.disposition, body.disposition]
+        if status != inc.status:
+            changes["status"] = [inc.status, status]
+        db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="status", ts=now,
+                            text=f"Decision: {label}. {resolution}"[:4000]))
+        inc.status, inc.resolution, inc.closed_at = status, resolution, inc.closed_at or now
+        inc.disposition, inc.disposition_by = body.disposition, p.user.username
+    elif not body.disposition and body.status and body.status != inc.status:
         closing = body.status in incidents.CLOSED
-        resolution = (body.resolution or "").strip()
         if closing and len(resolution) < 5:
             raise Problem(400, "Say how the incident was resolved (at least 5 characters)")
         changes["status"] = [inc.status, body.status]
@@ -252,6 +270,9 @@ def update_incident(iid: int, body: IncidentPatch, request: Request,
         db.add(IncidentNote(incident_id=iid, author=p.user.username, kind="status", ts=now, text=text[:4000]))
         inc.status = body.status
         inc.closed_at = now if closing else None
+        # closing as a false positive is itself a decision; reopening withdraws the decision
+        fp = body.status == "false_positive"
+        inc.disposition, inc.disposition_by = ("false_positive", p.user.username) if fp else (None, None)
         if closing:
             inc.resolution = resolution
     if changes:
