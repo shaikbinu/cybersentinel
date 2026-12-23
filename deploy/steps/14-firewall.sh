@@ -45,7 +45,19 @@ ndr_elements=$(lan_elements ndr_targets 1)
 pan_elements=$(lan_elements pan_targets 2)
 veeam_elements=$(lan_elements veeam_targets 1)
 
+# Wazuh connector: the Wazuh fixed at deployment, plus the Wazuh servers of clients that have their own, set on the
+# Integrations page. The addresses live in the set "wazuh_ips"; cs-firewall-sync keeps it and never removes the
+# deployment address (wazuh-base.txt). The clients' addresses last applied are in wazuh-ips.txt (private IPv4, at
+# most 4, re-validated here).
 install -d /etc/cybersentinel
+echo "$CS_WAZUH_IP" > /etc/cybersentinel/wazuh-base.txt
+wazuh_elements=$CS_WAZUH_IP
+if [[ -f /etc/cybersentinel/wazuh-ips.txt ]]; then
+  wz_list=$(valid_dc_list < /etc/cybersentinel/wazuh-ips.txt) || { warn "wazuh-ips.txt invalid; only the deployment Wazuh is allowed"; wz_list=""; }
+  wz_list=$(grep -vxF "$CS_WAZUH_IP" <<<"$wz_list" || true)
+  if [[ -n $wz_list ]]; then wazuh_elements="$wazuh_elements, $(paste -sd, - <<<"$wz_list")"; fi
+fi
+
 cat > /etc/cybersentinel/cs-guard.nft <<NFT
 # Managed by deploy/steps/14-firewall.sh - do not edit by hand.
 table inet cs_guard
@@ -54,6 +66,10 @@ table inet cs_guard {
   set ad_dcs {
     type ipv4_addr
     $ad_elements
+  }
+  set wazuh_ips {
+    type ipv4_addr
+    elements = { $wazuh_elements }
   }
   set fgt_targets {
     type ipv4_addr . inet_service
@@ -83,8 +99,8 @@ table inet cs_guard {
     # Any other published port from the LAN is refused
     iifname "$CS_LAN_IF" ct state new ct status dnat ct original proto-dst != { 80, 443, 8443, 6514, 514 } counter drop
     # Egress: only the Squid proxy may leave the edge network for the outside world, plus the Wazuh
-    # connector, which may reach only the Wazuh indexer (9200) and manager API (55000)
-    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP ip daddr != $CS_WAZUH_IP ct state new counter drop
+    # connector, which may reach only the Wazuh servers in @wazuh_ips: indexer (9200) and manager API (55000)
+    iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP ip daddr != @wazuh_ips ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP tcp dport != { 9200, 55000 } ct state new counter drop
     iifname "cs-edge" oifname "$CS_LAN_IF" ip saddr $CS_WAZUH_CONN_IP meta l4proto != tcp ct state new counter drop
     # The AD collector: only the domain controllers in @ad_dcs, TCP 389 and 636
