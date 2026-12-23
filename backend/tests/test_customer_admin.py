@@ -7,7 +7,7 @@ from sqlalchemy import text
 from cybersentinel.db import set_scope
 from cybersentinel.models import AuditLog, Incident
 
-from .conftest import H, PASSWORD, first_customer, make_customer, make_user
+from .conftest import PASSWORD, H, first_customer, make_customer, make_user
 
 CUSTOMERS = "/api/v1/admin/customers"
 ME = "/api/v1/auth/me"
