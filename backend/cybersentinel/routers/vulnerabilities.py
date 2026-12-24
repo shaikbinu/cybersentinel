@@ -37,7 +37,7 @@ def _hosts(db: Session) -> list[dict]:
 
 @router.get("/summary")
 def summary(p: Principal = Depends(require(PERM)), db: Session = Depends(get_db)):
-    st = db.get(FeedStatus, vulns.SOURCE)
+    st = FeedStatus.find(db, vulns.SOURCE)
     cves = vulns.by_cve(db)
     hosts = _hosts(db)
     scanned = {h["host"].split(".")[0].lower() for h in hosts}

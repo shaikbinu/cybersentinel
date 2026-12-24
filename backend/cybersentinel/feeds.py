@@ -212,15 +212,19 @@ def store(db: Session, source: str, items: Iterable[dict]) -> int:
     return n
 
 
-def _status(db: Session, source: str, *, success: bool, count: int = 0, error: str | None = None) -> None:
+def _status(db: Session, source: str, *, success: bool, count: int = 0, error: str | None = None,
+            customer: int | None = None) -> None:
+    """Record a run of one source. The row belongs to the session's customer; a platform session writes the
+    platform's row (a shared feed) unless it names the customer whose source this is."""
     now = datetime.now(UTC)
     values: dict[str, Any] = {"source": source, "last_attempt": now}
     if success:
         values.update(last_success=now, last_error=None, items_total=count)
     else:
         values.update(last_error=clean(error, 500))
-    stmt = insert(FeedStatus).values(**values)
-    db.execute(stmt.on_conflict_do_update(index_elements=["source"],
+    key = {"customer_id": customer} if customer is not None else {}
+    stmt = insert(FeedStatus).values(**values, **key)
+    db.execute(stmt.on_conflict_do_update(index_elements=["source", "customer_id"],
                                           set_={k: v for k, v in values.items() if k != "source"}))
 
 
@@ -337,6 +341,7 @@ def main(argv: list[str]) -> int:
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
     from . import integrations, notify, platform_health, sources
     last: dict[str, float] = {}      # monotonic time of each integration's last fetch (failed ones retry sooner)
+    added: dict[int | None, dict[str, float]] = {}   # the same for added integrations, per customer (None: shared)
     last_auto = 0.0
     while True:
         try:
@@ -350,7 +355,7 @@ def main(argv: list[str]) -> int:
                 ok = all(v.startswith("ok") for v in result.values())
                 # After a failure (for example the proxy restarting during a deploy) try again in 5 minutes.
                 last[group] = now if ok else now - interval + min(interval, RETRY_SECONDS)
-        _added_round(last)
+        _added_round(added)
         if time.monotonic() - last_auto >= 60:
             last_auto = time.monotonic()
             _safe(lambda db: sources.auto_lookups(db), "automatic lookups")
@@ -386,14 +391,26 @@ def _safe(fn, what: str):
             return None
 
 
-def _added_round(last: dict[str, float]) -> None:
-    """Integrations added on the page: tests, waiting lookups and scheduled imports."""
-    from . import sources
-    _safe(sources.answer_tests, "tests of added integrations")
+def _added_round(last: dict[int | None, dict[str, float]]) -> None:
+    """Integrations added on the page: tests, waiting lookups and scheduled imports. First the services every
+    customer shares (reputation lookups, feeds by URL), once, for the whole platform. Then each customer's own
+    sources (breach checks, email DNS, attack surface, cloud accounts), with that customer's settings and
+    credentials, stored as that customer's data. One customer's failure does not stop the next."""
+    from . import integrations, sources
+    from .db import customer_scope
+    _added_turn(last.setdefault(None, {}), True, "shared")
     _safe(sources.process_lookups, "indicator lookups")
+    for cid in _safe(integrations.customer_ids, "customer list") or []:
+        with customer_scope(cid):
+            _added_turn(last.setdefault(cid, {}), False, f"customer {cid}")
+
+
+def _added_turn(last: dict[str, float], shared: bool, who: str) -> None:
+    from . import sources
+    _safe(lambda db: sources.answer_tests(db, shared), f"tests of added integrations ({who})")
     now = time.monotonic()
-    for name in _safe(lambda db: sources.feeds_due(db, last, now), "feed schedule") or []:
-        ok = _safe(lambda db, n=name: sources.run_feed(db, n), f"feed {name}")
+    for name in _safe(lambda db: sources.feeds_due(db, last, now, shared), f"feed schedule ({who})") or []:
+        ok = _safe(lambda db, n=name: sources.run_feed(db, n), f"feed {name} ({who})")
         interval = _safe(lambda db, n=name: sources.interval(db, n), "feed interval") or RETRY_SECONDS
         last[name] = now if ok else now - interval + min(interval, RETRY_SECONDS)   # retry a failure in 5 minutes
 

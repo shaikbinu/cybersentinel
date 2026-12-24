@@ -1131,14 +1131,14 @@ describe("console", () => {
     routes = {
       "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: ["dashboard.read", "connectors.manage"] } }),
       "GET /api/v1/integrations": () => ({ status: 200, body: { integrations: [], templates: [],
-        scope: { view: "client", client: "Northwind", collecting: false } } }),
+        scope: { view: "client", client: "Northwind", collecting: true } } }),
       "GET /api/v1/integrations/egress": () => ({ status: 200, body: { max: 25, hosts: [] } }),
     };
     window.history.pushState({}, "", "/integrations");
     render(<App />);
     const note = await screen.findByRole("note");
     expect(note).toHaveTextContent("These are the sources of Northwind.");
-    expect(note).toHaveTextContent("its other sources can be set up now and are collected after a later update");
+    expect(note).toHaveTextContent("check this client's own domains and accounts only");
   });
 
   it("changes the AD domain controllers with an authentication code and shows the firewall state", async () => {

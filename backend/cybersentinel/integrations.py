@@ -780,7 +780,7 @@ def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, looku
 def status(db: Session, kind: Kind, name: str | None = None) -> dict:
     name = name or kind.name
     if kind.addable:
-        f = db.get(FeedStatus, name)
+        f = FeedStatus.find(db, name)
         day = datetime.now(UTC) - timedelta(days=1)
         used = db.execute(select(func.count()).select_from(Lookup).where(
             Lookup.provider == name, Lookup.done_at >= day, Lookup.status.in_(("ok", "error")))).scalar_one()

@@ -52,7 +52,7 @@ def test_each_customer_has_its_own_sources_and_the_shared_services_are_apart(cli
 
     assert client.post(SCOPE, headers=H, json={"customer_id": b}).status_code == 200
     page = client.get(PAGE).json()                      # the second customer: its own sources only
-    assert page["scope"] == {"view": "client", "client": "Second customer", "collecting": False}
+    assert page["scope"] == {"view": "client", "client": "Second customer", "collecting": True}
     assert "wazuh" in _names(page) and "misp" not in _names(page)
     assert "virustotal" not in {t["name"] for t in page["templates"]}
     r = client.put(f"{PAGE}/misp/enabled", headers=H, json={"enabled": False})
