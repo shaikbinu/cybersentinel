@@ -165,25 +165,27 @@ def test_each_customer_gets_its_own_briefing_and_its_use_is_counted(client, logi
     assert all(u["prompt_tokens"] > 0 and u["completion_tokens"] > 0 for u in usage)
 
 
-def test_a_runbook_draft_is_written_from_one_customers_cases_and_is_its_own(db, rag):  # noqa: F811
+def test_each_customer_gets_its_own_runbook_draft_for_the_same_pattern(db, rag):  # noqa: F811
     a, b = first_customer(db), make_customer(db)
-    for n in range(2):                                      # not enough on their own, and never added to b's
-        _closed(db, a, "Rootkit detected at alphasite", f"Reimaged, case {n}", key=f"high_level:510:web-0{n}")
-    theirs = [_closed(db, b, "Rootkit detected at betasite", f"Reimaged, case {n}", key=f"high_level:510:db-0{n}")
-              for n in range(3)]
+    cases = {c: [_closed(db, c, f"Rootkit detected at {site}", f"Reimaged, case {n}", key=f"high_level:510:{site}-0{n}")
+                 for n in range(3)] for c, site in ((a, "alphasite"), (b, "betasite"))}
     rag.answer = RUNBOOK
-    doc_id = ai_worker.draft_round(force=True)
-    doc = db.get(KnowledgeDoc, doc_id)
-    assert doc.customer_id == b and doc.status == "draft" and sorted(doc.source_incidents) == theirs
-    sent = rag.calls[0]["messages"][1]["content"]
-    assert "betasite" in sent and "alphasite" not in sent
-    assert db.query(AiRequest).one().customer_id == b
+    drafted = {ai_worker.draft_round(force=True), ai_worker.draft_round(force=True)}
+    assert ai_worker.draft_round(force=True) is None        # one draft per pattern and customer
+    docs = {d.customer_id: d for d in db.query(KnowledgeDoc).all()}
+    assert set(docs) == {a, b} and {d.id for d in docs.values()} == drafted
+    for c in (a, b):
+        assert docs[c].status == "draft" and docs[c].pattern == "high_level:510"
+        assert sorted(docs[c].source_incidents) == cases[c]
+    for call in rag.calls:                                  # each prompt holds one customer's cases only
+        sent = call["messages"][1]["content"]
+        assert ("alphasite" in sent) != ("betasite" in sent)
+    owners = db.execute(text("SELECT customer_id FROM core.ai_requests ORDER BY customer_id")).scalars().all()
+    assert owners == [a, b]
     db.expunge_all()
     set_scope(db, a)
-    assert db.query(KnowledgeDoc).count() == 0              # the other customer does not see it
+    assert db.query(KnowledgeDoc).one().customer_id == a    # the other customer's draft is not visible
     set_scope(db, None)
-    assert ai_worker.draft_round(force=True) is None        # one draft per pattern and customer
-
 
 def test_a_shared_runbook_is_read_by_every_customer_and_changed_by_none(db):
     a = first_customer(db)
