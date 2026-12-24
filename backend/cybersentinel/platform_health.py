@@ -126,8 +126,10 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
     stale_sources = set()
     # A platform session sees every customer's sources: with more than one customer each problem says whose it is.
     names = _customer_names(db) if scope_of(db) is None else {}
-    for row in db.execute(select(ConnectorStatus).where(ConnectorStatus.name.in_(list(CONNECTORS)))
-                          .order_by(ConnectorStatus.customer_id, ConnectorStatus.name)).scalars():
+    # Columns, not objects: two customers' rows of the same name would be handed out as one object.
+    cs = ConnectorStatus
+    for row in db.execute(select(cs.name, cs.customer_id, cs.last_success, cs.last_error, cs.detail)
+                          .where(cs.name.in_(list(CONNECTORS))).order_by(cs.customer_id, cs.name)).all():
         integ = db.execute(select(Integration).where(
             Integration.name == row.name, Integration.customer_id == row.customer_id)
             .execution_options(populate_existing=True)).scalar_one_or_none()
