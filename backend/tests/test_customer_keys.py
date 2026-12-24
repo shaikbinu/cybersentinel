@@ -47,7 +47,7 @@ def test_every_natural_key_on_a_customer_owned_table_includes_the_customer(db):
     assert with_customer == {"events.alerts", "events.m365_signin_seen", "events.exposed_accounts",
                              "events.darkweb_records", "assets.endpoints", "assets.ad_computers",
                              "assets.vulnerabilities", "core.connector_status", "core.integrations",
-                             "intel.feed_status"}
+                             "intel.feed_status", "core.settings"}
 
 
 def test_two_customers_keep_their_own_row_under_the_same_key(db):
