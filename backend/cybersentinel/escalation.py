@@ -6,6 +6,10 @@ incident is escalated once, and a second time at twice the timer: a timeline not
 notification channels (notify.py). Escalation never changes the status, severity or owner, and never closes anything.
 Incidents handled automatically (expected / false positive) are not escalated. The policy is kept in core.settings and
 changed on the Incidents page (detections.manage, audited). The cs-intel worker runs the timers every minute.
+
+Each customer can have its own policy: saved while working for one customer it is that customer's, saved while working
+for all customers it is the platform's, which every customer without its own follows. The worker runs the timers for
+one customer at a time, so the note and the audit record of an escalation belong to the incident's customer.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -26,26 +30,19 @@ WINDOW = timedelta(hours=24)     # a timer that ran out longer ago than this is 
 
 def policy(db: Session) -> dict:
     """The current policy: {"enabled": bool, "minutes": {severity: minutes, 0 = no timer}}."""
-    row = db.get(Setting, KEY)
-    value = row.value if row is not None and isinstance(row.value, dict) else {}
+    value, updated_at = Setting.read(db, KEY)
     minutes = dict(DEFAULT_MINUTES)
     for s, m in (value.get("minutes") or {}).items():
         if s in minutes and isinstance(m, int) and 0 <= m <= MAX_MINUTES:
             minutes[s] = m
-    return {"enabled": bool(value.get("enabled", True)), "minutes": minutes,
-            "updated_at": row.updated_at if row is not None else None}
+    return {"enabled": bool(value.get("enabled", True)), "minutes": minutes, "updated_at": updated_at}
 
 
 def save(db: Session, enabled: bool, minutes: dict[str, int], user_id) -> tuple[dict, dict]:
     """Store a new policy; returns (old, new) without the timestamps. The caller audits and commits."""
     old = policy(db)
     new = {"enabled": bool(enabled), "minutes": {s: int(minutes.get(s, 0)) for s in SEVERITIES}}
-    row = db.get(Setting, KEY)
-    if row is None:
-        row = Setting(key=KEY, value=new, updated_by=user_id, updated_at=datetime.now(UTC))
-        db.add(row)
-    else:
-        row.value, row.updated_by, row.updated_at = new, user_id, datetime.now(UTC)
+    Setting.write(db, KEY, new, user_id)
     return {"enabled": old["enabled"], "minutes": old["minutes"]}, new
 
 

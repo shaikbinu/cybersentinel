@@ -4,9 +4,9 @@ from sqlalchemy import text
 
 from .conftest import first_customer
 
-# Shared by every customer: people, roles and sessions, platform settings, the egress allow list.
-PLATFORM = {"users", "user_roles", "roles", "permissions", "role_permissions", "sessions", "settings",
-            "egress_hosts", "customers"}
+# Shared by every customer: people, roles and sessions, the egress allow list.
+PLATFORM = {"users", "user_roles", "roles", "permissions", "role_permissions", "sessions", "egress_hosts",
+            "customers"}
 
 TABLES = """
     SELECT n.nspname, c.relname,
@@ -21,8 +21,9 @@ TABLES = """
 
 
 # Reference data in the intel schema is shared. The exception is the last-run status of a source: a shared feed's
-# row has no customer and everybody reads it, a customer's own source's row is that customer's alone.
-MIXED = {("intel", "feed_status")}
+# row has no customer and everybody reads it, a customer's own source's row is that customer's alone. A setting
+# works the same way: the platform's value is the default for everybody, a customer's own value is its alone.
+MIXED = {("intel", "feed_status"), ("core", "settings")}
 
 
 def _owned(schema: str, table: str) -> bool:

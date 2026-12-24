@@ -15,6 +15,9 @@ The API computes the problems live for the console (Overview banner, Platform he
 worker is down. The cs-intel worker runs run() every minute and posts new problems and recoveries to Microsoft Teams
 channels that have "Post platform problems" on. While OpenBao is sealed the Teams webhook URL (kept in OpenBao) cannot
 be read either: that message goes out as soon as it can, with how long the problem lasted.
+
+The worker does this for one customer at a time: that customer's sources and agents (and OpenBao, which every
+customer depends on), posted to that customer's own channels, with what was already announced remembered per customer.
 """
 
 import logging
@@ -24,7 +27,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import vault
-from .models import ConnectorStatus, Endpoint, Integration, Setting
+from .db import scope_of
+from .models import ConnectorStatus, Customer, Endpoint, Integration, Setting
 
 log = logging.getLogger("cybersentinel.platform_health")
 
@@ -58,6 +62,10 @@ def _age(delta: timedelta) -> str:
     if minutes < 48 * 60:
         return f"{minutes // 60} h"
     return f"{minutes // (24 * 60)} days"
+
+
+def _customer_names(db: Session) -> dict[int, str]:
+    return {i: n for i, n in db.execute(select(Customer.id, Customer.name).where(Customer.active.is_(True))).all()}
 
 
 def _problem(key: str, severity: str, title: str, detail: str, since: datetime | None) -> dict:
@@ -116,10 +124,19 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
                             f"Unseal progress {v['progress']} of {v['threshold']}. Three key custodians unseal it on "
                             "the Platform health page or with deploy step 18, unseal.", None))
     stale_sources = set()
-    for row in db.execute(select(ConnectorStatus).where(ConnectorStatus.name.in_(list(CONNECTORS)))).scalars():
-        integ = Integration.find(db, row.name)
+    # A platform session sees every customer's sources: with more than one customer each problem says whose it is.
+    names = _customer_names(db) if scope_of(db) is None else {}
+    # Columns, not objects: two customers' rows of the same name would be handed out as one object.
+    cs = ConnectorStatus
+    for row in db.execute(select(cs.name, cs.customer_id, cs.last_success, cs.last_error, cs.detail)
+                          .where(cs.name.in_(list(CONNECTORS))).order_by(cs.customer_id, cs.name)).all():
+        integ = db.execute(select(Integration).where(
+            Integration.name == row.name, Integration.customer_id == row.customer_id)
+            .execution_options(populate_existing=True)).scalar_one_or_none()
         if integ is not None and not integ.enabled:
             continue
+        who = f"{names[row.customer_id]}: " if len(names) > 1 and row.customer_id in names else ""
+        tag = f"@{row.customer_id}" if who else ""
         limit = DEFAULT_STALE
         if row.name == "active_directory":   # assessed every interval_hours (default 24), plus a margin for the run
             try:
@@ -132,7 +149,7 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
             quiet = (_wazuh_quiet(row, now) if row.name == "wazuh"
                      else _ndr_quiet(row, now) if row.name == "clear_ndr" else None)
             if quiet:
-                out.append(quiet)
+                out.append(dict(quiet, key=quiet["key"] + tag, title=who + quiet["title"]))
             continue
         stale_sources.add(row.name)
         label = CONNECTORS[row.name]
@@ -140,7 +157,7 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
         why = (row.last_error or "no error reported")[:300]
         if sealed or not v["reachable"]:
             why += ". Most likely because OpenBao is " + ("sealed" if sealed else "not reachable")
-        out.append(_problem(f"source:{row.name}", "high", title, why, last))
+        out.append(_problem(f"source:{row.name}{tag}", "high", who + title, why, last))
     silent = db.execute(select(Endpoint.source, Endpoint.name, Endpoint.last_seen).where(
         Endpoint.source.in_([s for s in AGENT_SOURCES if s not in stale_sources]),
         Endpoint.last_seen < now - AGENT_SILENT, Endpoint.last_seen >= now - AGENT_RETIRED)
@@ -157,16 +174,11 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
 # --- messages to Teams (cs-intel worker) ------------------------------------------------------------------------
 
 def _state(db: Session) -> dict:
-    row = db.get(Setting, KEY)
-    return dict(row.value) if row is not None and isinstance(row.value, dict) else {}
+    return Setting.read(db, KEY)[0]
 
 
 def _save(db: Session, value: dict) -> None:
-    row = db.get(Setting, KEY)
-    if row is None:
-        db.add(Setting(key=KEY, value=value, updated_by=None, updated_at=datetime.now(UTC)))
-    else:
-        row.value, row.updated_at = value, datetime.now(UTC)
+    Setting.write(db, KEY, value)
 
 
 def run(db: Session, now: datetime | None = None, send=None) -> dict:

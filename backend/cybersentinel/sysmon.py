@@ -23,7 +23,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .models import Endpoint, Setting
@@ -55,13 +54,12 @@ def _windows_agents(db: Session, now: datetime) -> list[Endpoint]:
 
 
 def state(db: Session) -> dict:
-    row = db.get(Setting, KEY)
-    return dict(row.value) if row and isinstance(row.value, dict) else {}
+    return Setting.read(db, KEY)[0]
 
 
 def _save(db: Session, value: dict, now: datetime) -> None:
-    stmt = insert(Setting).values(key=KEY, value=value, updated_at=now)
-    db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": value, "updated_at": now}))
+    """The Wazuh connector checks one customer at a time: the result is that customer's own."""
+    Setting.write(db, KEY, value)
     db.commit()
 
 

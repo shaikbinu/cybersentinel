@@ -1,7 +1,7 @@
 """ORM models for the core and audit schemas (design section 18)."""
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     BigInteger,
@@ -18,7 +18,7 @@ from sqlalchemy import (
     func,
     select,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, REAL, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, REAL, UUID, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from .ids import uuid7
@@ -156,9 +156,34 @@ class Setting(Base):
     __table_args__ = {"schema": "core"}
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    # Empty: the platform's value, the default for every customer. Else that customer's own value; the database
+    # key is (key, customer_id), and a new row takes the session's customer. Two rows can share a key, so the rows
+    # are read and written with read() and write() below, never as objects.
+    customer_id: Mapped[int | None] = mapped_column(Integer, server_default=FetchedValue())
     value: Mapped[dict] = mapped_column(JSONB)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    @classmethod
+    def read(cls, db: Session, key: str) -> tuple[dict, datetime | None]:
+        """The value of one setting as this session sees it, and when it was saved ({} and None: never saved).
+        A session that works for one customer gets that customer's own value, else the platform's. A platform
+        session gets the platform's value, else the first customer's."""
+        from .db import scope_of
+        order = cls.customer_id.asc()
+        order = order.nulls_first() if scope_of(db) is None else order.nulls_last()
+        row = db.execute(select(cls.value, cls.updated_at).where(cls.key == key).order_by(order).limit(1)).first()
+        if row is None or not isinstance(row.value, dict):
+            return {}, None
+        return dict(row.value), row.updated_at
+
+    @classmethod
+    def write(cls, db: Session, key: str, value: dict, user_id: uuid.UUID | None = None) -> None:
+        """Save the session's own value: a customer's own row, or the platform's from a platform session. The
+        caller commits."""
+        changed = {"value": value, "updated_by": user_id, "updated_at": datetime.now(UTC)}
+        stmt = insert(cls).values(key=key, **changed)
+        db.execute(stmt.on_conflict_do_update(index_elements=["key", "customer_id"], set_=changed))
 
 
 class AuditLog(Base):
