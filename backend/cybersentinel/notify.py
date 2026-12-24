@@ -55,6 +55,13 @@ def channels(db: Session) -> list[Integration]:
     return [r for r in ig.added(db, TEMPLATE) if r.enabled]
 
 
+def _channel_status(db: Session, name: str, **result) -> None:
+    """A channel's status belongs to the customer the channel belongs to, also when this round works for the
+    whole platform."""
+    r = Integration.find(db, name)
+    _status(db, name, customer=r.customer_id if r is not None else None, **result)
+
+
 def _plain(value, limit: int) -> str:
     """Text for a card: no control characters, no markdown or link syntax (titles can carry attacker text)."""
     return re.sub(r"\s+", " ", _MARKUP.sub(" ", clean(value, limit))).strip()
@@ -74,7 +81,7 @@ def collect(db: Session, now: datetime | None = None) -> int:
     for r in channels(db):
         ready, why = ig.egress_ready(db, r.name)
         if not ready:                      # nothing is queued before the webhook's host is approved
-            _status(db, r.name, success=False, error=why)
+            _channel_status(db, r.name, success=False, error=why)
             continue
         st = ig.settings(db, r.name)
         added = r.created_at or now
@@ -197,11 +204,11 @@ def send(db: Session, now: datetime | None = None) -> int:
         db.commit()
     for name in set(per) | set(failed):
         if name in failed:
-            _status(db, name, success=False, error=failed[name])
+            _channel_status(db, name, success=False, error=failed[name])
         else:
             total = db.execute(select(Notification.id).where(Notification.channel == name,
                                                              Notification.status == "sent")).all()
-            _status(db, name, success=True, count=len(total))
+            _channel_status(db, name, success=True, count=len(total))
     db.commit()
     return sent
 
@@ -266,7 +273,7 @@ def post_platform(db: Session, new: list[dict], recovered: list[dict]) -> bool:
                 post(url, platform_card(new, recovered, minimal))
                 delivered = True
         except (ServiceError, ValueError) as exc:
-            _status(db, r.name, success=False, error=clean(str(exc), 500))
+            _channel_status(db, r.name, success=False, error=clean(str(exc), 500))
     return delivered
 
 

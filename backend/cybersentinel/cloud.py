@@ -146,7 +146,7 @@ def summary(db: Session, template: str) -> dict:
         return {**out, "configured": False}
     st = ConnectorStatus.find(db, r.name)
     detail = (st.detail or {}) if st else {}
-    f = db.get(FeedStatus, r.name)
+    f = FeedStatus.find(db, r.name)
     return {**out, "configured": True, "enabled": r.enabled, "last_success": f.last_success if f else None,
             "last_attempt": f.last_attempt if f else None, "last_error": f.last_error if f else None,
             "snapshot": detail.get("snapshot"), "history": detail.get("history") or []}

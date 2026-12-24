@@ -105,7 +105,7 @@ def replace(db: Session, source: str, rows: list[dict]) -> int:
 def due(db: Session, now: datetime | None = None) -> bool:
     from .models import FeedStatus
     now = now or datetime.now(UTC)
-    st = db.get(FeedStatus, SOURCE)
+    st = FeedStatus.find(db, SOURCE)
     last = st.last_attempt if st else None
     return last is None or now - last >= EVERY
 

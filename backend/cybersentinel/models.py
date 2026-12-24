@@ -201,10 +201,21 @@ class FeedStatus(Base):
     __table_args__ = {"schema": "intel"}
 
     source: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # Empty: a feed the platform runs for every customer. Else the customer whose source this is; the database key
+    # is (source, customer_id), and a new row takes the session's customer.
+    customer_id: Mapped[int | None] = mapped_column(Integer, server_default=FetchedValue())
     last_attempt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_success: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(500))
     items_total: Mapped[int] = mapped_column(Integer, default=0)
+
+    @classmethod
+    def find(cls, db: Session, source: str):
+        """The status of one source as this session sees it: its customer's own row before a platform row. A
+        platform session may see one per customer and gets the first customer's, where Session.get() would refuse
+        to choose."""
+        q = select(cls).where(cls.source == source).order_by(cls.customer_id.asc().nulls_last()).limit(1)
+        return db.execute(q.execution_options(populate_existing=True)).scalar_one_or_none()
 
 
 class Indicator(Base):

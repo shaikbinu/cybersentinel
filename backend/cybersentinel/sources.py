@@ -2,8 +2,12 @@
 scheduled indicator imports, connection tests and indicator lookups. Runs inside the cs-intel worker.
 
 Nothing runs before the integration's internet destinations are approved on the server (deploy step 35); the egress
-proxy would refuse them anyway. Credentials are read from OpenBao (kv/connectors/<name>) with the worker's own
-read-only AppRole and kept in memory only.
+proxy would refuse them anyway. Credentials are read from OpenBao (kv/connectors/<name>, or a customer's own
+kv/customers/<id>/connectors/<name>) with the worker's own read-only AppRole and kept in memory only.
+
+Reputation lookups and feeds are shared by all customers and handled once. A customer's own sources (breach
+checks, email DNS, attack surface, cloud accounts, Teams channels) are handled in a round that works for that
+customer: its settings, its credentials, and results stored as its data.
 """
 
 import ipaddress
@@ -27,22 +31,32 @@ ALWAYS = (*URL_FEEDS, *exposure.KINDS, "hudsonrock", "email_dns", "attack_surfac
 
 
 def creds(db: Session, name: str) -> dict:
-    """Credentials of one integration from OpenBao (re-read after they change on the page)."""
+    """Credentials of one integration from OpenBao (re-read after they change on the page). Each customer's own
+    integrations have their own place there, so two customers' integrations of the same name never share a key."""
     from .vault import VaultError, read_kv
     r = ig.row(db, name)
+    path = ig.vault_path(db, name)
     version = r.secret_updated_at
-    hit = _creds_cache.get(name)
+    hit = _creds_cache.get(path)
     if hit and hit[0] == version:
         return hit[1]
     if not r.secret_fields:
         c: dict = {}
     else:
         try:
-            c = read_kv(f"connectors/{name}")
+            c = read_kv(path)
         except VaultError as e:
             raise providers.ServiceError(f"credentials not readable from OpenBao: {e}") from None
-    _creds_cache[name] = (version, c)
+    _creds_cache[path] = (version, c)
     return c
+
+
+def mine(db: Session, shared: bool | None = None) -> list:
+    """The added integrations one round of the worker handles. shared=True: the services every customer shares
+    (the platform's round). shared=False: one customer's own sources (a round that works for that customer; it
+    can see the shared ones too, and leaves them alone). None: all of them."""
+    rows = ig.added(db)
+    return rows if shared is None else [r for r in rows if (r.template in ig.SHARED) == shared]
 
 
 def indicator(kind: str, value: str) -> tuple[str, str] | None:
@@ -150,9 +164,9 @@ def interval(db: Session, name: str) -> int:
     return max(15, int(ig.settings(db, name).get("interval_minutes") or 60)) * 60
 
 
-def feeds_due(db: Session, last_run: dict[str, float], now: float) -> list[str]:
+def feeds_due(db: Session, last_run: dict[str, float], now: float, shared: bool | None = None) -> list[str]:
     out = []
-    for r in ig.added(db):
+    for r in mine(db, shared):
         k = ig.BY_NAME.get(r.template or "")
         st = ig.settings(db, r.name)
         if not k or not k.feed or not r.enabled or (k.name not in ALWAYS and not st.get("feed")):
@@ -174,8 +188,8 @@ def run_feed(db: Session, name: str) -> bool:
         return False
 
 
-def answer_tests(db: Session) -> None:
-    for r in ig.added(db):
+def answer_tests(db: Session, shared: bool | None = None) -> None:
+    for r in mine(db, shared):
         if ig.take_test(db, r.name) is None:
             continue
         k = ig.BY_NAME.get(r.template or "")

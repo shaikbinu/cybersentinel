@@ -83,7 +83,7 @@ def _monitored(db: Session, sources: tuple[str, ...], now: datetime) -> list[str
     added = {r.template for r in ig.added(db) if r.enabled}
     for s in sources:
         if s.startswith("feed:"):
-            st = db.get(FeedStatus, s[5:])
+            st = FeedStatus.find(db, s[5:])
             if st and st.last_success and now - st.last_success < timedelta(days=2):
                 on.append(s[5:])
         elif s.startswith("integration:"):
