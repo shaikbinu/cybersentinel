@@ -423,7 +423,7 @@ export function Integrations() {
         <p role="note" className="small">
           These are the sources of {page.scope.client}. Services shared by all clients, such as threat intelligence
           feeds and reputation lookups, are under All clients.
-          {!page.scope.collecting && " For this client, collection runs for Wazuh (its own server), FortiGate, Palo Alto, Clear NDR, Veeam, SentinelOne and Microsoft 365; its other sources can be set up now and are collected after a later update."}
+          {!page.scope.collecting && " For this client, collection runs for Wazuh (its own server), Active Directory, FortiGate, Palo Alto, Clear NDR, Veeam, SentinelOne and Microsoft 365; its other sources can be set up now and are collected after a later update."}
         </p>
       )}
       {page?.scope?.view === "platform" && (
