@@ -13,6 +13,9 @@ What exists so far: the runbooks were written for the first customer and from it
 own. An indexed incident takes its incident's customer, an indexed runbook its runbook's. An indexed text whose
 incident or runbook is gone is removed (the worker would remove it on its next pass anyway).
 
+An AI draft covers one incident pattern, and there was one runbook per pattern for the whole installation. Now
+there is one per pattern and customer: each customer gets a draft written from its own cases.
+
 Revision ID: 0038
 Revises: 0037
 """
@@ -41,6 +44,9 @@ def upgrade() -> None:
           FROM intel.knowledge_docs d WHERE c.source = 'runbook' AND c.ref = d.id::text
     """)
     op.execute("DELETE FROM intel.knowledge_chunks WHERE source IN ('incident', 'runbook') AND customer_id IS NULL")
+    op.execute("DROP INDEX intel.knowledge_docs_pattern")
+    op.execute("CREATE UNIQUE INDEX knowledge_docs_pattern ON intel.knowledge_docs (pattern, customer_id) "
+               "NULLS NOT DISTINCT WHERE pattern IS NOT NULL")
     for table in TABLES:
         op.execute(f"ALTER TABLE intel.{table} ALTER COLUMN customer_id SET DEFAULT core.current_customer()")
         op.execute(f"CREATE INDEX {table}_customer_idx ON intel.{table} (customer_id)")
@@ -52,6 +58,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("DROP INDEX intel.knowledge_docs_pattern")
+    op.execute("""
+        DELETE FROM intel.knowledge_docs d USING intel.knowledge_docs o
+         WHERE d.pattern IS NOT NULL AND d.pattern = o.pattern AND d.id > o.id
+    """)
+    op.execute("CREATE UNIQUE INDEX knowledge_docs_pattern ON intel.knowledge_docs (pattern) WHERE pattern IS NOT NULL")
     for table in TABLES:
         op.execute(f"DROP POLICY IF EXISTS customer_scope ON intel.{table}")
         op.execute(f"ALTER TABLE intel.{table} NO FORCE ROW LEVEL SECURITY")
