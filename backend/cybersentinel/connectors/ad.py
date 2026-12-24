@@ -469,15 +469,24 @@ def _config(db: Session) -> dict:
             "stale_days": int(s.get("stale_days") or 90)}
 
 
+def _vault_path() -> str:
+    """Where the service account of the customer this pass works for lives in OpenBao."""
+    from .. import integrations
+    from ..db import _sessionmaker
+    with _sessionmaker()() as db:
+        return integrations.vault_path(db, NAME)
+
+
 def _creds() -> dict:
-    c = read_kv(f"connectors/{NAME}")
+    c = read_kv(_vault_path())
     missing = [k for k in ("bind_user", "bind_password") if not c.get(k)]
     if missing:
         raise VaultError("the service account is not set yet (Integrations, Active Directory, Edit)")
     return c
 
 
-MAX_DCS = 4
+MAX_DCS = 4          # per customer
+MAX_DCS_ALL = 16     # all customers together: what the firewall set may hold (cs-firewall-sync checks it again)
 _PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
@@ -509,7 +518,7 @@ def allowed_dcs(db: Session | None = None) -> list[str]:
     own = db is None
     db = db or _sessionmaker()()
     try:
-        r = db.get(integrations.Integration, NAME)
+        r = integrations.Integration.find(db, NAME)
         return list(((r.settings or {}) if r else {}).get("firewall_dcs") or [])
     finally:
         if own:
@@ -567,7 +576,7 @@ def connection_test(cfg: dict) -> tuple[bool, str, dict]:
     if not [r for r in reach if " " not in r]:
         return False, "No domain controller answered: " + "; ".join(reach), {}
     try:
-        c = read_kv(f"connectors/{NAME}")
+        c = read_kv(_vault_path())
     except VaultError as e:
         return False, str(e), {"presented": presented}
     mismatch = [k for k, fp in presented.items() if (c.get(k) or "").replace(":", "").lower() != fp]
@@ -663,7 +672,7 @@ def run_assessment(db: Session, a: AdAssessment, cfg: dict, creds: dict) -> AdAs
 
 def _fixed_since(db: Session, when: datetime) -> bool:
     from .. import integrations
-    r = db.get(integrations.Integration, NAME)
+    r = integrations.Integration.find(db, NAME)
     if r is None:
         return False
     changed = [t for t in (r.updated_at, r.secret_updated_at) if t is not None]
@@ -709,7 +718,7 @@ def _control(state: dict) -> tuple[bool, dict]:
             ok, msg, extra = connection_test(cfg)
             integrations.report_test(db, r, ok, msg, **extra)
             log.info("ad: connection test %s: %s", "passed" if ok else "failed", msg)
-        row = db.get(integrations.Integration, NAME)
+        row = integrations.Integration.find(db, NAME)
         version = row.secret_updated_at if row else None
         if version != state.get("secret_version"):
             state["secret_version"], state["creds"] = version, None
@@ -742,33 +751,51 @@ def main(argv: list[str]) -> int:
             except Exception as exc:  # noqa: BLE001 (printed for the operator)
                 print(f"failed: {type(exc).__name__}: {exc}")
                 return 1
-    state: dict = {"creds": None}
     from .. import integrations
+    from ..db import customer_scope
+    states: dict[int, dict] = {}
     while True:
         _beat()
         try:
-            on, cfg = _control(state)
-            if on:
-                with _sessionmaker()() as db:
-                    a = next_assessment(db, cfg)
-                    if a is not None:
-                        if state["creds"] is None:
-                            state["creds"] = _creds()
-                        a = run_assessment(db, a, cfg, state["creds"])
-                        log.info("ad: assessment %s done, score %s", a.id, a.score)
-        except VaultError as exc:
+            with _sessionmaker()() as db:
+                customers = integrations.customer_ids(db)
+        except Exception as exc:  # noqa: BLE001 (database restart and the like)
             log.warning("ad: %s", exc)
-            state["creds"] = None
+            customers = []
+        for cid in customers:
+            with customer_scope(cid):
+                turn(states.setdefault(cid, {"creds": None}))
+        integrations.wait(60, (NAME,), lookups=False, assessments=True)
+
+
+def turn(state: dict) -> None:
+    """One customer's turn, inside its scope: its own domain controllers, service account, switch and schedule.
+    Never raises: one customer's failure must not stop the others."""
+    from ..db import _sessionmaker
+    try:
+        on, cfg = _control(state)
+        if on:
+            with _sessionmaker()() as db:
+                a = next_assessment(db, cfg)
+                if a is not None:
+                    if state["creds"] is None:
+                        state["creds"] = _creds()
+                    a = run_assessment(db, a, cfg, state["creds"])
+                    log.info("ad: assessment %s done, score %s", a.id, a.score)
+    except VaultError as exc:
+        log.warning("ad: %s", exc)
+        state["creds"] = None
+        try:
             with _sessionmaker()() as db:
                 for a in db.execute(select(AdAssessment).where(AdAssessment.status == "requested")).scalars():
                     a.status, a.finished_at, a.error = "failed", datetime.now(UTC), str(exc)[:500]
                 db.commit()
                 set_status(db, error=str(exc))
-        except Exception as exc:  # noqa: BLE001 (keep running; status and the assessment show the error)
-            log.warning("ad: assessment failed: %s", exc)
-            state["creds"] = None
-        integrations.wait(60, (NAME,), lookups=False, assessments=True)
-
+        except Exception as again:  # noqa: BLE001
+            log.warning("ad: %s", again)
+    except Exception as exc:  # noqa: BLE001 (keep running; status and the assessment show the error)
+        log.warning("ad: assessment failed: %s", exc)
+        state["creds"] = None
 
 def _beat() -> None:
     try:
