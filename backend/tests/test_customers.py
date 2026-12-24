@@ -20,8 +20,13 @@ TABLES = """
 """
 
 
+# Reference data in the intel schema is shared. The exception is the last-run status of a source: a shared feed's
+# row has no customer and everybody reads it, a customer's own source's row is that customer's alone.
+MIXED = {("intel", "feed_status")}
+
+
 def _owned(schema: str, table: str) -> bool:
-    return schema != "intel" and not (schema == "core" and table in PLATFORM)
+    return (schema, table) in MIXED or (schema != "intel" and not (schema == "core" and table in PLATFORM))
 
 
 def test_the_installation_starts_with_one_customer(db):
@@ -57,7 +62,7 @@ def test_new_rows_take_the_session_customer(db):
     for schema, table, nullable, default in cols:
         if (schema, table) == ("core", "users"):
             assert (nullable, default) == ("YES", None)
-        elif (schema, table) == ("audit", "audit_log"):     # a platform event has no customer
+        elif (schema, table) in {("audit", "audit_log"), *MIXED}:   # a platform event or shared feed has no customer
             assert nullable == "YES" and default == "core.current_customer()"
         else:
             assert nullable == "NO" and "core.current_customer()" in default, f"{schema}.{table}"
