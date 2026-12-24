@@ -23,7 +23,9 @@ TABLES = """
 # Reference data in the intel schema is shared. The exception is the last-run status of a source: a shared feed's
 # row has no customer and everybody reads it, a customer's own source's row is that customer's alone. A setting
 # works the same way: the platform's value is the default for everybody, a customer's own value is its alone.
-MIXED = {("intel", "feed_status"), ("core", "settings")}
+# So does what the AI looks things up in: a customer's incidents and runbooks are its own, the rest is shared.
+MIXED = {("intel", "feed_status"), ("core", "settings"), ("intel", "knowledge_docs"),
+         ("intel", "knowledge_chunks")}
 
 
 def _owned(schema: str, table: str) -> bool:

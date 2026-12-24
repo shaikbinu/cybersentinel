@@ -30,6 +30,7 @@ PLATFORM_WIDE = {
     ("events.incident_alerts", ("incident_id", "alert_id")),     # generated ids on both sides
     ("events.incident_alerts", ("alert_id",)),
     ("core.notifications", ("channel", "event", "incident_id")),  # the incident id already says whose it is
+    ("intel.knowledge_chunks", ("source", "ref", "chunk_no")),   # ref is an incident or runbook id, or a CVE
 }
 
 STATUS = text("INSERT INTO core.connector_status (name, last_error) VALUES ('wazuh', :e) "
