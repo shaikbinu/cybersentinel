@@ -2,9 +2,10 @@
 
 Working hours are read in the console's time zone (CS_DISPLAY_TIMEZONE). The "Admin activity out of hours" hunt uses
 them. Changing them needs settings.manage and is audited with the old and new values.
-"""
 
-from datetime import UTC, datetime
+Each customer has its own: saved while working for one customer they are that customer's, saved while working for all
+customers they are the platform's, which a customer without its own is shown.
+"""
 
 from sqlalchemy.orm import Session
 
@@ -16,8 +17,7 @@ DEFAULT = {"name": "", "work_start": 8, "work_end": 18, "work_days": [1, 2, 3, 4
 
 
 def get(db: Session) -> dict:
-    row = db.get(Setting, KEY)
-    v = row.value if row is not None and isinstance(row.value, dict) else {}
+    v, updated_at = Setting.read(db, KEY)
     out = dict(DEFAULT)
     if isinstance(v.get("name"), str):
         out["name"] = v["name"][:100]
@@ -27,7 +27,7 @@ def get(db: Session) -> dict:
     days = v.get("work_days")
     if isinstance(days, list) and all(isinstance(d, int) and d in DAYS for d in days):
         out["work_days"] = sorted(set(days))
-    out["updated_at"] = row.updated_at if row is not None else None
+    out["updated_at"] = updated_at
     return out
 
 
@@ -36,11 +36,7 @@ def save(db: Session, value: dict, user_id) -> tuple[dict, dict]:
     old = {k: v for k, v in get(db).items() if k != "updated_at"}
     new = {"name": value["name"].strip()[:100], "work_start": int(value["work_start"]),
            "work_end": int(value["work_end"]), "work_days": sorted(set(value["work_days"]))}
-    row = db.get(Setting, KEY)
-    if row is None:
-        db.add(Setting(key=KEY, value=new, updated_by=user_id, updated_at=datetime.now(UTC)))
-    else:
-        row.value, row.updated_by, row.updated_at = new, user_id, datetime.now(UTC)
+    Setting.write(db, KEY, new, user_id)
     return old, new
 
 

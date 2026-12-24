@@ -339,7 +339,7 @@ def main(argv: list[str]) -> int:
         for k, v in result.items():
             print(f"{k}: {v}")
         return 0 if all(v.startswith("ok") for v in result.values()) else 1
-    from . import integrations, notify, platform_health, sources
+    from . import integrations
     last: dict[str, float] = {}      # monotonic time of each integration's last fetch (failed ones retry sooner)
     added: dict[int | None, dict[str, float]] = {}   # the same for added integrations, per customer (None: shared)
     last_auto = 0.0
@@ -358,16 +358,28 @@ def main(argv: list[str]) -> int:
         _added_round(added)
         if time.monotonic() - last_auto >= 60:
             last_auto = time.monotonic()
-            _safe(lambda db: sources.auto_lookups(db), "automatic lookups")
-            # Escalation timers and messages to the notification channels (Microsoft Teams)
-            done = _safe(notify.run, "escalation timers and notifications")
-            if done and any(done.values()):
-                log.info("escalation and notifications: %s", done)
-            # The platform itself: OpenBao sealed, silent sources and agents, posted when new or resolved
-            ph = _safe(platform_health.run, "platform health")
-            if ph and (ph["announced"] or ph["recovered"]):
-                log.info("platform health: %s", ph)
+            _minute_round()
         integrations.wait(30, None, step=2, lookups=True)
+
+
+def _minute_round() -> None:
+    """Once a minute, for each customer on its own: automatic lookups for its incidents, its escalation timers,
+    messages to its own notification channels, and the platform's health as that customer depends on it. One
+    customer's incidents never reach another customer's channel, and one customer's failure does not stop the
+    next."""
+    from . import integrations, notify, platform_health, sources
+    from .db import customer_scope
+    for cid in _safe(integrations.customer_ids, "customer list") or []:
+        with customer_scope(cid):
+            _safe(lambda db: sources.auto_lookups(db), f"automatic lookups (customer {cid})")
+            # Escalation timers and messages to the notification channels (Microsoft Teams)
+            done = _safe(notify.run, f"escalation timers and notifications (customer {cid})")
+            if done and any(done.values()):
+                log.info("escalation and notifications (customer %s): %s", cid, done)
+            # The platform itself: OpenBao sealed, silent sources and agents, posted when new or resolved
+            ph = _safe(platform_health.run, f"platform health (customer {cid})")
+            if ph and (ph["announced"] or ph["recovered"]):
+                log.info("platform health (customer %s): %s", cid, ph)
 
 
 def _group_intervals() -> dict[str, float]:
