@@ -258,7 +258,8 @@ def start(db: Session, inc: Incident) -> AiRequest:
     """Record the scoring request in the AI audit trail (the caller commits and then runs it)."""
     text, refs = prompt(db, inc)
     row = ai.start(db, user_id=None, username="system", purpose=PURPOSE, object_type="incident",
-                   object_id=str(inc.id), prompt=text, refs=refs, trigger="auto", alert_count=inc.alert_count)
+                   object_id=str(inc.id), prompt=text, refs=refs, trigger="auto", alert_count=inc.alert_count,
+                   customer=inc.customer_id)
     audit.record(db, "ai.request", actor="system", object_type="incident", object_id=str(inc.id),
                  details={"ai_request_id": row.id, "purpose": PURPOSE, "trigger": "auto",
                           "prompt_sha256": row.prompt_sha256, "prompt_chars": len(row.prompt)})

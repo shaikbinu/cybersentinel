@@ -8,6 +8,10 @@ What the AI may look things up in, all of it already inside the deployment:
 Texts are embedded by the local embedding model through the AI Gateway (cs-ai-worker keeps the index current) and
 compared by cosine similarity. Retrieved text is passed to the model as reference data, never as instructions,
 and every request records which items it was given (core.ai_requests.refs).
+
+Each indexed text belongs to the customer of the incident or runbook it comes from, and the database shows a
+customer's session only its own texts and the shared ones (KEV, runbooks written for all customers). A search for
+one customer's incident never returns another customer's history, also when a platform session runs it.
 """
 
 import hashlib
@@ -19,6 +23,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import ai, incidents
+from .db import scope_of
 from .models import FeedItem, Incident, IncidentNote, KnowledgeChunk, KnowledgeDoc
 
 SOURCES = ("incident", "kev", "runbook")
@@ -36,6 +41,7 @@ class Item:
     chunk_no: int
     title: str
     text: str
+    customer: int | None = None      # whose it is; None: shared by every customer
 
     @property
     def sha(self) -> str:
@@ -94,17 +100,26 @@ def _incident_text(db: Session, inc: Incident) -> str:
 
 
 def desired(db: Session) -> list[Item]:
+    """What the index should hold, as this session sees it: everything for a platform session (the worker), one
+    customer's own incidents and runbooks for a session that works for that customer."""
+    scope = scope_of(db)
     items: list[Item] = []
     closed = db.execute(select(Incident).where(Incident.status.in_(incidents.CLOSED),
                                                Incident.resolution.is_not(None))
                         .order_by(Incident.closed_at.desc().nulls_last()).limit(2000)).scalars().all()
-    items += [Item("incident", str(i.id), 0, f"Incident #{i.id}: {i.title}"[:300], _incident_text(db, i))
-              for i in closed]
-    kev = db.execute(select(FeedItem).where(FeedItem.source == "cisa_kev")
-                     .order_by(FeedItem.published_at.desc()).limit(KEV_LIMIT)).scalars().all()
-    items += [Item("kev", k.external_id, 0, k.title[:300], f"{k.title}\n{k.summary or ''}".strip()) for k in kev]
-    for d in db.execute(select(KnowledgeDoc).where(KnowledgeDoc.status == "approved")).scalars():  # never drafts
-        items += [Item("runbook", str(d.id), n, d.title[:300], c) for n, c in enumerate(chunk(d.body))]
+    items += [Item("incident", str(i.id), 0, f"Incident #{i.id}: {i.title}"[:300], _incident_text(db, i),
+                   i.customer_id) for i in closed]
+    if scope is None:
+        kev = db.execute(select(FeedItem).where(FeedItem.source == "cisa_kev")
+                         .order_by(FeedItem.published_at.desc()).limit(KEV_LIMIT)).scalars().all()
+        items += [Item("kev", k.external_id, 0, k.title[:300], f"{k.title}\n{k.summary or ''}".strip())
+                  for k in kev]
+    docs = select(KnowledgeDoc).where(KnowledgeDoc.status == "approved")   # never drafts
+    if scope is not None:
+        docs = docs.where(KnowledgeDoc.customer_id == scope)
+    for d in db.execute(docs).scalars():
+        items += [Item("runbook", str(d.id), n, d.title[:300], c, d.customer_id)
+                  for n, c in enumerate(chunk(d.body))]
     return items
 
 
@@ -119,9 +134,11 @@ def refresh(db: Session, budget: int = 64) -> dict:
     if not model:
         return {"embedded": 0, "pending": 0, "removed": 0, "model": None}
     want = {(i.source, i.ref, i.chunk_no): i for i in desired(db)}
-    have = {(c.source, c.ref, c.chunk_no): (c.id, c.content_sha, c.model) for c in db.execute(
-        select(KnowledgeChunk.id, KnowledgeChunk.source, KnowledgeChunk.ref, KnowledgeChunk.chunk_no,
-               KnowledgeChunk.content_sha, KnowledgeChunk.model)).all()}
+    indexed = select(KnowledgeChunk.id, KnowledgeChunk.source, KnowledgeChunk.ref, KnowledgeChunk.chunk_no,
+                     KnowledgeChunk.content_sha, KnowledgeChunk.model)
+    if scope_of(db) is not None:     # a customer's session also sees the shared texts: those are not its to remove
+        indexed = indexed.where(KnowledgeChunk.customer_id == scope_of(db))
+    have = {(c.source, c.ref, c.chunk_no): (c.id, c.content_sha, c.model) for c in db.execute(indexed).all()}
     stale = [v[0] for k, v in have.items() if k not in want]
     if stale:
         db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.id.in_(stale)))
@@ -135,7 +152,7 @@ def refresh(db: Session, budget: int = 64) -> dict:
             key = (i.source, i.ref, i.chunk_no)
             row = db.get(KnowledgeChunk, have[key][0]) if key in have else None
             if row is None:
-                row = KnowledgeChunk(source=i.source, ref=i.ref, chunk_no=i.chunk_no)
+                row = KnowledgeChunk(source=i.source, ref=i.ref, chunk_no=i.chunk_no, customer_id=i.customer)
                 db.add(row)
             row.title, row.text, row.content_sha, row.model = i.title, i.text, i.sha, used
             row.embedding, row.updated_at = _normalise([float(x) for x in v]), now
@@ -150,28 +167,37 @@ _cache: dict = {}
 
 
 def _vectors(db: Session, model: str) -> list[tuple]:
+    """The indexed texts this session may see, kept in memory per customer scope until the index changes."""
+    scope = scope_of(db)
     stamp = db.execute(select(func.count(), func.max(KnowledgeChunk.updated_at))
                        .where(KnowledgeChunk.model == model)).one()
-    if _cache.get("key") != (model, *stamp):
+    kept = _cache.get(scope)
+    if kept is None or kept["key"] != (model, *stamp):
         rows = db.execute(select(KnowledgeChunk.source, KnowledgeChunk.ref, KnowledgeChunk.title,
-                                 KnowledgeChunk.text, KnowledgeChunk.embedding)
+                                 KnowledgeChunk.text, KnowledgeChunk.embedding, KnowledgeChunk.customer_id)
                           .where(KnowledgeChunk.model == model)).all()
-        _cache.clear()
-        _cache.update(key=(model, *stamp), rows=rows)
-    return _cache["rows"]
+        kept = _cache[scope] = {"key": (model, *stamp), "rows": rows}
+    return kept["rows"]
 
 
 def search(db: Session, query: str, k: int = 5, sources: tuple[str, ...] = SOURCES,
-           exclude: tuple[str, str] | None = None, min_score: float = MIN_SCORE) -> list[Hit]:
-    """Most similar items, best chunk per document. Empty if no embedding model or nothing relevant."""
+           exclude: tuple[str, str] | None = None, min_score: float = MIN_SCORE,
+           customer: int | None = None) -> list[Hit]:
+    """Most similar items, best chunk per document. Empty if no embedding model or nothing relevant.
+
+    customer: search for this customer only (its own texts and the shared ones), whatever the session may see.
+    A search about one customer's incident always names it, so that a platform session cannot bring another
+    customer's history into the answer."""
     try:
         model, vecs = ai.embed([query[:4000]], timeout=20)
     except ai.AiUnavailable:
         return []
     q = _normalise([float(x) for x in vecs[0]])
     best: dict[tuple[str, str], Hit] = {}
-    for source, ref, title, text, emb in _vectors(db, model):
+    for source, ref, title, text, emb, owner in _vectors(db, model):
         if source not in sources or (exclude and (source, ref) == exclude) or len(emb) != len(q):
+            continue
+        if customer is not None and owner is not None and owner != customer:
             continue
         score = sum(a * b for a, b in zip(q, emb, strict=True))
         if score >= min_score and ((source, ref) not in best or best[(source, ref)].score < score):

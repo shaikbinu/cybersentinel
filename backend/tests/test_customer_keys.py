@@ -30,6 +30,7 @@ PLATFORM_WIDE = {
     ("events.incident_alerts", ("incident_id", "alert_id")),     # generated ids on both sides
     ("events.incident_alerts", ("alert_id",)),
     ("core.notifications", ("channel", "event", "incident_id")),  # the incident id already says whose it is
+    ("intel.knowledge_chunks", ("source", "ref", "chunk_no")),   # ref is an incident or runbook id, or a CVE
 }
 
 STATUS = text("INSERT INTO core.connector_status (name, last_error) VALUES ('wazuh', :e) "
@@ -47,7 +48,7 @@ def test_every_natural_key_on_a_customer_owned_table_includes_the_customer(db):
     assert with_customer == {"events.alerts", "events.m365_signin_seen", "events.exposed_accounts",
                              "events.darkweb_records", "assets.endpoints", "assets.ad_computers",
                              "assets.vulnerabilities", "core.connector_status", "core.integrations",
-                             "intel.feed_status", "core.settings"}
+                             "intel.feed_status", "core.settings", "intel.knowledge_docs"}
 
 
 def test_two_customers_keep_their_own_row_under_the_same_key(db):

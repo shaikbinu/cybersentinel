@@ -510,6 +510,7 @@ class Incident(Base):
     __table_args__ = {"schema": "events"}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())   # the session's customer
     title: Mapped[str] = mapped_column(String(300))
     severity: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(24), default="new")
@@ -609,6 +610,8 @@ class AiRequest(Base):
     __table_args__ = {"schema": "core"}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # The session's customer, or the customer of the incident the request is about when a platform session asks
+    customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
@@ -636,6 +639,8 @@ class KnowledgeDoc(Base):
     __table_args__ = {"schema": "intel"}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # Empty: written for every customer (by provider staff working for all of them). Else that customer's own.
+    customer_id: Mapped[int | None] = mapped_column(Integer, server_default=FetchedValue())
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(64))
@@ -655,6 +660,9 @@ class KnowledgeChunk(Base):
     __table_args__ = (UniqueConstraint("source", "ref", "chunk_no"), {"schema": "intel"})
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # The customer of the incident or runbook the text comes from; empty for what every customer shares (KEV,
+    # runbooks written for all customers).
+    customer_id: Mapped[int | None] = mapped_column(Integer, server_default=FetchedValue())
     source: Mapped[str] = mapped_column(String(16))
     ref: Mapped[str] = mapped_column(String(64))
     chunk_no: Mapped[int] = mapped_column(Integer, default=0)

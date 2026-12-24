@@ -112,8 +112,10 @@ def prompt(db: Session, incs: list[Incident], title: str) -> str:
 
 def start_draft(db: Session, incs: list[Incident], *, title: str, pattern: str | None, username: str,
                 user_id=None, trigger: str = "user") -> AiRequest:
+    """The cases must be one customer's: the request, and the draft written from it, are that customer's."""
     row = ai.start(db, user_id=user_id, username=username, purpose=PURPOSE, object_type="runbook_pattern",
                    object_id=(pattern or title)[:64], prompt=prompt(db, incs, title), trigger=trigger,
+                   customer=incs[0].customer_id,
                    refs=[{"source": "incident", "ref": str(i.id), "title": i.title, "label": f"incident #{i.id}",
                           "score": 1.0} for i in incs])
     audit.record(db, "ai.request", actor_id=user_id, actor=username, object_type="runbook_pattern",
@@ -137,6 +139,7 @@ def finish_draft(request_id: int, title: str, pattern: str | None) -> int | None
         doc = KnowledgeDoc(title=title, body=row.response, created_by=row.username, status="draft", origin="ai",
                            pattern=pattern, source_incidents=[int(r["ref"]) for r in row.refs or []],
                            ai_request_id=row.id, created_at=now, updated_at=now)
+        doc.customer_id = row.customer_id   # written from one customer's cases: never shared with the others
         db.add(doc)
         db.flush()
         audit.record(db, "knowledge.doc.draft", actor=row.username, object_type="knowledge_doc", object_id=str(doc.id),

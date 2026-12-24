@@ -6,12 +6,12 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, ai_digest, analyst, audit, investigation, knowledge, runbooks
+from .. import ai, ai_digest, analyst, audit, integrations, investigation, knowledge, runbooks
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
-from ..models import AiRequest, Incident, KnowledgeDoc
+from ..models import AiRequest, Customer, Incident, KnowledgeDoc
 from ..schemas import AiQuestionIn, KnowledgeDocIn, RunbookDraftIn
 
 router = APIRouter(tags=["ai"])
@@ -28,6 +28,13 @@ def _out(r: AiRequest, full: bool = False) -> dict:
     if full:
         d |= {"prompt": r.prompt, "prompt_sha256": r.prompt_sha256}
     return d
+
+
+def _one_customer(db: Session, p: Principal) -> None:
+    """An answer, briefing or report summary is written for one customer, from that customer's data, and stored
+    as that customer's. Provider staff looking at all customers choose one first."""
+    if p.customer_id is None and len(integrations.customer_ids(db)) > 1:
+        raise Problem(409, "Choose an organisation first: the AI writes this for one organisation, from its own data")
 
 
 def _expire_stale(db: Session) -> None:
@@ -60,7 +67,8 @@ def request_incident_summary(iid: int, request: Request, tasks: BackgroundTasks,
         raise Problem(409, f"AI is not available: {st['detail']}")
     prompt, refs = ai.incident_prompt(db, inc)
     row = ai.start(db, user_id=p.user.id, username=p.user.username, purpose=ai.PURPOSE_INCIDENT_SUMMARY,
-                   object_type="incident", object_id=str(iid), prompt=prompt, refs=refs, alert_count=inc.alert_count)
+                   object_type="incident", object_id=str(iid), prompt=prompt, refs=refs, alert_count=inc.alert_count,
+                   customer=inc.customer_id)
     audit.record(db, "ai.request", actor_id=p.user.id, actor=p.user.username, object_type="incident",
                  object_id=str(iid), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
                  details={"ai_request_id": row.id, "purpose": row.purpose, "prompt_sha256": row.prompt_sha256,
@@ -103,7 +111,7 @@ def request_investigation_writeup(iid: int, request: Request, tasks: BackgroundT
     result = investigation.investigate(db, inc)
     row = ai.start(db, user_id=p.user.id, username=p.user.username, purpose=investigation.PURPOSE,
                    object_type="incident", object_id=str(iid), prompt=investigation.prompt(inc, result),
-                   alert_count=inc.alert_count)
+                   alert_count=inc.alert_count, customer=inc.customer_id)
     audit.record(db, "ai.request", actor_id=p.user.id, actor=p.user.username, object_type="incident",
                  object_id=str(iid), ip=client_ip(request), trace_id=getattr(request.state, "trace_id", None),
                  details={"ai_request_id": row.id, "purpose": row.purpose, "prompt_sha256": row.prompt_sha256,
@@ -144,6 +152,7 @@ def get_request(rid: int, p: Principal = Depends(require("audit.read")), db: Ses
 @router.post("/ai/ask", status_code=202)
 def ask(body: AiQuestionIn, request: Request, tasks: BackgroundTasks,
         p: Principal = Depends(require("ai.investigate")), db: Session = Depends(get_db)):
+    _one_customer(db, p)
     _expire_stale(db)
     if db.execute(select(func.count()).select_from(AiRequest)
                   .where(AiRequest.status == "running")).scalar_one() >= MAX_RUNNING:
@@ -207,6 +216,7 @@ def ai_admin(p: Principal = Depends(require("ai.providers.manage")), db: Session
         "knowledge": knowledge.stats(db),
         "usage_24h": [{"purpose": pu, "trigger": t, "status": st, "count": n,
                        "avg_seconds": round(float(avg) / 1000, 1) if avg else None} for pu, t, st, n, avg in usage],
+        "usage_30d_by_customer": _usage_by_customer(db),
         "coverage": _coverage(db),
         "proposals_30d": _proposals(db),
         "errors": [{"id": r.id, "created_at": r.created_at, "purpose": r.purpose, "object_id": r.object_id,
@@ -215,6 +225,19 @@ def ai_admin(p: Principal = Depends(require("ai.providers.manage")), db: Session
                    for r in db.execute(select(AiRequest).where(AiRequest.status == "error")
                                        .order_by(AiRequest.id.desc()).limit(10)).scalars()],
     }
+
+
+def _usage_by_customer(db: Session) -> list[dict]:
+    """AI use of the last 30 days per customer: requests, tokens and model time. A customer's session gets its own
+    line only; provider staff working for all customers get one line each."""
+    since = func.now() - text("interval '30 days'")
+    total = lambda col: func.coalesce(func.sum(col), 0)   # noqa: E731
+    rows = db.execute(select(Customer.name, func.count(), total(AiRequest.prompt_tokens),
+                             total(AiRequest.completion_tokens), total(AiRequest.duration_ms))
+                      .join(Customer, Customer.id == AiRequest.customer_id).where(AiRequest.created_at >= since)
+                      .group_by(Customer.id, Customer.name).order_by(Customer.id)).all()
+    return [{"customer": name, "requests": n, "prompt_tokens": int(pt), "completion_tokens": int(ct),
+             "model_seconds": round(int(ms) / 1000)} for name, n, pt, ct, ms in rows]
 
 
 def _coverage(db: Session) -> dict:
@@ -267,6 +290,7 @@ def get_briefing(p: Principal = Depends(require("incidents.read")), db: Session 
 @router.post("/ai/briefing", status_code=202)
 def new_briefing(request: Request, tasks: BackgroundTasks, p: Principal = Depends(require("ai.investigate")),
                  db: Session = Depends(get_db)):
+    _one_customer(db, p)
     _can_start(db)
     last = ai_digest.latest(db, ai_digest.BRIEFING, "daily")
     if last is not None and last.status == "running":
@@ -296,6 +320,7 @@ def new_report_summary(request: Request, tasks: BackgroundTasks,
                        p: Principal = Depends(require("ai.investigate")), db: Session = Depends(get_db)):
     if "incidents.read" not in p.permissions:
         raise Problem(403, "Reading this report needs incident access")
+    _one_customer(db, p)
     _can_start(db)
     oid = ai_digest.report_id(report, days)
     last = ai_digest.latest(db, ai_digest.REPORT, oid)
@@ -315,7 +340,8 @@ RUNBOOK_PERMS = ("ai.providers.manage", "detections.manage")   # AI administrato
 def _doc(d: KnowledgeDoc) -> dict:
     return {"id": d.id, "title": d.title, "body": d.body, "created_by": d.created_by, "created_at": d.created_at,
             "updated_at": d.updated_at, "status": d.status, "origin": d.origin, "pattern": d.pattern,
-            "source_incidents": d.source_incidents or [], "approved_by": d.approved_by, "approved_at": d.approved_at}
+            "source_incidents": d.source_incidents or [], "approved_by": d.approved_by, "approved_at": d.approved_at,
+            "shared": d.customer_id is None}
 
 
 @router.get("/ai/knowledge/docs")
@@ -340,6 +366,15 @@ def _get_doc(db: Session, did: int) -> KnowledgeDoc:
     return d
 
 
+def _own_doc(db: Session, did: int, p: Principal) -> KnowledgeDoc:
+    """A runbook this user may change: a customer's own, or any for provider staff working for all customers. A
+    shared runbook is read by every customer, so one customer does not change it for the others."""
+    d = _get_doc(db, did)
+    if d.customer_id is None and p.customer_id is not None:
+        raise Problem(403, "This runbook is shared by all organisations; only the service provider can change it")
+    return d
+
+
 @router.post("/ai/knowledge/docs", status_code=201)
 def add_doc(body: KnowledgeDocIn, request: Request, p: Principal = Depends(require(*RUNBOOK_PERMS)),
             db: Session = Depends(get_db)):
@@ -356,7 +391,7 @@ def add_doc(body: KnowledgeDocIn, request: Request, p: Principal = Depends(requi
 @router.put("/ai/knowledge/docs/{did}")
 def update_doc(did: int, body: KnowledgeDocIn, request: Request,
                p: Principal = Depends(require(*RUNBOOK_PERMS)), db: Session = Depends(get_db)):
-    d = _get_doc(db, did)
+    d = _own_doc(db, did, p)
     d.title, d.body, d.updated_at = body.title.strip(), body.body.strip(), datetime.now(UTC)
     _doc_audit(db, request, p, "knowledge.doc.update", d)
     db.commit()
@@ -367,7 +402,7 @@ def update_doc(did: int, body: KnowledgeDocIn, request: Request,
 def approve_doc(did: int, request: Request, p: Principal = Depends(require(*RUNBOOK_PERMS)),
                 db: Session = Depends(get_db)):
     """A person takes responsibility for an AI draft; only then may the AI use it."""
-    d = _get_doc(db, did)
+    d = _own_doc(db, did, p)
     if d.status != "draft":
         raise Problem(409, "Only drafts can be approved")
     d.status, d.approved_by, d.approved_at = "approved", p.user.username, datetime.now(UTC)
@@ -379,7 +414,7 @@ def approve_doc(did: int, request: Request, p: Principal = Depends(require(*RUNB
 @router.delete("/ai/knowledge/docs/{did}", status_code=204)
 def delete_doc(did: int, request: Request, p: Principal = Depends(require(*RUNBOOK_PERMS)),
                db: Session = Depends(get_db)):
-    d = _get_doc(db, did)
+    d = _own_doc(db, did, p)
     if d.origin == "ai" and d.pattern:   # keep a rejected AI draft so the worker does not draft it again
         d.status, d.updated_at = "rejected", datetime.now(UTC)
         _doc_audit(db, request, p, "knowledge.doc.reject", d)
@@ -400,6 +435,7 @@ def draft_doc(body: RunbookDraftIn, request: Request, tasks: BackgroundTasks,
     incs = [i for i in (db.get(Incident, int(h.ref)) for h in hits) if i is not None]
     if not incs:
         raise Problem(409, "No closed incidents with a resolution match this title yet")
+    incs = [i for i in incs if i.customer_id == incs[0].customer_id]   # one customer's cases; the draft is its own
     title = body.title.strip()
     row = runbooks.start_draft(db, incs, title=title, pattern=None, username=p.user.username, user_id=p.user.id)
     db.commit()

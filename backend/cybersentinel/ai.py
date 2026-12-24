@@ -187,7 +187,7 @@ def incident_context(db: Session, inc: Incident, alerts) -> tuple[str, list[dict
     from . import knowledge
     rules = list(dict.fromkeys(a.rule_description for a in alerts))[:5]
     query = "\n".join([inc.title, inc.summary or "", *rules])
-    hits = knowledge.search(db, query, k=6, exclude=("incident", str(inc.id)))
+    hits = knowledge.search(db, query, k=6, exclude=("incident", str(inc.id)), customer=inc.customer_id)
     # A known exploited vulnerability is context only when its vendor or product is named in the incident's own data
     # (semantic similarity alone matched unrelated CVEs to brute-force incidents).
     text = " ".join([query, *(a.location or "" for a in alerts), *(a.source for a in alerts)]).lower()
@@ -264,11 +264,15 @@ def incident_prompt(db: Session, inc: Incident) -> tuple[str, list[dict]]:
 
 def start(db: Session, *, user_id, username: str, purpose: str, object_type: str | None, object_id: str | None,
           prompt: str, trigger: str = "user", alert_count: int | None = None,
-          refs: list[dict] | None = None) -> AiRequest:
+          refs: list[dict] | None = None, customer: int | None = None) -> AiRequest:
+    """Record a request. It belongs to the session's customer; a request about one customer's incident names that
+    customer, so that it is that customer's also when a platform session asks."""
     row = AiRequest(user_id=user_id, username=username, purpose=purpose, object_type=object_type,
                     object_id=object_id, status="running", prompt=prompt, trigger=trigger, alert_count=alert_count,
                     refs=refs or [],
                     prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+    if customer is not None:
+        row.customer_id = customer
     db.add(row)
     db.flush()
     return row
