@@ -226,7 +226,7 @@ def list_integrations(p: Principal = Depends(require(PERM)), db: Session = Depen
     return {"integrations": [_card(db, n, k, r) for n, k, r in items],
             "templates": [_template(k, taken) for k in ig.CATALOGUE
                           if (k.addable or not k.available) and _refused(view, k) is None],
-            # collecting: false while some collectors (AD, the intel worker) read the first customer only
+            # collecting: false while the intel worker reads the first customer only
             "scope": {"view": view, "client": client.name if client else None,
                       "collecting": view != "client" or p.customer_id == first}}
 
