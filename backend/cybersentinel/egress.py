@@ -69,7 +69,10 @@ def main(argv: list[str]) -> int:
             return 0
         if argv[:1] == ["ad-dcs"]:
             from .connectors import ad
-            for d in ad.wanted_dcs(db):
+            dcs: list[str] = []
+            for _ in _each_customer(db):
+                dcs += [d for d in ad.wanted_dcs(db) if d not in dcs]
+            for d in dcs[:ad.MAX_DCS_ALL]:
                 print(d)
             return 0
         if argv[:1] == ["lan-targets"] and len(argv) == 2:
@@ -114,7 +117,9 @@ def main(argv: list[str]) -> int:
             return 0
         if argv[:1] == ["ad-applied"]:
             from .connectors import ad
-            ad.record_applied(db, argv[1:])
+            for _ in _each_customer(db):   # each card shows its own controllers only
+                if ig.Integration.find(db, ad.NAME) is not None:
+                    ad.record_applied(db, [d for d in ad.wanted_dcs(db) if d in argv[1:]])
             return 0
         if len(argv) == 4 and argv[0] == "decide" and argv[2] in ("approved", "rejected", "pending"):
             e = db.get(EgressHost, argv[1])

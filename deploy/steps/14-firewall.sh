@@ -21,11 +21,11 @@ fi
 
 # AD collector (module 7): only to the domain controllers set on the Integrations page, TCP 636 (LDAPS) and 389.
 # The addresses live in the nftables set "ad_dcs"; the root helper cs-firewall-sync updates it every minute and keeps
-# the last applied list in /etc/cybersentinel/ad-dcs.txt (re-validated here: private IPv4 only, at most 4).
+# the last applied list in /etc/cybersentinel/ad-dcs.txt (re-validated here: private IPv4 only, at most 16 over all clients).
 conn_set="$CS_SQUID_IP, $CS_WAZUH_CONN_IP, $CS_AD_CONN_IP, $CS_FGT_CONN_IP, $CS_NDR_CONN_IP, $CS_PAN_CONN_IP, $CS_VEEAM_CONN_IP"
 ad_elements=""
 if [[ -f /etc/cybersentinel/ad-dcs.txt ]]; then
-  ad_list=$(valid_dc_list < /etc/cybersentinel/ad-dcs.txt) || { warn "ad-dcs.txt invalid; starting with no DC allowed"; ad_list=""; }
+  ad_list=$(valid_dc_list 16 < /etc/cybersentinel/ad-dcs.txt) || { warn "ad-dcs.txt invalid; starting with no DC allowed"; ad_list=""; }
   if [[ -n $ad_list ]]; then ad_elements="elements = { $(paste -sd, - <<<"$ad_list") }"; fi
 fi
 

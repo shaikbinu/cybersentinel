@@ -47,7 +47,7 @@ load_site() {
 
 # Domain controller addresses for the AD collector, one per line on stdin: prints them back if every line is a
 # private (RFC 1918) IPv4 address outside this server's container networks (172.31.0.0/16), at most 4; fails otherwise.
-valid_dc_list() {
+valid_dc_list() { # [max, default 4]
   python3 -c '
 import ipaddress, sys
 nets = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -59,9 +59,9 @@ for line in sys.stdin.read().split():
         sys.exit(1)
     if str(a) not in out:
         out.append(str(a))
-if len(out) > 4:
+if len(out) > int(sys.argv[1]):
     sys.exit(1)
-print("\n".join(out))'
+print("\n".join(out))' "${1:-4}"
 }
 
 # "IP PORT" lines (FortiGate, Clear NDR addresses from the console) -> validated "IP . PORT" lines for nftables.

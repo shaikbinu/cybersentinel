@@ -5,7 +5,7 @@
 # fgt_targets and ndr_targets; TCP only, rules fixed by step 14).
 #
 # Guardrails, checked again here whatever the console accepted: private IPv4 only (10/8, 172.16/12, 192.168/16),
-# never this server's container networks (172.31/16), at most 4 addresses. Anything else stops the sync and leaves
+# never this server's container networks (172.31/16), at most 4 addresses per client and 16 in all. Anything else stops the sync and leaves
 # the firewall as it is. Only the nftables set inet cs_guard ad_dcs changes; the rules around it (collector address
 # 172.31.10.21, TCP 389 and 636 only) are fixed by step 14. The applied list is reported back to the console.
 set -uo pipefail
@@ -81,7 +81,7 @@ wazuh_sync
 
 nft list set inet cs_guard ad_dcs >/dev/null 2>&1 || exit 0          # step 14 not run with module 7 yet
 raw=$(timeout 60 docker exec cs-api python -m cybersentinel.egress ad-dcs) || { log "could not read the DC list"; exit 0; }
-wanted=$(valid_dc_list <<<"$raw") || { log "refused: DC list has a non-private address or more than 4; firewall unchanged"; exit 1; }
+wanted=$(valid_dc_list 16 <<<"$raw") || { log "refused: DC list has a non-private address or more than 16; firewall unchanged"; exit 1; }
 
 current=$(nft -j list set inet cs_guard ad_dcs | python3 -c '
 import json, sys
