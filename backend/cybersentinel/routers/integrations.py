@@ -222,13 +222,11 @@ def list_integrations(p: Principal = Depends(require(PERM)), db: Session = Depen
     items = [(n, k, r) for n, k, r in ig.instances(db) if _refused(view, k) is None]
     taken = {k.name for _, k, _ in items}
     client = db.get(Customer, p.customer_id) if view == "client" else None
-    first = db.execute(select(func.min(Customer.id))).scalar_one()
     return {"integrations": [_card(db, n, k, r) for n, k, r in items],
             "templates": [_template(k, taken) for k in ig.CATALOGUE
                           if (k.addable or not k.available) and _refused(view, k) is None],
-            # collecting: false while the intel worker reads the first customer only
-            "scope": {"view": view, "client": client.name if client else None,
-                      "collecting": view != "client" or p.customer_id == first}}
+            # collecting: every worker takes each customer in turn now; kept for the page, which reads it
+            "scope": {"view": view, "client": client.name if client else None, "collecting": True}}
 
 
 def _url(value: str) -> str:
