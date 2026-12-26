@@ -288,11 +288,13 @@ def test_sentinelone_poll_and_egress(client, login_as, db, monkeypatch):
     url = "/api/v1/integrations/sentinelone/settings"
     assert client.put(url, headers=H, json={"values": {"console_url": "https://evil.example.com"}}).status_code == 400
     r = client.put(url, headers=H, json={"values": {"console_url": "https://usea1-acme.sentinelone.net/login"}})
-    assert r.status_code == 200 and r.json()["egress"] == [{"host": "usea1-acme.sentinelone.net", "status": "pending"}]
+    assert r.status_code == 200 and r.json()["egress"] == [{"host": "usea1-acme.sentinelone.net", "status": "approved"}]
+    e = db.get(EgressHost, "usea1-acme.sentinelone.net")
+    e.status = "pending"                          # as when a client's own staff asked: it waits for the provider
+    db.commit()
     assert not s1.ready(db)
     ok, msg, _ = s1.connection_test(db)
     assert not ok and "approval" in msg
-    e = db.get(EgressHost, "usea1-acme.sentinelone.net")
     e.status = "approved"
     db.commit()
     from cybersentinel import integrations as ig
