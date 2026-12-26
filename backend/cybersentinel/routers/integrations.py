@@ -262,7 +262,8 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 v = _private_key(v)
             if k.name == "gcp" and f.key == "service_account_key":
                 v = _service_account_key(v)
-            limit = 1000 if f.key == "webhook_url" else 8000 if f.key in ("private_key", "service_account_key") else 500
+            limit = (1000 if f.key in ("webhook_url", "access_token")
+                     else 8000 if f.key in ("private_key", "service_account_key") else 500)
             if len(v) > limit or any(c in v for c in "\r\n\0"):
                 raise Problem(400, f"{f.label} is not valid")
             if k.name in ("azure", "oci", "aws", "gcp") and v:
@@ -283,7 +284,9 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                     raise Problem(400, "Enter the SentinelOne console address, for example "
                                        "https://usea1-company.sentinelone.net")
                 v = f"https://{host}"
-            if k.name == "m365" and f.key in ("tenant_id", "client_id"):
+            if k.name in ("whatsapp", "email") and v:
+                v = _channel_value(k.name, f, v)
+            if k.name in ("m365", "email") and f.key in ("tenant_id", "client_id"):
                 v = v.lower()
                 if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", v):
                     raise Problem(400, f"The {f.label} is a GUID, for example 0a1b2c3d-1111-2222-3333-444455556666")
@@ -320,6 +323,33 @@ def _validate(k: ig.Kind, values: dict, vault: bool) -> dict:
                 raise Problem(400, "Enter the account as user@domain or DOMAIN\\user")
         out[key] = v
     return out
+
+
+_EMAIL = re.compile(r"[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9.-]{1,190}\.[a-z]{2,63}")
+
+
+def _channel_value(name: str, f: ig.Field, v: str) -> str:
+    """Who a WhatsApp or email channel sends to, and how. Numbers and addresses are stored in one tidy form."""
+    if f.key == "recipients" and name == "whatsapp":
+        parts = [re.sub(r"[\s().-]", "", x).lstrip("+") for x in v.split(",") if x.strip()]
+        if not parts or len(parts) > 5 or not all(re.fullmatch(r"[1-9][0-9]{7,14}", x) for x in parts):
+            raise Problem(400, "Enter up to 5 numbers in international format, comma-separated, for example "
+                               "971501234567")
+        return ", ".join(dict.fromkeys(parts))
+    if f.key == "recipients":
+        parts = [x.strip().lower() for x in v.split(",") if x.strip()]
+        if not parts or len(parts) > 10 or not all(_EMAIL.fullmatch(x) for x in parts):
+            raise Problem(400, "Enter up to 10 email addresses, comma-separated")
+        return ", ".join(dict.fromkeys(parts))
+    if f.key == "sender":
+        v = v.lower()
+        if not _EMAIL.fullmatch(v):
+            raise Problem(400, "Enter the mailbox to send from, for example soc-alerts@example.com")
+    if f.key == "template_name" and not re.fullmatch(r"[a-z0-9_]{1,64}", v):
+        raise Problem(400, "A template name has lower-case letters, digits and underscores only")
+    if f.key == "template_language" and not re.fullmatch(r"[a-z]{2,3}(_[A-Z]{2})?", v):
+        raise Problem(400, "Enter the template's language code, for example en or en_US")
+    return v
 
 
 def _private_key(value: str) -> str:
