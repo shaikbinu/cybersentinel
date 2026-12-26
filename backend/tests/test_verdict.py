@@ -247,3 +247,45 @@ def test_ai_score_can_raise_attention_but_never_hide(db, client, login_as):
     login_as(["soc_lead"])
     rows = client.get("/api/v1/incidents?queue=needs_action").json()
     assert rows[0]["id"] == a.id and rows[0]["risk"] == 82 and rows[0]["ai_agreement"] == "higher"
+
+
+def test_reputation_turns_unblocked_traffic_to_a_listed_address_into_likely(db):
+    from cybersentinel.models import Integration, Lookup
+    now = datetime.now(UTC)
+    for name, tpl in (("virustotal", "virustotal"), ("abuseipdb", "abuseipdb"), ("otx", "otx")):
+        db.add(Integration(name=name, template=tpl, enabled=True, settings={}, secret_fields=[]))
+
+    def rep(value, provider, v):
+        db.add(Lookup(provider=provider, kind="ip" if value[0].isdigit() else "domain", value=value, status="ok",
+                      verdict=v, summary=f"{provider} says {v}", trigger="auto", requested_by="system",
+                      requested_at=now, done_at=now, details={}))
+    lan.store_alerts(db, [ndr("172.16.11.210", "198.51.100.7", "ET MALWARE Something", "Execution", "tls"),
+                          ndr("172.16.11.210", "198.51.100.7", "ET TROJAN Beacon", "Command_And_Control", "tls"),
+                          ndr("172.16.11.210", "198.51.100.7", "ET EXPLOIT Thing", "Persistence", "tls")]
+                     + [web("172.16.11.38", h) for h in ("a.bad", "b.bad", "c.bad")])
+    db.commit()
+    _run(db)
+    chain = db.query(Incident).filter(Incident.rule == "attack_chain").one()
+    blocked_web = db.query(Incident).filter(Incident.subject == "172.16.11.38").one()
+    before = chain.verdict
+    assert before in ("check", "likely") and blocked_web.verdict == "expected"
+    rep("198.51.100.7", "virustotal", "malicious")
+    rep("198.51.100.7", "abuseipdb", "malicious")
+    rep("198.51.100.7", "otx", "clean")
+    rep("a.bad", "virustotal", "malicious")
+    rep("a.bad", "otx", "malicious")
+    db.commit()
+    verdict.refresh(db, force=True)
+    db.refresh(chain)
+    db.refresh(blocked_web)
+    assert chain.verdict == "likely"
+    line = next(e for e in chain.verdict_evidence if e["source"] == "Reputation")
+    assert "198.51.100.7 is malicious per AbuseIPDB, VirusTotal (2 of 3 services)" in line["text"]
+    assert blocked_web.verdict == "expected" and blocked_web.handled_auto          # blocked: the firewall did its job
+    assert any(e["source"] == "Reputation" and "a.bad" in e["text"] for e in blocked_web.verdict_evidence)
+    # one service alone changes nothing
+    lone = verdict.Context(db, datetime.now(UTC))
+    db.query(Lookup).filter(Lookup.provider == "abuseipdb").delete()
+    db.commit()
+    from cybersentinel.models import Alert
+    assert lone.reputation(chain, db.query(Alert).filter(Alert.source == "clear_ndr").all())[1] == []

@@ -268,7 +268,8 @@ def test_reputation_note_and_severity_raise(client, login_as, db, kv, monkeypatc
     notes = [n.text for n in db.query(IncidentNote).filter(IncidentNote.incident_id == inc.id)]
     assert any("malicious per AbuseIPDB, VirusTotal (2 of 2 sources)" in n for n in notes)
     assert any("Severity raised from medium to high" in n for n in notes)
-    rep = client.get(f"/api/v1/intel/lookups/incident/{inc.id}").json()["indicators"][0]["reputation"]
+    rep = next(i["reputation"] for i in client.get(f"/api/v1/intel/lookups/incident/{inc.id}").json()["indicators"]
+               if i["value"] == "203.0.113.60")
     assert rep["verdict"] == "malicious" and rep["sources"] == 2
     assert db.query(AuditLog).filter(AuditLog.action == "incident.severity_raised").count() == 1
 
