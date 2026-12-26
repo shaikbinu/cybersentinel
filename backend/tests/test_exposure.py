@@ -117,7 +117,7 @@ def test_added_from_the_integrations_page(db, client, login_as, kv):
     r = client.post("/api/v1/integrations", headers=H, json={"template": "xposedornot", "values": {"domains": "Corp.Example, sub.corp.example"}})
     assert r.status_code == 201, r.text
     card = r.json()
-    assert card["settings"]["domains"] == "corp.example, sub.corp.example" and card["egress"] == [{"host": "api.xposedornot.com", "status": "pending"}]
-    assert db.get(EgressHost, "api.xposedornot.com").status == "pending"
+    assert card["settings"]["domains"] == "corp.example, sub.corp.example" and card["egress"] == [{"host": "api.xposedornot.com", "status": "approved"}]
+    assert db.get(EgressHost, "api.xposedornot.com").status == "approved"
     r = client.post("/api/v1/integrations", headers=H, json={"template": "hibp", "values": {"domains": "corp.example"}})
     assert r.status_code == 400   # the paid service needs its key

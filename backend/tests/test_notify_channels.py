@@ -69,13 +69,14 @@ def test_whatsapp_channel_sends_incidents_to_every_number(client, login_as, db, 
     card = r.json()
     assert card["name"] == "whatsapp-1" and card["category"] == "Notifications" and card["secrets_set"] == ["access_token"]
     assert card["settings"]["recipients"] == "971501234567, 971509876543"         # one tidy form
-    assert card["egress"] == [{"host": "graph.facebook.com", "status": "pending"}]
+    assert card["egress"] == [{"host": "graph.facebook.com", "status": "approved"}]     # approved with the save
+    egress.main(["decide", "graph.facebook.com", "rejected", "root"])
     assert TOKEN not in r.text and kv["connectors/whatsapp-1"] == {"access_token": TOKEN}
     assert TOKEN not in str([a.details for a in db.query(AuditLog).all()])
 
     inc = _incident(db, title="New [link](https://evil.example) *ransomware*")
     db.expire_all()
-    assert notify.run(db)["sent"] == 0 and sent == []        # nothing before the API link's host is approved
+    assert notify.run(db)["sent"] == 0 and sent == []        # nothing while the API link's host is revoked
     egress.main(["decide", "graph.facebook.com", "approved", "root"])
     db.expire_all()
     assert notify.run(db) == {"escalated": 0, "queued": 1, "sent": 1}

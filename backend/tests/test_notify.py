@@ -110,10 +110,11 @@ def test_teams_channel_posts_new_incidents_and_escalations(client, login_as, db,
     assert r.status_code == 201, r.text
     card = r.json()
     assert card["name"] == "teams-1" and card["secrets_set"] == ["webhook_url"]
-    assert card["egress"] == [{"host": "prod-12.westeurope.logic.azure.com", "status": "pending"}]
+    assert card["egress"] == [{"host": "prod-12.westeurope.logic.azure.com", "status": "approved"}]
+    egress.main(["decide", "prod-12.westeurope.logic.azure.com", "rejected", "root"])
     assert "TopSecretSig" not in r.text and kv["connectors/teams-1"] == {"webhook_url": HOOK}
     assert "TopSecretSig" not in str([a.details for a in db.query(AuditLog).all()])
-    # nothing is queued before the webhook's host is approved
+    # nothing is queued while the webhook's host is revoked
     db.expire_all()
     assert notify.run(db) == {"escalated": 1, "queued": 0, "sent": 0} and sent == []   # the timers still run
     egress.main(["decide", "prod-12.westeurope.logic.azure.com", "approved", "root"])

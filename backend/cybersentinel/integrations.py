@@ -703,11 +703,26 @@ def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
     return kind.hosts
 
 
-def request_egress(db: Session, hosts: tuple[str, ...], by: str) -> None:
+def request_egress(db: Session, hosts: tuple[str, ...], by: str, approve: bool = False) -> list[str]:
+    """List the internet destinations an integration needs. approve=True: an administrator of the provider entered
+    the destination on the Integrations page, so a new or waiting host is approved in the same step (those are
+    returned, for the audit log). A host that was refused or revoked stays so until someone approves it under
+    Internet access; internal names are never approved; the limit on approved hosts holds."""
+    done: list[str] = []
+    now = datetime.now(UTC)
     for h in hosts:
-        if db.get(EgressHost, h) is None:
-            db.add(EgressHost(host=h, status="pending", requested_by=by, requested_at=datetime.now(UTC)))
+        e = db.get(EgressHost, h)
+        if e is None:
+            e = EgressHost(host=h, status="pending", requested_by=by, requested_at=now)
+            db.add(e)
+            db.flush()
+        if approve and e.status == "pending" and egress_host_allowed(h) is None \
+                and len(approved_hosts(db)) < MAX_EGRESS_HOSTS:
+            e.status, e.decided_at, e.decided_by = "approved", now, by
+            db.flush()
+            done.append(h)
     db.flush()
+    return done
 
 
 def egress_host_allowed(host: str) -> str | None:

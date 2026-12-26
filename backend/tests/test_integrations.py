@@ -136,12 +136,14 @@ def test_add_edit_and_remove_from_a_template(client, login_as, db, kv, monkeypat
     card = r.json()
     assert card["name"] == "virustotal" and card["removable"] and card["secrets_set"] == ["api_key"]
     assert "vt-Secret" not in r.text and kv["connectors/virustotal"] == {"api_key": "vt-Secret-1"}
-    assert card["egress"] == [{"host": "www.virustotal.com", "status": "pending"}]
+    assert card["egress"] == [{"host": "www.virustotal.com", "status": "approved"}]   # approved with the save
     assert card["settings"]["per_day"] == 400 and card["settings"]["per_minute"] == 4 and card["settings"]["lookups"] == 1
     assert client.post("/api/v1/integrations", headers=H,
                        json={"template": "virustotal", "credentials": {"api_key": "x"}}).status_code == 409
     log = db.query(AuditLog).filter(AuditLog.action == "integration.add").one()
     assert "vt-Secret" not in str(log.details) and log.details["hosts"] == ["www.virustotal.com"]
+    ok = db.query(AuditLog).filter(AuditLog.action == "egress.approved").one()
+    assert ok.object_id == "www.virustotal.com" and ok.details["with"] == "the integration was saved"
     # edit: name and limits
     r = client.put("/api/v1/integrations/virustotal/settings", headers=H, json={"values": {"label": "VT premium", "per_minute": 500}})
     assert r.status_code == 200 and r.json()["label"] == "VT premium" and r.json()["settings"]["per_minute"] == 500
@@ -158,7 +160,7 @@ def test_add_edit_and_remove_from_a_template(client, login_as, db, kv, monkeypat
     assert db.query(AuditLog).filter(AuditLog.action == "integration.remove").count() == 1
 
 
-def test_feed_url_is_checked_and_needs_egress_approval(client, login_as, db, monkeypatch, capsys):
+def test_feed_url_is_checked_and_its_host_can_be_revoked(client, login_as, db, monkeypatch, capsys):
     login_as(["platform_admin"])
     for bad in ("http://lists.example.org/bad.txt", "https://198.51.100.7/list.txt", "https://u:p@lists.example.org/x",
                 "https://lists.example.org:8443/x"):
@@ -169,8 +171,13 @@ def test_feed_url_is_checked_and_needs_egress_approval(client, login_as, db, mon
     assert client.post("/api/v1/integrations", headers=H,
                        json={"template": "feed", "values": {"url": "https://lists.example.org/two.txt"}}).json()["name"] == "feed-2"
     monkeypatch.setattr(providers, "feed_fetch", lambda creds, st: b"# list\n203.0.113.5\n10.1.2.3\nevil.example.com\n" + b"a" * 64 + b"\n")
-    assert sources.run_feed(db, "feed-1") is False                        # not approved yet: nothing is fetched
-    assert "approval of internet access" in db.get(FeedStatus, "feed-1").last_error
+    assert db.get(EgressHost, "lists.example.org").status == "approved"    # the administrator entered it: no second step
+    assert egress.main(["decide", "lists.example.org", "rejected", "root"]) == 0
+    db.expire_all()
+    assert sources.run_feed(db, "feed-1") is False                        # revoked: nothing is fetched
+    assert "was refused" in db.get(FeedStatus, "feed-1").last_error
+    r = client.put("/api/v1/integrations/feed-1/settings", headers=H, json={"values": {"url": "https://lists.example.org/b.txt"}})
+    assert r.status_code == 200 and r.json()["egress"] == [{"host": "lists.example.org", "status": "rejected"}]   # saving does not undo it
     assert egress.main(["decide", "lists.example.org", "approved", "root"]) == 0
     capsys.readouterr()
     egress.main(["approved"])
@@ -179,7 +186,7 @@ def test_feed_url_is_checked_and_needs_egress_approval(client, login_as, db, mon
     assert sources.run_feed(db, "feed-1") is True
     got = {(i.kind, i.value) for i in db.query(Indicator).filter(Indicator.source == "feed-1")}
     assert got == {("ip", "203.0.113.5"), ("domain", "evil.example.com"), ("sha256", "a" * 64)}   # internal 10.x dropped
-    assert db.query(AuditLog).filter(AuditLog.action == "egress.approved").count() == 1
+    assert db.query(AuditLog).filter(AuditLog.action == "egress.approved").count() == 2           # the save, then the server
 
 
 def _alert_incident(db, ip):
@@ -286,7 +293,8 @@ def _next_code(db, user):
 def test_dashboard_egress_approval_needs_mfa_and_a_second_admin(client, login_as, db, kv, capsys):
     a = login_as(["platform_admin"], username="admin_a")
     client.post("/api/v1/integrations", headers=H, json={"template": "virustotal", "credentials": {"api_key": "k"}})
-    # only one administrator: the requester may approve, with a fresh MFA code
+    assert client.post("/api/v1/integrations/egress/www.virustotal.com/refuse", headers=H).status_code == 200   # revoked
+    # approving it again is deliberate. Only one administrator: the requester may, with a fresh MFA code
     assert client.post("/api/v1/integrations/egress/www.virustotal.com/approve", headers=H, json={"code": "000000"}).status_code == 401
     assert db.query(AuditLog).filter(AuditLog.action == "egress.approve", AuditLog.outcome == "failure").count() == 1
     r = client.post("/api/v1/integrations/egress/www.virustotal.com/approve", headers=H, json={"code": _next_code(db, a)})
@@ -296,6 +304,7 @@ def test_dashboard_egress_approval_needs_mfa_and_a_second_admin(client, login_as
     assert capsys.readouterr().out == "www.virustotal.com\n"
     # a second administrator now exists: a host requested by A must be approved by someone else
     client.post("/api/v1/integrations", headers=H, json={"template": "otx", "credentials": {"api_key": "k"}})
+    assert client.post("/api/v1/integrations/egress/otx.alienvault.com/refuse", headers=H).status_code == 200
     from tests.conftest import make_user
     make_user(db, "admin_b", ["platform_admin"], totp="JBSWY3DPEHPK3PXP")
     rows = {h["host"]: h for h in client.get("/api/v1/integrations/egress").json()["hosts"]}
@@ -312,7 +321,7 @@ def test_dashboard_egress_approval_needs_mfa_and_a_second_admin(client, login_as
     assert client.post("/api/v1/integrations/egress/files.corp/approve", headers=H,
                        json={"code": _next_code(db, b)}).status_code == 400
     assert client.post("/api/v1/integrations/egress/www.virustotal.com/refuse", headers=H).status_code == 200
-    assert db.query(AuditLog).filter(AuditLog.action == "egress.revoked").count() == 1
+    assert db.query(AuditLog).filter(AuditLog.action == "egress.revoked").count() == 3
     capsys.readouterr()
     egress.main(["approved"])
     assert capsys.readouterr().out == "otx.alienvault.com\n"

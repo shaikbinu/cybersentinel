@@ -87,7 +87,7 @@ function Egress({ items }: { items: Card["egress"] }) {
         </span>
       ))}
       {waiting.some((e) => e.status === "pending") && (
-        <p className="muted small">Nothing is sent until an administrator approves it under Internet access at the top of this page.</p>
+        <p className="muted small">Nothing is sent until an administrator of the provider approves it under Internet access at the top of this page.</p>
       )}
     </div>
   );
@@ -305,8 +305,8 @@ function AddIntegration({ templates, onDone, onCancel }: { templates: Template[]
           ))}
           {hosts.length > 0 && (
             <p className="small notice">
-              This needs internet access to <strong>{hosts.join(", ")}</strong>. Nothing is sent until an administrator approves
-              it under Internet access on this page (with a fresh authentication code).
+              This needs internet access to <strong>{hosts.join(", ")}</strong>. Saving approves it and records that in the
+              audit log; you can revoke it under Internet access on this page.
             </p>
           )}
           {error && <p role="alert" className="error">{error}</p>}
@@ -350,9 +350,9 @@ function InternetAccess({ reload }: { reload: () => Promise<void> }) {
     <section className="card internet-access" aria-label="Internet access">
       <h2>Internet access {pending.length > 0 && <span className="pill warn">{pending.length} waiting</span>}</h2>
       <p className="muted small">
-        Destinations requested by integrations. Approving needs a fresh authentication code, and a different administrator
-        than the one who asked when there is more than one. Approved hosts are reachable only by the threat-intelligence
-        worker, within a minute, and at most {max}. Every decision is in the audit log.
+        The only internet destinations this server may reach for integrations. One you enter when you add or change an
+        integration is approved with the save. Revoke one here at any time; approving a revoked one again needs a fresh
+        authentication code. Approved hosts are reachable within a minute, and at most {max}. Every decision is in the audit log.
       </p>
       {error && <p role="alert" className="error">{error}</p>}
       <ul className="plain">

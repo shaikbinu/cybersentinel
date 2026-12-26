@@ -173,7 +173,8 @@ def _egress_get(db: Session, host: str) -> EgressHost:
 @router.post("/egress/{host}/approve")
 def approve_egress(host: str, body: EgressApproveIn, request: Request, p: Principal = Depends(require(PERM)),
                    db: Session = Depends(get_db)):
-    """Approve one internet destination: administrator, fresh MFA code, a second administrator when there is one."""
+    """Approve a destination that was refused, revoked or asked for by a client or a connector: administrator, fresh
+    MFA code, a second administrator when there is one. (One an administrator saves is approved with the save.)"""
     e = _egress_get(db, host)
     why = ig.egress_host_allowed(e.host)
     if why:
@@ -207,6 +208,15 @@ def refuse_egress(host: str, request: Request, p: Principal = Depends(require(PE
                   {"on": "console", "was": was})
     db.commit()
     return {"hosts": _egress_rows(db, p)}
+
+
+def _egress(db: Session, request: Request, p: Principal, hosts: tuple[str, ...]) -> None:
+    """The destinations of an integration that was just saved. The administrator typed them in, so they are approved
+    in the same step and recorded; they can be revoked under Internet access. A client's own staff never approve
+    internet access for the shared platform: theirs wait for the provider."""
+    mine = p.user.org != rbac.CUSTOMER
+    for h in ig.request_egress(db, tuple(hosts), p.user.username, approve=mine):
+        _audit_egress(db, request, p, "egress.approved", h, {"on": "console", "with": "the integration was saved"})
 
 
 def _audit_egress(db: Session, request: Request, p: Principal, action: str, host: str, details: dict,
@@ -562,7 +572,7 @@ def add_integration(body: IntegrationCreateIn, request: Request, p: Principal = 
     if creds:
         _store_secret(db, name, creds, p.user.username)
     hosts = ig.hosts_for(k, ig.settings(db, name))
-    ig.request_egress(db, hosts, p.user.username)
+    _egress(db, request, p, hosts)
     _audit(db, request, p, "integration.add", name, {"template": k.name, "label": r.label, "settings": settings,
                                                      "credential_fields": sorted(creds), "hosts": list(hosts)})
     db.commit()
@@ -622,7 +632,7 @@ def set_credentials(name: str, body: IntegrationValuesIn, request: Request, p: P
     if host:
         r = ig.row(db, name)
         r.settings = {**(r.settings or {}), **host}
-        ig.request_egress(db, (host["webhook_host"],), p.user.username)
+        _egress(db, request, p, (host["webhook_host"],))
         details["host"] = host["webhook_host"]
     _audit(db, request, p, "integration.credentials", name, details)
     db.commit()
@@ -657,7 +667,7 @@ def set_settings(name: str, body: IntegrationValuesIn, request: Request, p: Prin
         r.settings = {**(r.settings or {}), **values}
         r.updated_at, r.updated_by = datetime.now(UTC), p.user.username
         if k.addable or k.name in ig.OWN_EGRESS:
-            ig.request_egress(db, ig.hosts_for(k, ig.settings(db, name)), p.user.username)
+            _egress(db, request, p, ig.hosts_for(k, ig.settings(db, name)))
             r.test_requested_at, r.test_requested_by = r.updated_at, p.user.username
         _audit(db, request, p, "integration.settings", name, changes)
         if k.name == "active_directory" and "dcs" in changes:
