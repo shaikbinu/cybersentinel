@@ -1,18 +1,23 @@
-"""Notifications to Microsoft Teams channels (the "Microsoft Teams channel" integration), sent by the cs-intel worker.
+"""Notifications to the channels added under Integrations, sent by the cs-intel worker: Microsoft Teams channels,
+WhatsApp numbers and email. A channel belongs to one customer and gets that customer's incidents only.
 
-Each channel is a Teams Workflows webhook ("Send webhook alerts to a channel"). Its URL works like a password: it is
-kept in OpenBao and never shown again. Messages go through the egress proxy to the webhook's host only, once that host
-is approved under Internet access. A channel posts:
+A Teams channel is a Teams Workflows webhook ("Send webhook alerts to a channel"). Its URL works like a password: it
+is kept in OpenBao and never shown again. WhatsApp numbers are reached through the customer's own WhatsApp Business
+API link and access token (WhatsApp Cloud API format); email is sent from a Microsoft 365 mailbox through Microsoft
+Graph, because the server reaches the internet over HTTPS only. Tokens and secrets are kept in OpenBao. Messages go
+through the egress proxy to the channel's host only, once that host is approved under Internet access. A channel posts:
   - open incidents at or above its lowest severity (once per incident, also when an incident is raised to it later),
   - escalations (escalation.py): incidents nobody picked up in time.
 Only incidents that appear after the channel was added are posted, never the backlog. A message holds the severity,
 incident number, status and a link to the console; with content "title" also the incident title, asset and rule code.
-Never alert logs, evidence or anything that lets someone act from Teams: the link opens the console, where sign-in and
-MFA apply. Failed messages are retried a few times, then left as errors on the channel's card.
+Never alert logs, evidence or anything that lets someone act from the message: the link opens the console, where
+sign-in and MFA apply. Failed messages are retried a few times, then left as errors on the channel's card.
 """
 
+import hashlib
 import json
 import re
+import time
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 
@@ -28,6 +33,8 @@ from .feeds import _status, clean
 from .models import Incident, Integration, Notification
 
 TEMPLATE = "teams"
+TEMPLATES = ("teams", "whatsapp", "email")
+GRAPH = "https://graph.microsoft.com"
 HOST_SUFFIXES = (".logic.azure.com", ".api.powerplatform.com", ".webhook.office.com")
 MAX_ATTEMPTS = 5
 PER_ROUND = 10                 # messages per channel per minute, at most
@@ -52,7 +59,7 @@ def webhook_host(url: str) -> str:
 
 
 def channels(db: Session) -> list[Integration]:
-    return [r for r in ig.added(db, TEMPLATE) if r.enabled]
+    return [r for r in ig.added(db) if r.template in TEMPLATES and r.enabled]
 
 
 def _channel_status(db: Session, name: str, **result) -> None:
@@ -102,15 +109,38 @@ def collect(db: Session, now: datetime | None = None) -> int:
     return queued
 
 
-def card(inc: Incident, event: str, content: str = "title") -> dict:
-    """The Adaptive Card message for one incident event."""
+def _head(inc: Incident, event: str) -> str:
     sev = inc.severity.upper()
     if event == "incident":
-        head = f"{sev} incident #{inc.id}"
-    elif event == "escalation-1":
-        head = f"Escalation: {sev} incident #{inc.id} has not been picked up"
-    else:
-        head = f"Escalation: {sev} incident #{inc.id} is still not picked up"
+        return f"{sev} incident #{inc.id}"
+    if event == "escalation-1":
+        return f"Escalation: {sev} incident #{inc.id} has not been picked up"
+    return f"Escalation: {sev} incident #{inc.id} is still not picked up"
+
+
+def _console(path: str) -> str:
+    base = (get_settings().console_url or "").rstrip("/")
+    return f"{base}{path}" if base.startswith("https://") else ""
+
+
+def text(inc: Incident, event: str, content: str = "title") -> tuple[str, list[str], str]:
+    """One incident event as plain text, for WhatsApp and email: a heading, the lines under it, the console link.
+    The same facts as the Teams card, and no more."""
+    lines = [f"Severity: {inc.severity}", f"Status: {inc.status}",
+             f"Owner: {_plain(inc.assignee, 64) or 'Unassigned'}"]
+    if inc.created_at:
+        lines.append("Opened: " + inc.created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"))
+    if content == "title":
+        asset = _plain(inc.agent_name or inc.src_ip or "", 128)
+        lines[:0] = [x for x in (_plain(inc.title, 200), f"Rule: {_plain(inc.code or inc.rule, 32)}",
+                                 f"Asset: {asset}" if asset else "") if x]
+        lines.append(f"Alerts: {inc.alert_count}")
+    return _head(inc, event), lines, _console(f"/incidents?id={inc.id}")
+
+
+def card(inc: Incident, event: str, content: str = "title") -> dict:
+    """The Adaptive Card message for one incident event."""
+    head = _head(inc, event)
     body: list[dict] = [{"type": "TextBlock", "text": head, "weight": "Bolder", "size": "Medium", "wrap": True,
                          "color": "Attention" if inc.severity in ("critical", "high") else "Warning"}]
     facts = [{"title": "Severity", "value": inc.severity}, {"title": "Status", "value": inc.status},
@@ -149,13 +179,129 @@ def post(url: str, payload: dict) -> None:
         raise ServiceError(f"Teams answered {status}")
 
 
+def _list(value) -> list[str]:
+    return [x for x in re.split(r"[,\s]+", str(value or "")) if x]
+
+
+def post_whatsapp(url: str, token: str, payload: dict) -> None:
+    """POST one WhatsApp Cloud API message through the egress proxy. Errors never include the token."""
+    from .providers import ServiceError, http
+    status, data = http("POST", url, {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+                        json.dumps(payload).encode(), max_bytes=64 * 1024)
+    if status in (200, 201):
+        return
+    try:
+        why = (json.loads(data or b"{}").get("error") or {}).get("message") or ""
+    except (ValueError, AttributeError):
+        why = ""
+    why = clean(str(why).replace(token, "[token]"), 200)
+    if status in (401, 403):
+        raise ServiceError(f"WhatsApp refused the access token ({status}): {why or 'store a new token'}")
+    if status == 429:
+        raise ServiceError("WhatsApp is throttling this number (429); the message is retried")
+    raise ServiceError(f"WhatsApp answered {status}" + (f": {why}" if why else ""))
+
+
+def whatsapp(creds: dict, st: dict, head: str, lines: list[str], link: str) -> str | None:
+    """Send one message to every number of a WhatsApp channel. Returns None, or what failed when only some of the
+    numbers could be reached; raises when none could."""
+    from .providers import ServiceError
+    url, token = str(st.get("api_url") or ""), str(creds.get("access_token") or "")
+    numbers = _list(st.get("recipients"))
+    if not (url and token and numbers):
+        raise ServiceError("enter the API link, the access token and at least one number")
+    template = str(st.get("template_name") or "")
+    parts = [head, *lines, *([link] if link else [])]
+    if template:        # one variable, on one line: WhatsApp refuses line breaks inside a template variable
+        one = re.sub(r"\s+", " ", " | ".join(parts))[:1000]
+        message = {"type": "template", "template": {
+            "name": template, "language": {"code": str(st.get("template_language") or "en")},
+            "components": [{"type": "body", "parameters": [{"type": "text", "text": one}]}]}}
+    else:
+        message = {"type": "text", "text": {"preview_url": False, "body": "\n".join(parts)[:4000]}}
+    failed = []
+    for number in numbers:
+        try:
+            post_whatsapp(url, token, {"messaging_product": "whatsapp", "recipient_type": "individual",
+                                       "to": number, **message})
+        except ServiceError as exc:
+            failed.append(f"number ending {number[-4:]}: {exc}")
+    if len(failed) == len(numbers):
+        raise ServiceError(clean("; ".join(failed), 500))
+    return clean("not delivered to " + "; ".join(failed), 500) if failed else None
+
+
+_mail_tokens: dict[tuple, tuple[str, float]] = {}
+
+
+def post_email(creds: dict, st: dict, subject: str, body: str) -> None:
+    """Send one plain-text message from the channel's Microsoft 365 mailbox (Microsoft Graph, through the egress
+    proxy). Errors never include the client secret."""
+    from . import cloud_azure
+    from .providers import ServiceError, http
+    sender, to = str(st.get("sender") or ""), _list(st.get("recipients"))
+    if not (sender and to):
+        raise ServiceError("enter the mailbox to send from and at least one address to send to")
+    secret = hashlib.sha256(str(creds.get("client_secret")).encode()).hexdigest()
+    key = (st.get("tenant_id"), st.get("client_id"), secret)
+    kept = _mail_tokens.get(key)
+    if kept is None or kept[1] < time.monotonic():
+        kept = (cloud_azure.token(creds, st, http, scope=f"{GRAPH}/.default"), time.monotonic() + 45 * 60)
+        if len(_mail_tokens) >= 50:
+            _mail_tokens.clear()
+        _mail_tokens[key] = kept
+    payload = {"message": {"subject": clean(subject, 200), "body": {"contentType": "Text", "content": body},
+                           "toRecipients": [{"emailAddress": {"address": a}} for a in to]},
+               "saveToSentItems": False}
+    status, _ = http("POST", f"{GRAPH}/v1.0/users/{urllib.parse.quote(sender)}/sendMail",
+                     {"Content-Type": "application/json", "Authorization": f"Bearer {kept[0]}"},
+                     json.dumps(payload).encode(), max_bytes=64 * 1024)
+    if status == 202:
+        return
+    if status == 401:
+        _mail_tokens.pop(key, None)
+        raise ServiceError("Microsoft 365 refused the app sign-in (401); the message is retried")
+    if status == 403:
+        raise ServiceError("Microsoft 365 refused to send (403): the app needs the Mail.Send application permission "
+                           "with admin consent, and must be allowed to send from this mailbox")
+    if status == 404:
+        raise ServiceError("Microsoft 365 does not know the mailbox to send from (404)")
+    if status == 429:
+        raise ServiceError("Microsoft 365 is throttling this mailbox (429); the message is retried")
+    raise ServiceError(f"Microsoft 365 answered {status}")
+
+
+FOOTER = "Sent by Cyber Sentinel. Sign in to the console to work on it; nothing can be done from this message."
+
+
+def email(creds: dict, st: dict, head: str, lines: list[str], link: str) -> None:
+    post_email(creds, st, f"[Cyber Sentinel] {head}", "\n".join([head, "", *lines, "", *([link, ""] if link else []),
+                                                                  FOOTER]))
+
+
+def _deliver(db: Session, r: Integration, payload: dict, head: str, lines: list[str], link: str) -> str | None:
+    """Send one message to one channel, in that channel's own form. Returns a note when it was delivered only in
+    part (some WhatsApp numbers refused)."""
+    from . import sources
+    from .providers import ServiceError
+    creds, st = sources.creds(db, r.name), ig.settings(db, r.name)
+    if r.template == "whatsapp":
+        return whatsapp(creds, st, head, lines, link)
+    if r.template == "email":
+        return email(creds, st, head, lines, link)
+    url = str(creds.get("webhook_url") or "")
+    if not url:
+        raise ServiceError("no webhook URL is stored for this channel")
+    post(url, payload)
+    return None
+
+
 def _backoff(attempts: int) -> timedelta:
     return timedelta(minutes=min(60, 2 ** attempts))
 
 
 def send(db: Session, now: datetime | None = None) -> int:
     """Send waiting messages, at most PER_ROUND per channel. Returns how many were sent."""
-    from . import sources
     from .providers import ServiceError
     now = now or datetime.now(UTC)
     rows = db.execute(select(Notification).where(Notification.status == "pending")
@@ -190,11 +336,9 @@ def send(db: Session, now: datetime | None = None) -> int:
         per[n.channel] = per.get(n.channel, 0) + 1
         n.attempts, n.last_attempt = n.attempts + 1, now
         try:
-            url = str(sources.creds(db, n.channel).get("webhook_url") or "")
-            if not url:
-                raise ServiceError("no webhook URL is stored for this channel")
-            post(url, card(inc, n.event, str(ig.settings(db, n.channel).get("content") or "title")))
-            n.status, n.sent_at, n.error = "sent", now, None
+            content = str(ig.settings(db, n.channel).get("content") or "title")
+            note = _deliver(db, r, card(inc, n.event, content), *text(inc, n.event, content))
+            n.status, n.sent_at, n.error = "sent", now, note
             sent += 1
         except (ServiceError, ValueError) as exc:
             n.error = clean(str(exc), 500)
@@ -245,19 +389,30 @@ def platform_card(new: list[dict], recovered: list[dict], minimal: bool = False)
         body.append({"type": "TextBlock", "wrap": True, "isSubtle": True,
                      "text": f"From {_when(r.get('first_seen'))} to {_when(r.get('ended'))}"})
     actions = []
-    base = (get_settings().console_url or "").rstrip("/")
-    if base.startswith("https://"):
-        actions.append({"type": "Action.OpenUrl", "title": "Open Platform health", "url": f"{base}/admin/health"})
+    if _console("/admin/health"):
+        actions.append({"type": "Action.OpenUrl", "title": "Open Platform health", "url": _console("/admin/health")})
     content = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
                "version": "1.4", "body": body, "actions": actions}
     return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
                                                 "contentUrl": None, "content": content}]}
 
 
+def platform_text(new: list[dict], recovered: list[dict], minimal: bool = False) -> tuple[str, list[str], str]:
+    """The same platform message as plain text, for WhatsApp and email."""
+    lines = []
+    for p in new:
+        lines.append(f"Problem: {_plain(p.get('title'), 200)}")
+        if p.get("detail") and not minimal:
+            lines.append(_plain(p["detail"], 400))
+    for r in recovered:
+        lines.append(f"Resolved: {_plain(r.get('title'), 200)} "
+                     f"(from {_when(r.get('first_seen'))} to {_when(r.get('ended'))})")
+    return "Cyber Sentinel platform", lines, _console("/admin/health")
+
+
 def post_platform(db: Session, new: list[dict], recovered: list[dict]) -> bool:
     """Post platform problems and recoveries to every channel with "Post platform problems" on. True when the
     message reached at least one channel, or when no channel wants it (nothing to wait for)."""
-    from . import sources
     from .providers import ServiceError
     wanted = [r for r in channels(db) if ig.settings(db, r.name).get("platform", 1)]
     if not wanted:
@@ -268,10 +423,8 @@ def post_platform(db: Session, new: list[dict], recovered: list[dict]) -> bool:
             continue
         minimal = ig.settings(db, r.name).get("content") == "minimal"
         try:
-            url = str(sources.creds(db, r.name).get("webhook_url") or "")
-            if url:
-                post(url, platform_card(new, recovered, minimal))
-                delivered = True
+            _deliver(db, r, platform_card(new, recovered, minimal), *platform_text(new, recovered, minimal))
+            delivered = True
         except (ServiceError, ValueError) as exc:
             _channel_status(db, r.name, success=False, error=clean(str(exc), 500))
     return delivered
@@ -293,4 +446,25 @@ def test(creds: dict, settings: dict) -> str:
     return "test message posted to the Teams channel"
 
 
-TEST = {TEMPLATE: test}
+def _test_lines(settings: dict) -> list[str]:
+    return ["Notifications from Cyber Sentinel work here.",
+            f"New incidents at {settings.get('min_severity') or 'high'} or above and escalations are sent here."]
+
+
+def test_whatsapp(creds: dict, settings: dict) -> str:
+    """Connection test: a test message to every number of the channel."""
+    note = whatsapp(creds, settings, "Cyber Sentinel test message", _test_lines(settings), "")
+    n = len(_list(settings.get("recipients")))
+    if note:
+        return f"test message sent, but {note}"
+    return f"test message sent to {n} WhatsApp " + ("number" if n == 1 else "numbers")
+
+
+def test_email(creds: dict, settings: dict) -> str:
+    """Connection test: a test message to every address of the channel."""
+    email(creds, settings, "Cyber Sentinel test message", _test_lines(settings), "")
+    n = len(_list(settings.get("recipients")))
+    return f"test message sent to {n} " + ("address" if n == 1 else "addresses") + f" from {settings.get('sender')}"
+
+
+TEST = {TEMPLATE: test, "whatsapp": test_whatsapp, "email": test_email}
