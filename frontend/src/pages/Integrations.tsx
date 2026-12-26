@@ -184,8 +184,8 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
       <p className="muted small">{c.about}</p>
       {st && (
         <p className="small">
-          {st.last_success ? <>{c.template === "teams" ? "Last message" : "Last data"} {ago(st.last_success)}</> : c.feed ? "No data yet" : ""}
-          {typeof st.items === "number" && st.items > 0 && <> · {st.items} {c.template === "teams" ? "messages sent" : "indicators"}</>}
+          {st.last_success ? <>{c.category === "Notifications" ? "Last message" : "Last data"} {ago(st.last_success)}</> : c.feed ? "No data yet" : ""}
+          {typeof st.items === "number" && st.items > 0 && <> · {st.items} {c.category === "Notifications" ? "messages sent" : "indicators"}</>}
           {typeof st.lookups_24h === "number" && c.lookups.length > 0 && <> {st.last_success ? "·" : ""} {st.lookups_24h} lookups in 24 h</>}
           {st.last_error && <span className="error"> · {st.last_error}</span>}
         </p>

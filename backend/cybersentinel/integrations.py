@@ -85,6 +85,26 @@ def _limits(per_minute: int, per_day: int) -> tuple[Field, ...]:
                   help="Match your plan with the service; the free plan's limits are the default."))
 
 
+_CHANNEL_FIELDS = (
+    Field("min_severity", "Lowest severity sent", kind="select", required=False, default="high",
+          options=("critical", "high", "medium")),
+    Field("new_incidents", "Send new incidents", kind="bool", required=False, default=1),
+    Field("escalations", "Send escalations", kind="bool", required=False, default=1,
+          help="Incidents nobody picked up within the escalation timers (Incidents page)."),
+    Field("platform", "Send platform problems", kind="bool", required=False, default=1,
+          help="Cyber Sentinel itself going blind: OpenBao sealed, a data source silent, agents that stopped "
+               "reporting, and when each is resolved."),
+    Field("content", "Message content", kind="select", required=False, default="title",
+          options=("title", "minimal"),
+          help="title = severity, number, incident title, asset and rule code; minimal = severity, number and "
+               "a link only."),
+)
+_CHANNEL_NOTES = (
+    "Sent: severity, incident number, status, owner and a link to the console (with 'title' also the incident "
+    "title, asset name and rule code). Never alert logs or evidence; nothing can be done from the message.",
+    "Only incidents that appear after the channel is added are sent, never the backlog.",
+)
+
 _NOT_SENT = "Only the indicator itself is sent (an IP address, domain or file hash): never logs, host names or user names."
 
 CATALOGUE: tuple[Kind, ...] = (
@@ -524,6 +544,48 @@ CATALOGUE: tuple[Kind, ...] = (
                 "Sent: severity, incident number, status, owner and a link to the console (with 'title' also the incident "
                 "title, asset name and rule code). Never alert logs or evidence; nothing can be done from Teams.",
                 "Only incidents that appear after the channel is added are posted, never the backlog.")),
+    Kind("whatsapp", "WhatsApp numbers", "Notifications",
+         "Sends new high and critical incidents, and incidents nobody picked up in time (escalations), to WhatsApp "
+         "numbers through your own WhatsApp Business API link.", True,
+         (Field("api_url", "API link (messages address)", kind="url",
+                help="The address messages are posted to, from your WhatsApp Business account, for example "
+                     "https://graph.facebook.com/v21.0/<phone number ID>/messages. Messages are sent in the WhatsApp "
+                     "Cloud API format."),
+          Field("access_token", "Access token", secret=True, kind="password",
+                help="A permanent (system user) token with the whatsapp_business_messaging permission. Treat it "
+                     "like a password."),
+          Field("recipients", "Numbers to alert",
+                help="Up to 5 numbers in international format, comma-separated, for example 971501234567. Saving "
+                     "sends a test message to each of them."),
+          Field("template_name", "Approved message template", required=False,
+                help="WhatsApp delivers free text only to a number that wrote to your business number in the last "
+                     "24 hours. For alerts at any time, create a template in your WhatsApp Business account whose "
+                     "body is one variable, {{1}}, wait for its approval and enter its name here. Blank = free text."),
+          Field("template_language", "Template language", required=False, default="en",
+                help="The language code the template was created with, for example en or en_US."),
+          *_CHANNEL_FIELDS),
+         worker="cs-intel", addable=True, multiple=True,
+         notes=("Messages go through the egress proxy to the API link's host only, after approval under Internet "
+                "access. Use Test to send a test message to every number.", *_CHANNEL_NOTES)),
+    Kind("email", "Email (Microsoft 365 mailbox)", "Notifications",
+         "Sends new high and critical incidents, and incidents nobody picked up in time (escalations), by email "
+         "from a Microsoft 365 mailbox.", True,
+         (Field("tenant_id", "Directory (tenant) ID"),
+          Field("client_id", "Application (client) ID",
+                help="An app registration used only for sending these messages, with the Microsoft Graph "
+                     "application permission Mail.Send and admin consent. Do not reuse the read-only app of the "
+                     "Microsoft 365 integration."),
+          Field("client_secret", "Client secret", secret=True, kind="password"),
+          Field("sender", "Send from (mailbox)", help="A mailbox in that tenant, for example soc-alerts@example.com."),
+          Field("recipients", "Send to", help="Up to 10 addresses, comma-separated. Saving sends a test message."),
+          *_CHANNEL_FIELDS),
+         worker="cs-intel", addable=True, multiple=True,
+         hosts=("login.microsoftonline.com", "graph.microsoft.com"),
+         notes=("Messages go through the egress proxy to login.microsoftonline.com and graph.microsoft.com only, "
+                "after approval under Internet access. The server reaches the internet over HTTPS only, so mail is "
+                "sent through Microsoft Graph, not SMTP.",
+                "Mail.Send lets the app send as any mailbox of the tenant: limit it to the one sender mailbox with an "
+                "application access policy in Exchange Online.", *_CHANNEL_NOTES)),
     Kind("syslog", "Syslog device", "Network", "Switches, routers and appliances by syslog.", False,
          planned="module 8"),
     Kind("active_directory", "Active Directory", "Identity and cloud",
@@ -628,8 +690,8 @@ def hosts_for(kind: Kind, values: dict) -> tuple[str, ...]:
     if kind.name == "teams":
         host = str(values.get("webhook_host") or "").lower()
         return (host,) if host else ()
-    if kind.name in ("feed", "advisory_feed", "sentinelone"):
-        key = "console_url" if kind.name == "sentinelone" else "url"
+    if kind.name in ("feed", "advisory_feed", "sentinelone", "whatsapp"):
+        key = {"sentinelone": "console_url", "whatsapp": "api_url"}.get(kind.name, "url")
         host = (urllib.parse.urlsplit(str(values.get(key) or "")).hostname or "").lower()
         return (host,) if host else ()
     if kind.name == "oci":

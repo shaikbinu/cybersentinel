@@ -90,7 +90,7 @@ function EscalationSettings() {
     <details className="panel escalation-settings" aria-label="Escalation timers">
       <summary><strong>Escalation timers</strong> <span className="muted small">({summary})</span></summary>
       <div className="panel-body">
-        <p className="muted small">An open incident that nobody takes or moves on from New within its severity's time is escalated: a timeline note, an audit record and a message to the Teams channels set up under Integrations. If it is still not picked up at twice the time, it is escalated once more. Escalation never changes the status, severity or owner. 0 = no timer.</p>
+        <p className="muted small">An open incident that nobody takes or moves on from New within its severity's time is escalated: a timeline note, an audit record and a message to the notification channels (Teams, WhatsApp, email) set up under Integrations. If it is still not picked up at twice the time, it is escalated once more. Escalation never changes the status, severity or owner. 0 = no timer.</p>
         <div className="row filters">
           <label><input type="checkbox" checked={draft.enabled} disabled={!edit} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Timers on</label>
           {SEVERITIES.map((s) => (
