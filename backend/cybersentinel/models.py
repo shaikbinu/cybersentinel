@@ -604,6 +604,45 @@ class IncidentNote(Base):
     text: Mapped[str] = mapped_column(String(4000))
 
 
+class IncidentEvidence(Base):
+    """One dated fact a collector found for an incident (evidence.py): what happened, on which computer, whether it
+    points to an attack, and a reference back to the record it was read from."""
+    __tablename__ = "incident_evidence"
+    __table_args__ = (UniqueConstraint("incident_id", "collector", "ref"), {"schema": "events"})
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())   # the incident's customer
+    incident_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("events.incidents.id", ondelete="CASCADE"))
+    collector: Mapped[str] = mapped_column(String(32))
+    ref: Mapped[str] = mapped_column(String(220))          # e.g. wazuh:<index>/<document id>
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(String(16))          # process / file / registry / logon / network / ...
+    host: Mapped[str | None] = mapped_column(String(128))
+    text: Mapped[str] = mapped_column(String(600))
+    weight: Mapped[str] = mapped_column(String(8), default="neutral")   # for / against / neutral
+    details: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class EvidenceRun(Base):
+    """What one collector reported for one incident: pending, collected, nothing (found), failed."""
+    __tablename__ = "incident_evidence_runs"
+    __table_args__ = {"schema": "events"}
+
+    incident_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("events.incidents.id", ondelete="CASCADE"),
+                                             primary_key=True)
+    collector: Mapped[str] = mapped_column(String(32), primary_key=True)
+    customer_id: Mapped[int] = mapped_column(Integer, server_default=FetchedValue())   # the incident's customer
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    requested_by: Mapped[str] = mapped_column(String(64), default="system")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    facts: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int | None] = mapped_column(Integer)      # events that matched in the source, before the limit
+    note: Mapped[str | None] = mapped_column(String(500))
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AiRequest(Base):
     """One request to a model through the AI Gateway (module 5): the AI decision audit trail."""
     __tablename__ = "ai_requests"
