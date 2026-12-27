@@ -46,7 +46,8 @@ def _alert(db, minutes_ago, rule, raw=None, agent="PC-84", agent_id="012", sourc
 
 def _incident(db, alerts, **kw):
     inc = Incident(title=kw.pop("title", "Suspicious program"), severity="high", status=kw.pop("status", "new"),
-                   dedup_key=f"ev{_n[0]}", summary="", mitre_ids=[], alert_count=len(alerts),
+                   rule=kw.pop("rule", "single"), dedup_key=f"ev{_n[0]}", summary="", mitre_ids=[],
+                   alert_count=len(alerts),
                    first_seen=min(a.ts for a in alerts), last_seen=max(a.ts for a in alerts), **kw)
     db.add(inc)
     db.flush()
