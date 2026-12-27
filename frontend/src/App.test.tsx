@@ -1426,6 +1426,64 @@ describe("incident investigation", () => {
     expect(screen.getByRole("region", { name: "Investigation" })).toHaveTextContent("Microsoft 365 4, Wazuh 1");
   });
 
+  it("shows the evidence pack with its collectors, the process tree and the timeline, and asks Wazuh again", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 32, title: "Suspicious program", severity: "high", status: "new", rule: "single",
+      summary: "x", agent_name: "PC-84", src_ip: null, mitre_ids: [], alert_count: 1, first_seen: t, last_seen: t,
+      assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null };
+    const fact = (text: string, extra = {}) => ({ ts: t, collector: "wazuh_events", source: "Wazuh", kind: "process", host: "PC-84", text,
+      weight: "neutral", ref: `wazuh:idx/${text}`, in_incident: false, level: 3, rule_id: "61603", event: null, message: null, fields: [], checks: [], ...extra });
+    const node = (name: string, extra = {}) => ({ name, image: `C:\\${name}`, command: null, user: null, host: "PC-84", ts: t, weight: "neutral",
+      in_incident: false, stub: false, children: [], ...extra });
+    const collector = (status: string, extra = {}) => ({ key: "wazuh_events", name: "Wazuh events around the alert", status, note: null, facts: 1,
+      total: 1, at: t, requested_by: "system", window_start: t, window_end: t, ...extra });
+    const pack = (wazuh: object) => ({
+      incident_id: 32, generated_at: t,
+      collectors: [{ key: "alerts", name: "Alerts of this incident", status: "collected", note: null, facts: 1, total: null, at: null,
+        requested_by: null, window_start: null, window_end: null }, wazuh],
+      facts: [
+        fact("powershell.exe was started by winword.exe: Suspicious process", { collector: "alerts", in_incident: true, weight: "for",
+          checks: [{ weight: "for", text: "A document or script program (winword.exe) started powershell.exe." }],
+          fields: [{ label: "Command line", value: "powershell.exe -enc QUJD" }] }),
+        fact("cmd.exe was started by powershell.exe: Process creation"),
+      ],
+      kinds: { process: 2 }, weights: { for: 1, against: 0, neutral: 1 },
+      process_tree: [node("winword.exe", { stub: true, ts: null, children: [
+        node("powershell.exe", { in_incident: true, weight: "for", command: "powershell.exe -enc QUJD", children: [node("cmd.exe")] })] })],
+    });
+    let asked = 0;
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 1, handled: 0, proposals: 0 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/32": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [], playbooks: [] } }),
+      "GET /api/v1/incidents/32/evidence": () => ({ status: 200, body: pack(collector("collected")) }),
+      "POST /api/v1/incidents/32/evidence/collect": () => { asked += 1; return { status: 202, body: pack(collector("pending", { note: "Asked for." })) }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "#32 Suspicious program" }));
+    const region = await screen.findByRole("region", { name: "Evidence pack" });
+    const collectors = within(region).getByRole("list", { name: "Evidence collectors" });
+    expect(collectors).toHaveTextContent("Collected Alerts of this incident");
+    expect(collectors).toHaveTextContent("Collected Wazuh events around the alert");
+    expect(region).toHaveTextContent("2 facts · 1 point to an attack · 0 point away · 1 neutral");
+    const tree = within(region).getByRole("group", { name: "Process tree" });
+    expect(tree).toHaveTextContent("winword.exe");
+    expect(tree).toHaveTextContent("no start event of its own in the pack");
+    expect(within(tree).getAllByRole("listitem")).toHaveLength(3);
+    const timeline = within(region).getByRole("table", { name: "Evidence timeline" });
+    expect(within(timeline).getAllByRole("row")).toHaveLength(3);
+    expect(timeline).toHaveTextContent("in this incident");
+    expect(timeline).toHaveTextContent("Points to an attack: A document or script program (winword.exe) started powershell.exe.");
+    await userEvent.click(within(region).getByRole("button", { name: "Collect again" }));
+    expect(await within(region).findByRole("button", { name: "Queued…" })).toBeDisabled();
+    expect(asked).toBe(1);
+    expect(collectors).toHaveTextContent("Queued Wazuh events around the alert");
+    expect(collectors).toHaveTextContent("Asked for.");
+  });
+
   it("shows the email security grade and what to fix for each domain", async () => {
     const chk = (state: string, summary: string, fix = "") => ({ state, summary, fix });
     routes = {

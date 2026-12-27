@@ -174,6 +174,28 @@ export interface AlertDetail {
 }
 export type AiProposal = "close_benign" | "close_false_positive" | "escalate";
 export type Verdict = "confirmed" | "likely" | "check" | "patch" | "expected" | "false_positive";
+// The evidence pack of an incident (backend evidence.py): dated facts from every collector and what each reported.
+export type EvidenceWeight = "for" | "against" | "neutral";
+export type CollectorStatus = "collected" | "nothing" | "not_connected" | "failed" | "pending" | "idle";
+export interface EvidenceCollector {
+  key: string; name: string; status: CollectorStatus; note: string | null; facts: number; total: number | null;
+  at: string | null; requested_by: string | null; window_start: string | null; window_end: string | null;
+}
+export interface EvidenceFact {
+  ts: string; collector: string; source: string | null; kind: string; host: string | null; text: string;
+  weight: EvidenceWeight; ref: string; in_incident: boolean; level: number | null; rule_id: string | null;
+  event: string | null; message: string | null; fields: { label: string; value: string }[];
+  checks: { weight: EvidenceWeight; text: string }[];
+}
+export interface ProcessNode {
+  name: string; image: string | null; command: string | null; user: string | null; host: string | null;
+  ts: string | null; weight: EvidenceWeight; in_incident: boolean; stub: boolean; children: ProcessNode[];
+}
+export interface EvidencePackData {
+  incident_id: number; generated_at: string; collectors: EvidenceCollector[]; facts: EvidenceFact[];
+  kinds: Record<string, number>; weights: Record<EvidenceWeight, number>; process_tree: ProcessNode[];
+}
+
 export type CheckStatus = "found" | "clear" | "unknown";
 export interface InvestigationGroup {
   source: string; source_label: string; rule_id: string; rule: string; host: string | null; account: string | null;

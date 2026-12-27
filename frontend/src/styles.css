@@ -337,6 +337,13 @@ tr.selected td { background: color-mix(in srgb, var(--accent) 10%, transparent);
 .chains > li.chain-critical, .chains > li.chain-high { border-left-color: var(--bad); }
 .chains ol { margin: 0.25rem 0 0; padding-left: 1.2rem; }
 tr.in-incident td { background: rgba(34, 211, 197, 0.06); }
+.process-tree ul { list-style: none; margin: 0; padding-left: 1.1rem; border-left: 1px solid var(--line); }
+.process-tree > ul { padding-left: 0; border-left: 0; }
+.process-tree li { margin: 0.3rem 0; }
+.process-tree .pill { margin-left: 0.4rem; }
+.evidence-pack .command { overflow-wrap: anywhere; color: var(--muted); }
+.evidence-pack .fact-row { display: contents; }
+.evidence-pack td details > summary { cursor: pointer; }
 .ai-badge { font-size: 0.7rem; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
   padding: 0.05rem 0.5rem; margin-left: 0.5rem; vertical-align: middle; }
 .ai-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; margin: 0.5rem 0; }
