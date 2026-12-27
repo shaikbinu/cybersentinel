@@ -3,6 +3,8 @@
 - Alerts: searched in the Wazuh indexer (wazuh-alerts-*) from the last checkpoint, normalised and stored in
   events.alerts. Only alerts at or above CS_WAZUH_MIN_LEVEL are kept; the full stream stays in Wazuh.
 - Endpoints: the Wazuh manager API agent list, stored in assets.endpoints.
+- Evidence: for a few incidents per pass, the events Wazuh stored about the same computers around the alert
+  (evidence.py), from level 3, stored with the incident.
 
 Wazuh uses self-signed certificates. The deploy step records the SHA-256 fingerprint of each service's
 certificate in OpenBao next to the credentials, and every connection is refused unless the presented
@@ -502,6 +504,19 @@ def _vulns(db: Session, indexer: PinnedClient, auth: str) -> None:
         log.warning("wazuh vulnerabilities: %s", exc)
 
 
+def _evidence(db: Session, indexer: PinnedClient, auth: str) -> None:
+    """Evidence packs (evidence.py): the events around the incidents that are due, a few per pass, read-only. A
+    failure is reported on the incident and never stops the alert feed."""
+    from .. import evidence
+    try:
+        n = evidence.collect_due(db, indexer, auth)
+        if n:
+            log.info("wazuh: events around %d incident(s) collected", n)
+    except Exception as exc:  # noqa: BLE001 (never stop the alert feed)
+        db.rollback()
+        log.warning("wazuh evidence: %s", exc)
+
+
 def _sysmon(db: Session, indexer: PinnedClient, auth: str, api: PinnedClient, creds: dict) -> None:
     """Sysmon coverage, every 6 hours (sysmon.py). A failure is shown on the Endpoint Security page and never stops
     the alert feed."""
@@ -533,6 +548,7 @@ def run_once(creds: dict, agents: bool = True) -> dict:
         except (RuntimeError, ValueError, OSError) as exc:
             log.warning("wazuh newest alert: %s", exc)
         _vulns(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
+        _evidence(db, indexer, _basic(creds["indexer_user"], creds["indexer_password"]))
         if agents:
             api = PinnedClient(api_url, creds["api_fingerprint"])
             detail["agents"] = pull_agents(db, api, creds["api_user"], creds["api_password"])
