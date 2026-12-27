@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import ai_risk, alert_facts, audit, escalation, incidents, investigation, playbooks, rulebook
+from .. import ai_risk, alert_facts, audit, escalation, evidence, incidents, investigation, playbooks, rulebook
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
@@ -230,6 +230,27 @@ def get_investigation(iid: int, p: Principal = Depends(require("incidents.read")
     """The automatic investigation: who is involved, everything they did across all sources 24 hours either side,
     attack-chain patterns and the checklist for this kind of incident. Computed live, read-only."""
     return investigation.investigate(db, _get(db, iid))
+
+
+@router.get("/{iid}/evidence")
+def get_evidence(iid: int, p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """The evidence pack: the incident's alerts and what the collectors stored about the same computers around
+    them, as one list of dated facts, what each collector reported, and the process tree. Read-only."""
+    return evidence.pack(db, _get(db, iid))
+
+
+@router.post("/{iid}/evidence/collect", status_code=202)
+def collect_evidence(iid: int, request: Request, p: Principal = Depends(require("incidents.write")),
+                     db: Session = Depends(get_db)):
+    """Ask the Wazuh connector to read the events around this incident (again). The API itself never contacts
+    Wazuh: the connector collects on its next pass. Audited."""
+    inc = _get(db, iid)
+    if not evidence.wazuh_connected(db, inc):
+        raise Problem(409, "Wazuh is not connected for this client")
+    evidence.request(db, inc, p.user.username)
+    _audit(db, request, p, "incident.evidence_collect", iid, {"collector": evidence.WAZUH})
+    db.commit()
+    return evidence.pack(db, inc)
 
 
 @router.patch("/{iid}", response_model=IncidentOut)
