@@ -439,11 +439,18 @@ services:
       CS_AI_GATEWAY_URL: http://ai-gateway:8100
       CS_AI_GATEWAY_TOKEN_FILE: /run/secrets/ai_gateway_token
       CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}
+      # Claude review: read-only AppRole for the Claude API key only (step 34, run by step 41). Until that step
+      # has run the two files are empty and no review is made.
+      CS_BAO_ROLE_ID_FILE: /run/secrets/ai_bao_role_id
+      CS_BAO_SECRET_ID_FILE: /run/secrets/ai_bao_secret_id
+      CS_INTERNAL_DOMAINS: ${CS_INTERNAL_DOMAINS:-}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/postgres_app:/run/secrets/postgres_app:ro
       - /opt/cybersentinel/secrets/api_secret_key:/run/secrets/api_secret_key:ro
       - /opt/cybersentinel/secrets/ai_gateway_token:/run/secrets/ai_gateway_token:ro
+      - /opt/cybersentinel/secrets/ai_bao_role_id:/run/secrets/ai_bao_role_id:ro
+      - /opt/cybersentinel/secrets/ai_bao_secret_id:/run/secrets/ai_bao_secret_id:ro
       - /opt/cybersentinel/pki/ca.crt:/run/cs-tls/ca.crt:ro
     networks:
       cs_app: {}
@@ -460,6 +467,8 @@ services:
   # AI Gateway (module 5): the only component that talks to a model. Same image as the API, no database access.
   # Fixed address 172.31.40.10 on the internal cs_ai network: the only address UFW lets reach the production
   # Ollama (172.31.40.1:11434, no internet). The API reaches it on cs_app with a shared token.
+  # Claude review: the gateway reaches the egress proxy on the same internal network (172.31.40.20), which lets
+  # this address reach api.anthropic.com only, and only once that host is approved on the Integrations page.
   ai-gateway:
     <<: *hardening
     image: cybersentinel/api:local
@@ -474,6 +483,8 @@ services:
       CS_AI_EMBED_MODEL: ${CS_AI_EMBED_MODEL:-qwen3-embedding:0.6b}
       CS_AI_TIMEOUT_SECONDS: ${CS_AI_TIMEOUT_SECONDS:-300}
       CS_OLLAMA_URL: http://172.31.40.1:11434
+      CS_EGRESS_PROXY: http://172.31.40.20:3128
+      CS_CLAUDE_MODEL: ${CS_CLAUDE_MODEL:-claude-opus-5-5}
       TZ: UTC
     volumes:
       - /opt/cybersentinel/secrets/ai_gateway_token:/run/secrets/ai_gateway_token:ro
@@ -485,7 +496,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-    mem_limit: 256m
+    mem_limit: 384m
     pids_limit: 64
 
 networks:
