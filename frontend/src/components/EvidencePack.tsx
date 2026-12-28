@@ -129,6 +129,32 @@ export function EvidencePack({ id }: { id: number }) {
         {pack.facts.length.toLocaleString()} fact{pack.facts.length === 1 ? "" : "s"} · {w.for} point to an attack · {w.against} point away · {w.neutral} neutral
       </p>
 
+      {pack.enrichment && pack.enrichment.length > 0 && (
+        <>
+          <h4>What is known about what is involved <span className="muted small">read from what Cyber Sentinel already holds</span></h4>
+          <div role="group" aria-label="Enrichment">
+            {pack.enrichment.map((p) => (
+              <div key={p.key} className="enrichment-part">
+                <div>
+                  <span className={`pill ${STATUS[p.status].cls}`}>{STATUS[p.status].label}</span> <strong>{p.name}</strong>
+                </div>
+                {p.note && <div className="small muted">{p.note}</div>}
+                {p.items.length > 0 && (
+                  <ul className="small">
+                    {p.items.map((i, n) => (
+                      <li key={`${i.ref ?? i.subject}-${n}`}>
+                        <span className="mono">{i.subject}</span>: {i.text}
+                        {i.weight !== "neutral" && <> <span className={`pill ${WEIGHT[i.weight].cls}`}>{WEIGHT[i.weight].label}</span></>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
       {pack.process_tree.length > 0 && (
         <>
           <h4>Which program started which</h4>
