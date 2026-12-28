@@ -50,7 +50,7 @@ AGAIN_AFTER = timedelta(minutes=10)
 RETRY_AFTER = timedelta(minutes=30)  # a failed collection is tried again, while the incident is open and recent
 PER_PASS = 3
 NETWORK_SOURCES = {"fortigate", "paloalto", "clear_ndr"}
-_DETAILS = ("source", "level", "rule_id", "event", "fields", "checks", "message", "proc")
+_DETAILS = ("source", "level", "rule_id", "event", "fields", "checks", "message", "proc", "src_ip")
 
 
 def _kinds(kind: str, ids: str) -> dict[str, str]:
@@ -121,7 +121,9 @@ def fact(a: Alert, collector: str, in_incident: bool) -> dict:
             "kind": kind_of(a), "host": a.agent_name, "text": text[:600], "weight": weight,
             "ref": f"{a.source}:{a.external_id}"[:220], "in_incident": in_incident, "level": a.level,
             "rule_id": a.rule_id, "event": d["event"], "fields": d["fields"], "checks": d["checks"],
-            "message": d["message"], "proc": proc}
+            "message": d["message"], "proc": proc,
+            # the address the event came from (a sign-in, a connection): it ties a fact to a reputation result
+            "src_ip": str(a.src_ip) if a.src_ip else None}
 
 
 def _stored(r: IncidentEvidence) -> dict:

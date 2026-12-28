@@ -156,12 +156,15 @@ function IntegrationCard({ c, reload }: { c: Card; reload: () => Promise<void> }
   const st = c.status;
   const off = !c.enabled;
   const egressWaiting = c.egress.some((e) => e.status !== "approved");
-  const state = off ? "Switched off" : egressWaiting ? "Waiting for approval" : st?.last_error ? "Error"
+  // The client's Claude review card is a switch, not a connection: it is on or off.
+  const state = off ? "Switched off" : c.template === "claude_review" ? "Switched on"
+    : egressWaiting ? "Waiting for approval" : st?.last_error ? "Error"
     : st?.last_success || (c.test_result?.ok && !testPending(c)) ? "Connected" : "Not connected yet";
   const pill = off || state === "Not connected yet" ? "muted" : state === "Error" ? "bad" : state === "Waiting for approval" ? "warn" : "good";
   const pending = testPending(c);
   const byDeployment = c.secret_updated_by === "deployment";
-  const lastData = st?.last_success ? `Last data ${ago(st.last_success)}` : st?.last_error ? "Failing" : c.feed ? "No data yet" : "";
+  const lastData = c.template === "claude_review" ? (st?.last_success ? `Last review ${ago(st.last_success)}` : "No review yet")
+    : st?.last_success ? `Last data ${ago(st.last_success)}` : st?.last_error ? "Failing" : c.feed ? "No data yet" : "";
   return (
     <section className={`integration-row${open ? " open" : ""}`} aria-label={c.label}>
       <div className="irow">
