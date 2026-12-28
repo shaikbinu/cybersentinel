@@ -12,10 +12,10 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from cybersentinel import ai, ai_gateway, review, vault
+from cybersentinel import ai, ai_gateway, integrations, review, vault
 from cybersentinel.config import get_settings
 from cybersentinel.db import _sessionmaker, customer_scope
-from cybersentinel.models import AiRequest, AuditLog, EgressHost, Incident, IncidentNote, Integration
+from cybersentinel.models import AiRequest, Alert, AuditLog, EgressHost, Incident, IncidentNote, Integration
 from cybersentinel.routers import integrations as integrations_router
 
 from .conftest import H, first_customer
@@ -211,6 +211,10 @@ def test_the_worker_reviews_alert_incidents_masked_and_records_where_it_disagree
     fake, _ = claude
     inc = _in_lane(db, _case(db))
     quiet = _in_lane(db, _incident(db, [_alert(db, 30, "Something small")], title="Queue case"), "queue", 30)
+    db.query(Alert).update({"src_ip": "203.0.113.9"})                       # the address the events came from
+    db.commit()
+    card = integrations.BY_NAME["claude_review"]
+    assert integrations.status(db, card) == {"last_success": None, "last_attempt": None, "last_error": None}
     assert _round(db) is None and fake.calls == []                          # off: nothing is sent
     _switch_on(db)
     assert _round(db) == f"review of incident {inc.id}: suspicious, fast (disagrees)"
@@ -224,6 +228,8 @@ def test_the_worker_reviews_alert_incidents_masked_and_records_where_it_disagree
     assert "HOST-1" in sent and "USER-1" in sent and "<incident_data>" in sent
     assert "PC-84" not in sent and "sara" not in sent.lower() and "Queue case" not in sent
     assert "powershell.exe" in sent.lower() and '"lane": "alert"' in sent   # the evidence and the engine's lane
+    assert '"from_address": "203.0.113.9"' in sent                          # a public address is sent as it is
+    assert integrations.status(db, card)["last_success"] == NOW             # the client's card: the last review
 
     db.refresh(inc)
     assert inc.review_lane == "fast" and inc.review_agrees is False and inc.review_note is None
