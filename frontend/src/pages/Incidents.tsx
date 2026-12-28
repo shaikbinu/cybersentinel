@@ -701,9 +701,9 @@ function Evidence({ d }: { d: IncidentDetail }) {
 export function Incidents() {
   const [params, setParams] = useSearchParams();
   const selected = Number(params.get("id")) || null;
-  const [state, setState] = useState("needs_action");
+  const [state, setState] = useState("attention");
   const [rows, setRows] = useState<Incident[] | null>(null);
-  const [counts, setCounts] = useState<{ needs_action: number; handled: number; proposals?: number } | null>(null);
+  const [counts, setCounts] = useState<{ needs_action: number; handled: number; proposals?: number; attention?: number } | null>(null);
   const [rules, setRules] = useState<Rules | null>(null);
   const [lanes, setLanes] = useState<LaneSummary | null>(null);
   const [error, setError] = useState("");
@@ -715,11 +715,11 @@ export function Incidents() {
         setLanes(l);
         setRows(l.drop_audit.sample);
       } else {
-        const q = ["needs_action", "handled", "proposals"].includes(state) ? `state=open&queue=${state}` : `state=${state}`;
+        const q = ["attention", "needs_action", "handled", "proposals"].includes(state) ? `state=open&queue=${state}` : `state=${state}`;
         setRows(await api<Incident[]>(`/incidents?${q}`));
         api<LaneSummary>("/incidents/lanes").then(setLanes).catch(() => undefined);
       }
-      api<{ needs_action: number; handled: number; proposals?: number }>("/incidents/queue").then(setCounts).catch(() => undefined);
+      api<{ needs_action: number; handled: number; proposals?: number; attention?: number }>("/incidents/queue").then(setCounts).catch(() => undefined);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -744,7 +744,7 @@ export function Incidents() {
         <h1>Incidents</h1>
       </div>
       <div className="tabs" role="tablist" aria-label="Incident queue">
-        {([["needs_action", `Needs action${counts ? ` (${counts.needs_action})` : ""}`], ["handled", `Handled automatically${counts ? ` (${counts.handled})` : ""}`],
+        {([["attention", `Needs attention now${counts?.attention != null ? ` (${counts.attention})` : ""}`], ["needs_action", `All needing action${counts ? ` (${counts.needs_action})` : ""}`], ["handled", `Handled automatically${counts ? ` (${counts.handled})` : ""}`],
           ["proposals", `AI proposals${counts?.proposals != null ? ` (${counts.proposals})` : ""}`], ["drop_check", `Drop check${lanes ? ` (${lanes.drop_audit.sample.length})` : ""}`],
           ["open", "All open"], ["closed", "Closed"], ["all", "All"]] as const).map(([k, label]) => (
           <button key={k} role="tab" aria-selected={state === k} onClick={() => setState(k)}>{label}</button>
@@ -765,6 +765,7 @@ export function Incidents() {
       )}
       {state === "proposals" && <p className="muted small">Open incidents where the local AI suggests closing or escalating, with its reason. Open one to accept or reject the proposal; nothing changes until you do.</p>}
       {state === "handled" && <p className="muted small">Incidents the rules judged expected or a false positive, each with the reason: blocked by the firewall with no other sign on the computer, internet attacks that failed, logins from a known site. Open one to see the evidence or move it back to Needs action.</p>}
+      {state === "attention" && <p className="muted small">Only what a person should look at now: the Fast path and Alert lanes of the score engine{counts && counts.attention != null && counts.needs_action > counts.attention ? `. ${counts.needs_action - counts.attention} more wait in the Queue lane for working hours (All needing action)` : ""}. Nothing is hidden or closed by this view.</p>}
       {state === "needs_action" && counts && counts.handled > 0 && <p className="muted small">{counts.handled} more open incident(s) were handled automatically (see that tab).</p>}
       {rules && (
         <p className="muted small">
@@ -774,7 +775,7 @@ export function Incidents() {
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {rows && rows.length === 0 ? (
-        <p className="muted">{state === "needs_action" ? "Nothing needs action." : state === "proposals" ? "No AI proposals waiting." : state === "drop_check" ? "Nothing in the Drop lane waits for a check." : state === "open" ? "No open incidents." : "No incidents."}</p>
+        <p className="muted">{state === "attention" ? "Nothing needs attention now." : state === "needs_action" ? "Nothing needs action." : state === "proposals" ? "No AI proposals waiting." : state === "drop_check" ? "Nothing in the Drop lane waits for a check." : state === "open" ? "No open incidents." : "No incidents."}</p>
       ) : (
         <div className="table-wrap">
           <table aria-label="Incidents">

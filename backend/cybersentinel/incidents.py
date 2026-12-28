@@ -32,6 +32,7 @@ CLOSED = ("resolved", "false_positive")
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 AUTH_GROUPS = ("authentication_failed", "authentication_failures", "invalid_login", "brute_force")
 MERGE_WINDOW = timedelta(hours=24)
+LONG_MERGE = {"m365_account": timedelta(days=7), "web_threat": timedelta(days=14)}
 SOURCE_LABELS = {"wazuh": "Wazuh", "fortigate": "FortiGate", "clear_ndr": "Clear NDR", "sentinelone": "SentinelOne",
                  "m365": "Microsoft 365", "paloalto": "Palo Alto"}
 
@@ -601,7 +602,8 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
     if not fresh:
         return None, False
     # One open incident per Microsoft 365 account while it stays open (attacks on one account go on for days)
-    window = timedelta(days=7) if f.rule == "m365_account" else MERGE_WINDOW
+    # and one per computer for visits to bad sites: the same browser or program goes on for days
+    window = LONG_MERGE.get(f.rule, MERGE_WINDOW)
     inc = db.execute(select(Incident).where(Incident.dedup_key == f.key, Incident.status.in_(OPEN),
                                             Incident.last_seen >= now - window)
                      .order_by(Incident.id.desc()).limit(1)).scalars().first()
@@ -691,6 +693,7 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
         merged += len(others)
     closed += _reclassify_m365(db, now)
     merged += _merge_m365_days(db, now)
+    merged += _merge_web_repeats(db, now)
     has_visible = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
                    .where(noise.visible()))
     for inc in db.execute(select(Incident).where(Incident.status == "new", Incident.created_by == "system",
@@ -703,6 +706,45 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
                      details={"reason": "all alerts hidden by the noise policy", "rule": inc.rule})
         closed += 1
     return {k: v for k, v in (("merged", merged), ("closed", closed)) if v}
+
+
+def _merge_web_repeats(db: Session, now: datetime) -> int:
+    """Visits to bad sites opened a new incident for the same computer every day. Open ones of one computer that no
+    person has touched are merged into one (the one a person works on, else the oldest), which takes the highest
+    severity and the latest description. Audited; does nothing once done."""
+    rows = list(db.execute(select(Incident).where(Incident.rule == "web_threat", Incident.status.in_(OPEN),
+                                                  Incident.created_by == "system").order_by(Incident.id)).scalars())
+    groups: dict[str, list[Incident]] = defaultdict(list)
+    for inc in rows:
+        groups[inc.dedup_key].append(inc)
+    n = 0
+    for incs in groups.values():
+        touched = [x for x in incs if x.status != "new" or x.assignee or x.handled_override]
+        keep = touched[0] if touched else incs[0]
+        others = [x for x in incs if x is not keep and x not in touched]
+        if not others:
+            continue
+        newest = max([keep, *others], key=lambda x: (SEVERITY_RANK[x.severity], x.last_seen))
+        keep.title, keep.summary, keep.severity = newest.title, newest.summary, newest.severity
+        for o in others:
+            # an alert belongs to one incident (unique in the database), so the links are moved, not copied
+            db.execute(update(IncidentAlert).where(IncidentAlert.incident_id == o.id).values(incident_id=keep.id))
+            keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
+            o.status, o.closed_at, o.updated_at, o.alert_count = "resolved", now, now, 0
+            o.resolution = f"Merged into #{keep.id}: one incident per computer for visits to bad sites"
+            db.add(IncidentNote(incident_id=o.id, author="system", kind="system", ts=now,
+                                text=f"Closed automatically: {o.resolution}. Its alerts moved to #{keep.id}."))
+        keep.alert_count = db.execute(select(func.count()).select_from(IncidentAlert)
+                                      .where(IncidentAlert.incident_id == keep.id)).scalar_one()
+        keep.updated_at = now
+        db.add(IncidentNote(incident_id=keep.id, author="system", kind="system", ts=now,
+                            text="Merged incident(s) of the same computer into this one: "
+                                 + ", ".join(f"#{o.id}" for o in others[:60])))
+        audit.record(db, "incident.merge", actor="system", object_type="incident", object_id=str(keep.id),
+                     details={"merged": [o.id for o in others], "severity": keep.severity,
+                              "reason": "visits to bad sites: one incident per computer"})
+        n += len(others)
+    return n
 
 
 def _merge_m365_days(db: Session, now: datetime) -> int:

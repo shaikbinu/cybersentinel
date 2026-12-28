@@ -154,7 +154,7 @@ def _wazuh(host, desc, level=10, groups=("vulnerability-detector",), minutes=5):
     return row
 
 
-def _incident(db, title, code, rule="spread", subject=None):
+def _incident(db, title, code, rule="spread", subject=None, link=True):
     now = datetime.now(UTC)
     inc = Incident(title=title, severity="high", status="new", rule=rule, dedup_key=f"{rule}:{title}", code=code,
                    subject=subject, summary="", mitre_ids=[], alert_count=0, first_seen=now, last_seen=now,
@@ -162,7 +162,7 @@ def _incident(db, title, code, rule="spread", subject=None):
     db.add(inc)
     db.flush()
     from cybersentinel.models import Alert
-    for a in db.query(Alert).all():
+    for a in db.query(Alert).all() if link else []:
         db.add(IncidentAlert(incident_id=inc.id, alert_id=a.id))
         inc.alert_count += 1
     db.commit()
@@ -264,3 +264,47 @@ def test_a_sign_in_that_succeeded_without_mfa_is_not_called_stopped(db):
     assert "succeeded" in inc.verdict_reason and "shows no MFA" in inc.verdict_reason
     assert "stopped" not in inc.verdict_reason
     assert inc.verdict_action.startswith("Phone the user now.") and "Conditional Access" in inc.verdict_action
+
+
+def test_one_web_incident_per_computer_and_the_attention_view(db, client, login_as):
+    """Visits to bad sites days apart stay one incident per computer, older doubles are merged, and the first view
+    lists only the Fast path and Alert lanes (and what is not scored yet)."""
+    lan.store_alerts(db, [web("172.16.11.38", h) for h in ("a.bad", "b.bad", "c.bad")])
+    db.commit()
+    incidents.run(db)
+    first = db.query(Incident).filter(Incident.rule == "web_threat").one()
+    first.last_seen = datetime.now(UTC) - timedelta(days=3)          # the computer was quiet for three days
+    db.commit()
+    lan.store_alerts(db, [web("172.16.11.38", h) for h in ("d.bad", "e.bad", "f.bad")])
+    db.commit()
+    incidents.run(db)
+    assert db.query(Incident).filter(Incident.rule == "web_threat").count() == 1
+    db.refresh(first)
+    assert first.alert_count == 6
+    # a double from before the change: same computer, opened on another day, nobody touched it
+    dup = _incident(db, "172.16.11.38 reached a malicious site through ATH-FW-01", "NET-02", rule="web_threat",
+                    subject="172.16.11.38", link=False)
+    dup.dedup_key = first.dedup_key
+    moved = [r.alert_id for r in db.query(IncidentAlert).filter(IncidentAlert.incident_id == first.id).limit(3)]
+    db.query(IncidentAlert).filter(IncidentAlert.alert_id.in_(moved)).update({"incident_id": dup.id})
+    dup.alert_count, first.alert_count = 3, 3
+    db.commit()
+    assert incidents.consolidate(db, None, datetime.now(UTC)).get("merged") == 1
+    db.commit()
+    db.refresh(dup)
+    db.refresh(first)
+    assert dup.status == "resolved" and f"Merged into #{first.id}" in dup.resolution and dup.alert_count == 0
+    assert first.status == "new" and first.severity == "high" and first.alert_count == 6
+    assert "reached a malicious site" in first.title
+    assert incidents.consolidate(db, None, datetime.now(UTC)).get("merged") is None       # nothing left to merge
+    # the attention view
+    first.lane, first.handled_auto = "alert", False
+    waiting = _incident(db, "Something for working hours", "EP-01", rule="high_level", subject="PC-1", link=False)
+    waiting.lane = "queue"
+    unscored = _incident(db, "Not scored yet", "EP-01", rule="high_level", subject="PC-2", link=False)
+    db.commit()
+    login_as(["soc_lead"])
+    ids = {i["id"] for i in client.get("/api/v1/incidents?state=open&queue=attention").json()}
+    assert ids == {first.id, unscored.id}
+    q = client.get("/api/v1/incidents/queue").json()
+    assert q["attention"] == 2 and q["needs_action"] == 3
