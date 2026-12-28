@@ -24,7 +24,7 @@ def _out(r: AiRequest, full: bool = False) -> dict:
          "purpose": r.purpose, "object_type": r.object_type, "object_id": r.object_id, "status": r.status,
          "model": r.model, "response": r.response, "error": r.error, "prompt_tokens": r.prompt_tokens,
          "completion_tokens": r.completion_tokens, "duration_ms": r.duration_ms, "trigger": r.trigger,
-         "refs": r.refs or []}
+         "refs": r.refs or [], "provider": r.provider or "local"}
     if full:
         d |= {"prompt": r.prompt, "prompt_sha256": r.prompt_sha256}
     return d

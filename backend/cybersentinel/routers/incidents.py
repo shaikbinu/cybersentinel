@@ -4,7 +4,7 @@ shows what every alert actually recorded and why its rule fired. Every change is
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
@@ -17,11 +17,12 @@ from .. import (
     incidents,
     investigation,
     playbooks,
+    review,
     rulebook,
     scoring,
 )
 from ..connectors import m365
-from ..db import get_db
+from ..db import _sessionmaker, get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
 from ..models import Alert, Incident, IncidentAlert, IncidentNote, User
@@ -106,7 +107,26 @@ def lanes(p: Principal = Depends(require("incidents.read")), db: Session = Depen
     a person went, and the next few to check."""
     d = scoring.drop_sample(db)
     return {**scoring.lane_counts(db), "labels": scoring.LANES,
-            "drop_audit": {**d, "sample": [_out(i) for i in d["sample"]]}}
+            "drop_audit": {**d, "sample": [_out(i) for i in d["sample"]]},
+            # the Claude review next to the score engine: how often the two agreed, and whether reviews are made
+            "review": review.figures(db)}
+
+
+@router.post("/{iid}/review", status_code=202, response_model=IncidentOut)
+def request_review(iid: int, tasks: BackgroundTasks, p: Principal = Depends(require("incidents.write")),
+                   db: Session = Depends(get_db)):
+    """Ask for the Claude review of this incident now. The same conditions as the automatic review hold: the
+    client switched it on, the incident is in the Alert or Fast path lane, and the daily number is not reached.
+    The request is in the AI audit trail and the audit log before anything is sent."""
+    inc = _get(db, iid)
+    try:
+        job = review.begin(db, inc, who=p.user.username, user_id=p.user.id, trigger="user")
+    except review.NoReview as e:
+        raise Problem(409, str(e)) from None
+    db.commit()
+    tasks.add_task(review.finish, _sessionmaker(), job)
+    db.refresh(inc)
+    return _out(inc)
 
 
 @router.post("/{iid}/drop-audit", response_model=IncidentOut)
@@ -252,6 +272,7 @@ def get_incident(iid: int, p: Principal = Depends(require("incidents.read")), db
                        .order_by(IncidentNote.ts, IncidentNote.id)).scalars()
     return {
         "incident": _out(inc, escalation.policy(db)),
+        "review_state": review.incident_state(db, inc),
         "playbooks": playbooks.for_incident(db, iid),
         "evidence": m365.evidence(list(alerts)),
         "about": rulebook.about(inc.code),

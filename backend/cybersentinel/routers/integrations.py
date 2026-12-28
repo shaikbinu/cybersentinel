@@ -55,7 +55,7 @@ def _card(db: Session, name: str, k: ig.Kind, r: ig.Integration | None) -> dict:
         "name": name, "template": k.name, "label": (r.label if r and r.label else k.label), "category": k.category,
         "about": k.about, "available": k.available, "removable": k.addable, "planned": k.planned or None,
         "notes": list(k.notes), "worker": k.worker or None, "fields": [_field(f) for f in k.fields],
-        "enabled": r.enabled if r else k.available,
+        "enabled": r.enabled if r else (k.available and not k.opt_in),
         "settings": {f.key: st.get(f.key) for f in k.fields if not f.in_vault},
         "secrets_set": sorted(r.secret_fields) if r else [],
         "secret_updated_at": r.secret_updated_at if r else None,
@@ -610,8 +610,19 @@ def switch(name: str, body: IntegrationSwitchIn, request: Request, p: Principal 
         raise Problem(409, f"{k.label} is not available yet")
     r = ig.row(db, name)
     if r.enabled != body.enabled:
+        details: dict = {}
+        if body.enabled and k.opt_in:
+            # Switching it on sends data to a provider: what was agreed and how it is sent goes into the audit log.
+            current = ig.settings(db, name)
+            if k.name == "claude_review" and not str(current.get("agreement") or "").strip():
+                raise Problem(409, "Save the reference of the client's written agreement first")
+            details = {key: current.get(key) for key in ("agreement", "mask", "daily_cap", "effort")
+                       if key in current}
+            if k.hosts:
+                _egress(db, request, p, k.hosts)
+                r.test_requested_at, r.test_requested_by = datetime.now(UTC), p.user.username
         r.enabled, r.updated_at, r.updated_by = body.enabled, datetime.now(UTC), p.user.username
-        _audit(db, request, p, "integration.enable" if body.enabled else "integration.disable", name, {})
+        _audit(db, request, p, "integration.enable" if body.enabled else "integration.disable", name, details)
     db.commit()
     return _card(db, name, k, r)
 
