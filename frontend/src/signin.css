@@ -1,82 +1,121 @@
-/* Sign-in page: brand and features on the left, the shield diagram in the middle, the form on the right. */
+/* Sign-in page: the watch (a radar scope over the connected sources) on the left, the form on the right.
+   Colours follow the logo: teal to sky on deep navy. */
 .si {
-  min-height: 100%; display: flex; flex-direction: column;
+  --si-teal: #5eead4; --si-sky: #38bdf8; --si-ink: #eaf6ff; --si-dim: #8fa6c2;
+  min-height: 100%; display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(400px, 540px);
+  background: #040a15; color: var(--si-ink);
+}
+
+/* Left: the watch */
+.si-hero {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 1.5rem;
+  padding: 2.4rem 3.2rem 2.6rem;
   background:
-    radial-gradient(900px 520px at 50% 42%, rgba(37, 99, 235, 0.22), transparent 70%),
-    linear-gradient(rgba(56, 189, 248, 0.035) 1px, transparent 1px) 0 0 / 44px 44px,
-    linear-gradient(90deg, rgba(56, 189, 248, 0.035) 1px, transparent 1px) 0 0 / 44px 44px,
-    linear-gradient(160deg, #071430, #050a18 60%);
+    radial-gradient(60rem 38rem at 58% 46%, rgba(14, 165, 233, 0.16), transparent 65%),
+    radial-gradient(34rem 26rem at 8% 100%, rgba(94, 234, 212, 0.10), transparent 70%),
+    linear-gradient(165deg, #06132a, #040a15 62%);
 }
-.si-main {
-  flex: 1; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(360px, 1.5fr) minmax(340px, 440px);
-  gap: 2.5rem; align-items: center; padding: 3rem 3.5rem; max-width: 1700px; width: 100%; margin: 0 auto;
+.si-hero::before {                      /* a faint chart grid that fades towards the edges */
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(rgba(125, 211, 252, 0.05) 1px, transparent 1px) 0 0 / 56px 56px,
+    linear-gradient(90deg, rgba(125, 211, 252, 0.05) 1px, transparent 1px) 0 0 / 56px 56px;
+  -webkit-mask-image: radial-gradient(ellipse at 58% 46%, #000 20%, transparent 72%);
+  mask-image: radial-gradient(ellipse at 58% 46%, #000 20%, transparent 72%);
 }
+.si-hero > * { position: relative; }
+.si-hero .brand .logo { width: 44px; height: 44px; }
+.si-hero .wm-top { font-size: 0.7rem; }
+.si-hero .wm-main { font-size: 1.45rem; }
 
-/* Left: brand, tagline, features */
-.si-about .brand { margin-bottom: 1.6rem; }
-.si-about .brand .logo { width: 64px; height: 64px; }
-.si-about .wm-top { font-size: 0.9rem; }
-.si-about .wm-main { font-size: 2.1rem; }
-.si-tag { font-size: 1.6rem; font-weight: 600; margin: 0 0 0.6rem; color: #eaf2ff; }
-.si-tag span { color: #60a5fa; }
-.si-lead { margin: 0 0 1.8rem; font-size: 1.05rem; max-width: 26rem; }
-.si-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.05rem; }
-.si-features li { display: flex; align-items: center; gap: 0.9rem; }
-.si-features strong { display: block; font-size: 1rem; color: #eaf2ff; }
-.si-features small { display: block; }
-.si-ico {
-  flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; color: #7fb4ff;
-  border: 1px solid rgba(96, 165, 250, 0.35); background: rgba(37, 99, 235, 0.12);
+.si-scope-wrap { flex: 1; min-height: 0; display: grid; place-items: center; }
+.si-scope { position: relative; height: min(100%, 58vh, 620px); min-height: 260px; aspect-ratio: 1; }
+.si-rings { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.si-rings circle { fill: none; stroke: rgba(125, 211, 252, 0.2); stroke-width: 0.22; }
+.si-rings circle.si-ring-out { stroke: rgba(94, 234, 212, 0.45); stroke-width: 0.3; }
+.si-rings line { stroke: rgba(125, 211, 252, 0.12); stroke-width: 0.2; }
+.si-sweep {
+  position: absolute; inset: 6%; border-radius: 50%; animation: spin 7s linear infinite;
+  background: conic-gradient(from 0deg, rgba(94, 234, 212, 0) 0deg, rgba(94, 234, 212, 0) 290deg, rgba(94, 234, 212, 0.26) 360deg);
 }
-
-/* Middle: the shield and what it watches */
-.si-art { text-align: center; }
-.si-orbit { position: relative; width: min(100%, 520px); aspect-ratio: 1; margin: 0 auto; }
-.si-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
-.si-lines circle { fill: none; stroke: rgba(96, 165, 250, 0.16); stroke-width: 0.25; }
-.si-lines line { stroke: rgba(96, 165, 250, 0.55); stroke-width: 0.3; stroke-dasharray: 1 1.4; }
 .si-core {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; place-items: center;
-  width: 38%; aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle, rgba(37, 99, 235, 0.45), rgba(37, 99, 235, 0) 70%);
+  width: 26%; aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.4), rgba(14, 165, 233, 0) 70%);
 }
-.si-core .logo { filter: drop-shadow(0 0 22px rgba(56, 189, 248, 0.6)); }
-.si-node { position: absolute; transform: translate(-50%, -38%); display: grid; justify-items: center; gap: 0.3rem; }
-.si-node-box {
-  width: 62px; height: 62px; border-radius: 14px; display: grid; place-items: center; color: #dbeafe;
-  background: linear-gradient(180deg, #12265a, #0a1634); border: 1px solid rgba(96, 165, 250, 0.5);
-  box-shadow: 0 0 18px rgba(37, 99, 235, 0.35);
+.si-core .logo { width: 72%; height: 72%; filter: drop-shadow(0 0 20px rgba(56, 189, 248, 0.55)); }
+.si-blip { position: absolute; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 0.4rem; }
+.si-blip i {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--si-teal);
+  box-shadow: 0 0 0 4px rgba(94, 234, 212, 0.16), 0 0 14px rgba(94, 234, 212, 0.8);
+  animation: si-ping 3.5s ease-in-out infinite;
 }
-.si-node small { font-size: 0.75rem; color: #c7d7f2; white-space: nowrap; }
-.si-art-title { font-size: 1.15rem; font-weight: 600; margin: 1.4rem 0 0.4rem; color: #eaf2ff; }
-.si-art-text { margin: 0 auto; max-width: 34rem; }
+.si-blip:nth-child(odd) i { animation-delay: 1.2s; }
+.si-blip:nth-child(3n) i { animation-delay: 2.3s; }
+.si-blip span {
+  font-size: 0.74rem; letter-spacing: 0.08em; text-transform: uppercase; color: #cfe6ff; white-space: nowrap;
+  padding: 0.12rem 0.5rem; border-radius: 999px; background: rgba(6, 19, 42, 0.78); border: 1px solid rgba(125, 211, 252, 0.22);
+}
+@keyframes si-ping {
+  0%, 100% { box-shadow: 0 0 0 4px rgba(94, 234, 212, 0.16), 0 0 14px rgba(94, 234, 212, 0.8); }
+  50% { box-shadow: 0 0 0 9px rgba(94, 234, 212, 0.05), 0 0 22px rgba(94, 234, 212, 1); }
+}
+
+.si-copy { max-width: 40rem; }
+.si-copy h2 { margin: 0 0 0.6rem; font-size: clamp(1.7rem, 2.6vw, 2.5rem); line-height: 1.12; font-weight: 700; letter-spacing: -0.01em; text-wrap: balance; }
+.si-copy h2 em { font-style: normal; background: linear-gradient(90deg, var(--si-teal), var(--si-sky)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.si-copy p { margin: 0; color: var(--si-dim); font-size: 1.02rem; line-height: 1.55; max-width: 34rem; }
+.si-facts { list-style: none; margin: 1.3rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem; }
+.si-facts li { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.86rem; color: #c3d6ec; }
+.si-facts .icon { color: var(--si-teal); }
 
 /* Right: the form */
-.si-side .signin-card {
-  max-width: none; margin: 0; padding: 2.2rem 2.2rem 1.4rem; border-radius: 18px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+.si-panel {
+  display: flex; flex-direction: column; justify-content: center; padding: 2.5rem clamp(1.5rem, 4vw, 3.6rem);
+  background: linear-gradient(180deg, #0a1628, #070f1d); border-left: 1px solid rgba(125, 211, 252, 0.14);
+  box-shadow: -30px 0 80px rgba(0, 0, 0, 0.35);
 }
-.si-side .signin-card h1 { font-size: 1.8rem; margin-bottom: 1rem; }
-.si-side .signin-card input { padding: 0.8rem 0.9rem; }
-.si-side .signin-card label { color: var(--text); font-weight: 600; }
-.si-side .signin-card button[type="submit"] { padding: 0.85rem 1rem; font-size: 1rem; margin-top: 0.3rem; }
-.si-help { text-align: center; margin: 1.4rem 0 0; padding-top: 1.1rem; border-top: 1px solid var(--line); }
-.si-legal { text-align: center; margin: 0.9rem 0 0; }
+.si-panel .signin-card { max-width: 400px; margin: auto; }
+.si-steps { list-style: none; display: flex; gap: 0.5rem; margin: 0 0 1.6rem; padding: 0; }
+.si-steps li { flex: 1; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: #5f7592; padding-top: 0.55rem; border-top: 3px solid #17273f; }
+.si-steps li.done { color: #9fd9cf; border-top-color: rgba(94, 234, 212, 0.45); }
+.si-steps li[aria-current] { color: var(--si-ink); border-top-color: var(--si-teal); }
+.si-panel h1 { font-size: 1.9rem; font-weight: 700; margin: 0 0 0.4rem; letter-spacing: -0.01em; }
+.si-sub { margin: 0 0 1.5rem; color: var(--si-dim); }
+.si-panel label { color: #c9d9ec; font-weight: 600; font-size: 0.86rem; margin-bottom: 1.05rem; }
+.si-panel input {
+  margin-top: 0.4rem; padding: 0.85rem 0.95rem; font-size: 1rem; border-radius: 10px;
+  background: #050c18; border: 1px solid #1d3050; color: var(--si-ink); transition: border-color 0.15s, box-shadow 0.15s;
+}
+.si-panel input:hover { border-color: #2c4a75; }
+.si-panel input:focus-visible { outline: none; border-color: var(--si-teal); box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.18); }
+.si-pass { position: relative; }
+.si-pass input { padding-right: 4.2rem; }
+.si-pass .si-show {
+  position: absolute; right: 0.45rem; bottom: 1.5rem; padding: 0.35rem 0.6rem; font-size: 0.8rem; font-weight: 600;
+  background: transparent; border: 0; color: var(--si-teal); border-radius: 6px;
+}
+.si-pass .si-show:hover { background: rgba(94, 234, 212, 0.1); }
+.si-panel button[type="submit"] {
+  width: 100%; margin-top: 0.5rem; padding: 0.9rem 1rem; font-size: 1rem; font-weight: 700; border: 0; border-radius: 10px;
+  color: #04121c; background: linear-gradient(90deg, var(--si-teal), var(--si-sky));
+  box-shadow: 0 10px 28px rgba(14, 165, 233, 0.28); transition: transform 0.12s, box-shadow 0.12s, filter 0.12s;
+}
+.si-panel button[type="submit"]:hover:not(:disabled) { filter: brightness(1.07); box-shadow: 0 12px 34px rgba(14, 165, 233, 0.4); }
+.si-panel button[type="submit"]:active:not(:disabled) { transform: translateY(1px); }
+.si-panel .error { margin: 0 0 0.9rem; padding: 0.6rem 0.8rem; border-radius: 8px; background: rgba(244, 63, 94, 0.1); border: 1px solid rgba(244, 63, 94, 0.4); color: #fda4af; }
+.si-help { margin: 1.6rem 0 0; padding-top: 1.1rem; border-top: 1px solid #15243b; color: var(--si-dim); }
+.si-legal { max-width: 400px; width: 100%; margin: 0 auto; padding-top: 1.5rem; display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; color: #5f7592; }
 
-.si-foot {
-  display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
-  padding: 0.9rem 3.5rem; border-top: 1px solid rgba(255, 255, 255, 0.06); background: rgba(3, 7, 18, 0.6);
-}
-.si-foot-brand { display: inline-flex; align-items: center; gap: 0.6rem; }
+@media (prefers-reduced-motion: reduce) { .si-sweep, .si-blip i { animation: none; } }
+html[data-motion="off"] :is(.si-sweep, .si-blip i) { animation: none; }
 
-/* Narrower screens: drop the diagram first, then the feature list */
-@media (max-width: 1250px) {
-  .si-main { grid-template-columns: minmax(260px, 1fr) minmax(340px, 440px); }
-  .si-art { display: none; }
-}
-@media (max-width: 760px) {
-  .si-main { grid-template-columns: 1fr; padding: 1.5rem 1rem; gap: 1.5rem; }
-  .si-about > :not(.brand) { display: none; }
-  .si-about .brand { margin-bottom: 0; justify-content: center; }
-  .si-foot { padding: 0.8rem 1rem; justify-content: center; }
+/* Narrower screens: the form takes the page, the brand stays on top */
+@media (max-width: 980px) {
+  .si { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .si-hero { padding: 2rem 1.5rem 0.5rem; background: none; }
+  .si-hero::before, .si-scope-wrap, .si-copy { display: none; }
+  .si-hero .brand { justify-content: center; }
+  .si-panel { border-left: 0; box-shadow: none; justify-content: flex-start; padding-top: 1.5rem; background: none; }
+  .si { background: radial-gradient(40rem 26rem at 50% 0, rgba(14, 165, 233, 0.18), transparent 70%), #060d1a; }
 }
