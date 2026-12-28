@@ -409,6 +409,21 @@ def test_fortigate_snapshot_and_admin_events(db, client, login_as, monkeypatch):
     assert {a["rule_id"] for a in r["admin"]} == {"fgt-admin-login-ok", "fgt-config-change"}
 
 
+def test_a_busy_slice_is_stored_in_more_than_one_statement(db):
+    """6,000 alerts in one read: as one INSERT that is more values than PostgreSQL takes, and the connector stopped."""
+    now = datetime.now(UTC)
+    docs = [{"_id": f"busy{i}", "@timestamp": (now - timedelta(seconds=i % 600)).isoformat(), "event_type": "alert",
+             "src_ip": "172.16.9.95", "dest_ip": "198.51.100.4", "app_proto": "smb",
+             "alert": {"signature": "ET SCAN Many", "signature_id": 2025707, "severity": 2, "category": "Scan"}}
+            for i in range(6000)]
+    rows = [clear_ndr.normalise(d) for d in docs]
+    assert len(rows) * len(rows[0]) > 65535                 # the case that failed
+    assert lan.store_alerts(db, rows) == 6000
+    db.commit()
+    assert lan.store_alerts(db, rows[:700]) == 0 and lan.store_alerts(db, []) == 0
+    assert db.query(Alert).filter(Alert.source == "clear_ndr").count() == 6000
+
+
 def test_summary_dashboard_ndr_panel(client, login_as, db):
     now = datetime.now(UTC)
     docs = [{"_id": f"n{i}", "@timestamp": (now - timedelta(minutes=i)).isoformat(), "event_type": "alert",
