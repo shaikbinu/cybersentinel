@@ -71,6 +71,11 @@ fi
 if [[ -s $CS_SECRETS/m365_bao_role_id && -s $CS_SECRETS/m365_bao_secret_id ]]; then
   profiles+=(m365); containers+=(cs-m365)
 fi
+# Claude review: the AI worker's AppRole files (step 34, run by step 41). Empty files until then, so that the
+# container starts and simply makes no review.
+for f in ai_bao_role_id ai_bao_secret_id; do
+  [[ -e $CS_SECRETS/$f ]] || install -m 0444 /dev/null "$CS_SECRETS/$f"
+done
 COMPOSE_PROFILES=$(IFS=,; echo "${profiles[*]}"); export COMPOSE_PROFILES
 log "building and starting: ${containers[*]}"
 compose -f app.yml build --pull
