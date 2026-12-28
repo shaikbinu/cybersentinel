@@ -40,6 +40,8 @@ own_list() { # connector file label
 }
 own_list sentinelone sentinelone-egress.txt SentinelOne
 own_list m365 m365-egress.txt "Microsoft 365"
+# Claude review: the AI Gateway's list (source 172.31.40.10), api.anthropic.com once approved
+own_list claude claude-egress.txt "Claude API"
 
 new=$(printf '# Approved on the Integrations page or with deploy/steps/35-egress.sh; one host per line\n%s\n' "$hosts")
 [[ "$new" == "$(cat "$list")" ]] && exit 0

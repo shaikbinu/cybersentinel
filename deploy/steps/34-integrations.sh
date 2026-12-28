@@ -57,7 +57,7 @@ ok "AppRole cs-api ready (writes, reads and removes connector credentials only, 
 # The intel worker reads the API keys of added services, never what belongs to a connector with its own AppRole.
 INTEL='path "kv/data/connectors/*" { capabilities = ["read"] }
 path "kv/data/customers/+/connectors/*" { capabilities = ["read"] }'
-for n in wazuh active_directory fortigate clear_ndr sentinelone m365 paloalto veeam; do
+for n in wazuh active_directory fortigate clear_ndr sentinelone m365 paloalto veeam claude; do
   INTEL+=$'\n'"path \"kv/data/connectors/$n\" { capabilities = [\"deny\"] }"
   INTEL+=$'\n'"path \"kv/data/customers/+/connectors/$n\" { capabilities = [\"deny\"] }"
 done
@@ -87,6 +87,10 @@ ok "AppRole cs-paloalto ready (reads the paloalto credentials only)"
 approle cs-veeam "$(own veeam)"
 issue cs-veeam veeam_bao
 ok "AppRole cs-veeam ready (reads the veeam credentials only)"
+# Claude review: the AI worker reads the Claude API key only (one key for the platform), to hand it to the AI Gateway
+approle cs-ai 'path "kv/data/connectors/claude" { capabilities = ["read"] }'
+issue cs-ai ai_bao
+ok "AppRole cs-ai ready (reads the Claude API key only)"
 
 if [[ ! -s $CS_SECRETS/wazuh_role_id || ! -s $CS_SECRETS/wazuh_secret_id ]]; then
   approle cs-wazuh "$(own wazuh)"

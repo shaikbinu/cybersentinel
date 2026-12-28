@@ -163,13 +163,23 @@ export interface Incident {
   escalation_level?: number; escalated_at?: string | null; escalation_due_at?: string | null;
   score?: number | null; score_factors?: ScoreFactor[]; lane?: Lane | null; lane_reason?: string | null; score_at?: string | null;
   drop_audit?: "agreed" | "disagreed" | null; drop_audit_by?: string | null; drop_audit_at?: string | null; drop_audit_note?: string | null;
+  review?: ReviewAnswer | null; review_lane?: Lane | null; review_agrees?: boolean | null; review_at?: string | null; review_note?: string | null;
 }
+// The Claude review (backend review.py): a second reading of the evidence pack, next to the score engine. Advisory.
+export interface ReviewAnswer {
+  verdict: "malicious" | "suspicious" | "benign" | "unclear"; lane: Lane; confidence: "low" | "medium" | "high";
+  summary: string; reasons: string[]; disagreement: string; next_steps: string[]; missing: string[];
+  model?: string | null; provider?: string; masked?: boolean; fallback?: boolean; engine_lane?: Lane | null; engine_score?: number | null;
+}
+export interface ReviewState { on: boolean; why: string | null; mask: boolean; cap: number; used: number; eligible?: boolean; running?: boolean }
+export interface ReviewFigures extends ReviewState { days: number; reviewed: number; agreed: number; disagreed: number }
 // The score engine (backend scoring.py): fixed rules over the evidence pack, one readable line per factor.
 export type Lane = "fast" | "alert" | "queue" | "drop";
 export interface ScoreFactor { key: string; label: string; points: number; detail: string | null }
 export interface LaneSummary {
   lanes: Record<Lane, number>; unscored: number;
   drop_audit: { days: number; dropped: number; agreed: number; disagreed: number; sample: Incident[] };
+  review?: ReviewFigures;
 }
 export interface EscalationPolicy {
   enabled: boolean; critical: number; high: number; medium: number; low: number; updated_at?: string | null; levels?: number;
@@ -227,6 +237,7 @@ export interface Investigation {
 
 export interface IncidentDetail {
   incident: Incident;
+  review_state?: ReviewState;
   alerts: { id: number; ts: string; severity: string; level: number; rule_id: string; rule: string; agent: string | null;
     src_ip: string | null; mitre: string[]; tactics: string[]; location: string | null; source?: string; detail?: AlertDetail }[];
   earlier?: { id: number; closed_at: string; status: string; decision: Decision | null; by: string | null; reason: string }[];

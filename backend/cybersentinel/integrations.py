@@ -56,6 +56,7 @@ class Kind:
     hosts: tuple[str, ...] = ()           # fixed internet destinations (egress approval on the server)
     lookup_kinds: tuple[str, ...] = ()    # indicator kinds this service can look up
     feed: bool = False                    # can import indicators on a schedule
+    opt_in: bool = False                  # off until an administrator switches it on (sends data to a provider)
 
     @property
     def shared(self) -> bool:
@@ -609,17 +610,49 @@ CATALOGUE: tuple[Kind, ...] = (
                 "descriptions or LAPS passwords.",
                 "Certificates are pinned: a test shows each domain controller's certificate, and an administrator trusts it.",
                 "The firewall lets only the collector reach the domain controllers, on TCP 636 and 389.")),
+    # Claude review (review.py). Two cards: the provider's key, once for the platform; and each client's own switch.
+    Kind("claude", "Claude API (Anthropic)", "AI review",
+         "The provider behind the Claude review of incidents: one API key for the platform, used by the AI Gateway "
+         "only, through the egress proxy.", True,
+         (Field("api_key", "API key", secret=True, kind="password",
+                help="A key of an Anthropic organisation that has a zero data retention arrangement. It is stored "
+                     "in OpenBao and never shown again."),
+          Field("effort", "Depth of the review", kind="select", required=False, default="medium",
+                options=("low", "medium", "high"),
+                help="How much the model reasons before it answers. Higher is slower and costs more.")),
+         worker="cs-ai-worker", hosts=("api.anthropic.com",), opt_in=True,
+         notes=("Off until it is switched on here. Nothing is sent for a client until that client's own card, "
+                "Claude review of incidents, is switched on as well.",
+                "Requests leave through the egress proxy to api.anthropic.com only, after that host is approved "
+                "under Internet access. Test sends one short question that holds no client data.",
+                "Every request and answer is in the AI audit trail, marked with the provider.")),
+    Kind("claude_review", "Claude review of incidents", "AI review",
+         "Sends the evidence pack of this client's incidents in the Alert and Fast path lanes to Claude for a second "
+         "review, next to the score engine. Advisory: it changes nothing on an incident by itself.", True,
+         (Field("agreement", "Written agreement of the client",
+                help="The reference of the client's written agreement to send incident data to the provider, for "
+                     "example a contract clause or a signed form and its date. Nothing is sent without it."),
+          Field("mask", "Mask user names and internal addresses", kind="bool", required=False, default=1,
+                help="User names, computer names, email addresses and private IP addresses are replaced by "
+                     "placeholders before anything is sent, and put back in the answer shown here."),
+          Field("daily_cap", "Reviews per day, at most", kind="int", required=False, min=1, max=500, default=20)),
+         opt_in=True,
+         notes=("Off until it is switched on here, per client. Only incidents in the Alert and Fast path lanes are "
+                "sent, at most the number per day set above.",
+                "When it is off, over its daily number or the provider cannot be reached, nothing is sent and the "
+                "incident says so: the local model's opinion (AI triage) is then the only AI opinion on it.")),
 )
 BY_NAME = {k.name: k for k in CATALOGUE}
 
 # Services the platform runs once for every customer: the MISP on this server, public feeds, and reputation lookups
 # with the platform's own API keys. Everything else is one customer's own source. Migration 0035 marks their rows.
 SHARED = frozenset({"misp", "indicator_feeds", "public_feeds", "virustotal", "otx", "abuseipdb", "abusech", "feed",
-                    "advisory_feed"})
+                    "advisory_feed", "claude"})
 
 
-# Built-in integrations with their own connector container and their own proxy allowlist (only their hosts)
-OWN_EGRESS = ("sentinelone", "m365")
+# Built-in integrations with their own connector container and their own proxy allowlist (only their hosts).
+# "claude": the AI Gateway's list, api.anthropic.com once it is approved.
+OWN_EGRESS = ("sentinelone", "m365", "claude")
 MAX_EGRESS_HOSTS = 25      # approved internet destinations for added integrations, at most
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -652,7 +685,8 @@ def added(db: Session, template: str | None = None) -> list[Integration]:
 def row(db: Session, name: str) -> Integration:
     r = Integration.find(db, name)
     if r is None:
-        r = Integration(name=name, shared=name in SHARED, enabled=True, settings={}, secret_fields=[],
+        k = BY_NAME.get(name)
+        r = Integration(name=name, shared=name in SHARED, enabled=not (k and k.opt_in), settings={}, secret_fields=[],
                         updated_at=datetime.now(UTC), updated_by="system")
         db.add(r)
         db.flush()
@@ -672,7 +706,10 @@ def vault_path(db: Session, name: str) -> str:
 
 def enabled(db: Session, name: str) -> bool:
     r = Integration.find(db, name)
-    return True if r is None else r.enabled   # integrations deployed before this page stay on
+    if r is None:                             # integrations deployed before this page stay on; opt-in ones are off
+        k = BY_NAME.get(name)
+        return not (k and k.opt_in)
+    return r.enabled
 
 
 def settings(db: Session, name: str) -> dict:

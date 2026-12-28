@@ -4,10 +4,17 @@ Runs as its own container (cs-ai-gateway, 172.31.40.10 on the cs_ai network, the
 production Ollama on 172.31.40.1:11434). The API calls it over the internal cs_app network with a shared token;
 nothing else holds that token. The gateway:
 
-- serves only local models (external providers are a later, separately approved module),
+- serves the local models, and one external provider for one purpose: the Claude review of an incident
+  (review.py), switched on per client on the Integrations page,
 - allows only the models listed in CS_AI_MODELS (empty = whatever is installed); the first is the default,
 - caps prompt size and answer length, and enforces a timeout,
 - keeps no state: the API records every request and answer in its audit trail (core.ai_requests).
+
+Claude (/v1/claude): the request leaves through the egress proxy only (CS_EGRESS_PROXY; without one the gateway
+refuses, it never connects directly), to api.anthropic.com only once an administrator approved that host. The API
+key is not kept here: the caller reads it from OpenBao and sends it with each request over the internal network.
+The model is fixed by CS_CLAUDE_MODEL. What is sent is decided by the caller, which masks user names and internal
+addresses first when the client's setting says so.
 
 Run: uvicorn cybersentinel.ai_gateway:app --host 0.0.0.0 --port 8100
 """
@@ -20,6 +27,8 @@ import urllib.error
 import urllib.request
 from typing import Literal
 
+import anthropic
+from anthropic import Anthropic, DefaultHttpxClient
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -174,3 +183,81 @@ def embed(body: EmbedIn, x_gateway_token: str | None = Header(default=None)):
     if len(vectors) != len(body.texts):
         raise HTTPException(502, "model server returned the wrong number of embeddings")
     return {"model": model, "embeddings": vectors}
+
+
+# --- Claude (external provider, review of incidents only) ---------------------------------------------------------
+
+# A request a safety classifier declines is tried once more, inside the same call, on the model Anthropic
+# recommends for that kind of refusal; the answer names the model that wrote it.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+class ClaudeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    purpose: str = Field(max_length=64)
+    system: str = Field(min_length=1, max_length=8000)
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT)
+    max_tokens: int = Field(default=4000, ge=256, le=16000)
+    effort: Literal["low", "medium", "high"] = "medium"
+    format: dict | None = None      # JSON schema of the answer (structured output)
+
+
+def _claude_client(key: str) -> Anthropic:
+    s = get_settings()
+    if not s.egress_proxy:
+        raise HTTPException(503, "no outbound proxy is set for the AI Gateway (CS_EGRESS_PROXY): nothing was sent")
+    return Anthropic(api_key=key, timeout=float(s.ai_timeout_seconds), max_retries=1,
+                     http_client=DefaultHttpxClient(proxy=s.egress_proxy))
+
+
+@app.post("/v1/claude")
+def claude(body: ClaudeIn, x_gateway_token: str | None = Header(default=None),
+           x_provider_key: str | None = Header(default=None)):
+    _check_token(x_gateway_token)
+    if not x_provider_key:
+        raise HTTPException(400, "no Claude API key was sent with the request")
+    model = get_settings().claude_model
+    config: dict = {"effort": body.effort}
+    if body.format is not None:
+        config["format"] = {"type": "json_schema", "schema": body.format}
+    started = time.monotonic()
+    client = _claude_client(x_provider_key)
+    try:
+        # Thinking is always on with this model and is not configured here; effort sets its depth.
+        r = client.beta.messages.create(
+            model=model, max_tokens=body.max_tokens, system=body.system,
+            messages=[{"role": "user", "content": body.prompt}], output_config=config,
+            betas=[FALLBACK_BETA], fallbacks="default")
+    except anthropic.AuthenticationError:
+        raise HTTPException(502, "Claude refused the API key") from None
+    except anthropic.PermissionDeniedError:
+        raise HTTPException(502, f"the API key may not use {model}") from None
+    except anthropic.NotFoundError:
+        raise HTTPException(502, f"Claude does not know the model {model}") from None
+    except anthropic.BadRequestError as e:
+        raise HTTPException(502, f"Claude did not accept the request: {str(e.message)[:200]}") from None
+    except anthropic.RateLimitError:
+        raise HTTPException(429, "the Claude rate limit was reached; try again later") from None
+    except anthropic.APIStatusError as e:
+        raise HTTPException(502, f"Claude answered {e.status_code}") from None
+    except anthropic.APIConnectionError as e:
+        raise HTTPException(504, f"Claude is not reachable through the proxy ({type(e).__name__})") from None
+    finally:
+        client.close()
+    if r.stop_reason == "refusal":
+        category = getattr(r.stop_details, "category", None) or "no category given"
+        raise HTTPException(422, f"Claude declined the request ({category})")
+    if r.stop_reason != "end_turn":             # max_tokens, schema_enforcement_failed: nothing usable
+        raise HTTPException(502, f"Claude gave no usable answer ({r.stop_reason})")
+    content = next((b.text for b in reversed(r.content) if b.type == "text"), "").strip()
+    steps = getattr(r.usage, "iterations", None) or []
+    return {
+        "model": r.model,
+        "asked_model": model,
+        "fallback": any(getattr(i, "type", None) == "fallback_message" for i in steps),
+        "content": content[:40_000],
+        "prompt_tokens": r.usage.input_tokens,
+        "completion_tokens": r.usage.output_tokens,
+        "duration_ms": int((time.monotonic() - started) * 1000),
+        "request_id": getattr(r, "_request_id", None),
+    }

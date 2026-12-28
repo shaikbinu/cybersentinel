@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Lane, type LaneSummary, type Verdict } from "../api";
+import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Lane, type LaneSummary, type ReviewState, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
@@ -253,6 +253,71 @@ function ScorePanel({ i, write, onDone }: { i: Incident; write: boolean; onDone:
   );
 }
 
+const REVIEW_CLS = { malicious: "bad", suspicious: "warn", benign: "good", unclear: "muted" } as const;
+const LOCAL_ONLY = "The local model's opinion (AI triage) is the only AI opinion on this incident.";
+
+// The Claude review: a second reading of the same evidence, next to the score engine. Shown for incidents in the
+// Alert and Fast path lanes (the only ones sent) and wherever a review exists. Advisory: it changes nothing.
+function ReviewPanel({ i, st, write, onDone }: { i: Incident; st?: ReviewState; write: boolean; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!st?.running) return undefined;
+    const t = window.setTimeout(onDone, 5000);          // look again until the answer is stored
+    return () => window.clearTimeout(t);
+  }, [st]);                                             // eslint-disable-line react-hooks/exhaustive-deps
+  const r = i.review;
+  if (!r && !i.review_note && i.lane !== "alert" && i.lane !== "fast") return null;
+  const ask = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/incidents/${i.id}/review`, { method: "POST" });
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const list = (title: string, items?: string[]) => items && items.length > 0 && (
+    <><p className="small"><strong>{title}</strong></p><ul className="plain small">{items.map((x, n) => <li key={n}>{x}</li>)}</ul></>
+  );
+  return (
+    <section className="score-panel" aria-label="Claude review">
+      <div className="row-between">
+        <h3>Claude review{r && <>: <span className={`pill ${REVIEW_CLS[r.verdict]}`}>{r.verdict}</span> · would choose <span className={`pill ${LANE[r.lane].cls}`}>{LANE[r.lane].label}</span></>}</h3>
+        {i.review_at && <span className="small muted">{r && !i.review_note ? "reviewed" : "last tried"} {ago(i.review_at)}</span>}
+      </div>
+      {r && (
+        <>
+          <p>{i.review_agrees
+            ? <>Agrees with the score engine{r.engine_lane ? ` (lane ${LANE[r.engine_lane].label})` : ""}.</>
+            : <><strong>Disagrees with the score engine</strong>{r.engine_lane ? `, which chose ${LANE[r.engine_lane].label}` : ""}. {r.disagreement}</>}</p>
+          <p>{r.summary}</p>
+          {list("Why", r.reasons)}
+          {list("What to look at", r.next_steps)}
+          {list("What would settle it", r.missing)}
+        </>
+      )}
+      {i.review_note && <p className="small">{i.review_note}</p>}
+      {!r && !i.review_note && st && (
+        <p className="small">{st.on && st.eligible ? "Not reviewed yet: the AI worker reviews it on its next round." : `${st.why ?? "No review."} ${LOCAL_ONLY}`}</p>
+      )}
+      {error && <p role="alert" className="error">{error}</p>}
+      {st?.running && <p className="small muted" role="status">Review running…</p>}
+      {write && st?.on && st.eligible && !st.running && (
+        <button className="ghost" disabled={busy} onClick={() => void ask()}>{r ? "Review again" : "Review now"}</button>
+      )}
+      <p className="muted small">
+        {r && <>Written by {r.model ?? "Claude"} ({r.confidence} confidence){r.fallback ? ", a fallback model" : ""}; {r.masked ? "user names, computer names, email addresses and internal addresses were masked before sending" : "sent without masking"}. </>}
+        A second reading of the evidence pack by Claude, for incidents in the Alert and Fast path lanes of clients that agreed to it. Advisory: it changes nothing on the incident.
+        {st?.on ? ` ${st.used} of ${st.cap} reviews used in the last 24 hours.` : ""}
+      </p>
+    </section>
+  );
+}
+
 export const PROPOSAL: Record<AiProposal, { label: string; button: string; short: string }> = {
   close_benign: { label: "Close as resolved (benign or already stopped)", button: "Accept: close as resolved", short: "Close" },
   close_false_positive: { label: "Close as a false positive", button: "Accept: close as false positive", short: "False positive" },
@@ -422,6 +487,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         <AiProposalPanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
         <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
         <ScorePanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
+        <ReviewPanel i={i} st={d.review_state} write={write} onDone={() => void load()} />
         <AiOpinion i={i} />
         {d.earlier && d.earlier.length > 0 && (
           <section aria-label="Earlier decisions">
@@ -671,6 +737,7 @@ export function Incidents() {
         <p className="muted small" aria-label="Lanes of open incidents">
           Lanes of open incidents: {(Object.keys(LANE) as Lane[]).map((k) => `${LANE[k].label} ${lanes.lanes[k] ?? 0}`).join(" · ")}
           {lanes.unscored > 0 ? ` · not scored yet ${lanes.unscored}` : ""}
+          {lanes.review && lanes.review.reviewed > 0 ? `. Claude review, last ${lanes.review.days} days: ${lanes.review.reviewed} reviewed, ${lanes.review.agreed} agreed with the score engine, ${lanes.review.disagreed} disagreed` : ""}
         </p>
       )}
       {state === "drop_check" && lanes && (

@@ -129,13 +129,15 @@ def _token() -> str:
     return tok
 
 
-def _call(method: str, path: str, body: dict | None = None, timeout: float = 10) -> dict:
+def _call(method: str, path: str, body: dict | None = None, timeout: float = 10,
+          headers: dict | None = None) -> dict:
     s = get_settings()
     if not s.ai_enabled or not s.ai_gateway_url:
         raise AiUnavailable("AI is switched off on this deployment")
     req = urllib.request.Request(s.ai_gateway_url.rstrip("/") + path, method=method,  # noqa: S310 (internal URL)
                                  data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json", "X-Gateway-Token": _token()})
+                                 headers={"Content-Type": "application/json", "X-Gateway-Token": _token(),
+                                          **(headers or {})})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # internal only, never through Squid
     try:
         with opener.open(req, timeout=timeout) as r:  # noqa: S310
@@ -162,6 +164,16 @@ def status() -> dict:
     models = r.get("models", [])
     return {"enabled": True, "available": bool(models), "models": models, "embed_model": r.get("embed_model"),
             "detail": None if models else "No approved local model installed yet"}
+
+
+def claude(key: str, *, purpose: str, system: str, prompt: str, schema: dict | None = None,
+           max_tokens: int = 4000, effort: str = "medium") -> dict:
+    """One request to Claude through the AI Gateway, which sends it through the egress proxy. The key comes from
+    OpenBao and travels only on the internal network; the gateway does not keep it."""
+    body = {"purpose": purpose, "system": system, "prompt": prompt, "max_tokens": max_tokens, "effort": effort,
+            **({"format": schema} if schema else {})}
+    return _call("POST", "/v1/claude", body, timeout=get_settings().ai_timeout_seconds + 30,
+                 headers={"X-Provider-Key": key})
 
 
 def embed(texts: list[str], timeout: float | None = None) -> tuple[str, list[list[float]]]:

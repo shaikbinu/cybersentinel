@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     ai_embed_model: str = ""        # module 6: embedding model for the knowledge search (e.g. qwen3-embedding:0.6b)
     ai_auto_summary: bool = True     # cs-ai-worker summarises new and growing open incidents
     ai_auto_digest: bool = True      # when idle: daily SOC briefing, report summaries, noise-tuning proposals
+    # Claude review (review.py): the model the AI Gateway asks, through the egress proxy only (CS_EGRESS_PROXY)
+    claude_model: str = "claude-opus-5-5"
 
     # Wazuh connector (cs-wazuh, module 2). Credentials come from OpenBao (kv/connectors/wazuh) via AppRole.
     bao_addr: str = "https://openbao:8200"

@@ -1539,6 +1539,49 @@ describe("incident investigation", () => {
     expect(screen.queryByRole("button", { name: "Agree: rightly dropped" })).not.toBeInTheDocument();
   });
 
+  it("shows the Claude review next to the score, where it disagrees, and asks for a new one", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 34, title: "Encoded PowerShell started by Word", severity: "high", status: "new", rule: "single",
+      summary: "x", agent_name: "PC-84", src_ip: null, mitre_ids: [], alert_count: 2, first_seen: t, last_seen: t,
+      assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null,
+      verdict: "check", handled_auto: false, score: 61, lane: "alert", lane_reason: "Score 61: enough points to an attack to tell somebody now.",
+      score_at: t, score_factors: [{ key: "severity", label: "Severity high", points: 35, detail: null }],
+      review_lane: "fast", review_agrees: false, review_at: t, review_note: null,
+      review: { verdict: "suspicious", lane: "fast", confidence: "medium", summary: "Word started an encoded PowerShell command on PC-84.",
+        reasons: ["powershell.exe was started by WINWORD.EXE with an encoded command."], disagreement: "An Office program starting encoded PowerShell is a hard fact.",
+        next_steps: ["Decode the command line of the PowerShell start."], missing: ["Whether the document came by email."],
+        model: "claude-opus-5-5", provider: "claude", masked: true, fallback: false, engine_lane: "alert", engine_score: 61 } };
+    let asked = 0;
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [inc] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 1, handled: 0, proposals: 0 } }),
+      "GET /api/v1/incidents/lanes": () => ({ status: 200, body: { lanes: { fast: 0, alert: 1, queue: 0, drop: 0 }, unscored: 0, labels: {},
+        drop_audit: { days: 7, dropped: 0, agreed: 0, disagreed: 0, sample: [] },
+        review: { on: true, why: null, mask: true, cap: 20, used: 3, days: 30, reviewed: 12, agreed: 9, disagreed: 3 } } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/34": () => ({ status: 200, body: { incident: inc, notes: [], alerts: [], playbooks: [],
+        review_state: { on: true, why: null, mask: true, cap: 20, used: 3 + asked, eligible: true, running: asked > 0 } } }),
+      "POST /api/v1/incidents/34/review": () => { asked += 1; return { status: 202, body: inc }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByLabelText("Lanes of open incidents")).toHaveTextContent(
+      "Claude review, last 30 days: 12 reviewed, 9 agreed with the score engine, 3 disagreed");
+    await userEvent.click(await screen.findByRole("button", { name: "#34 Encoded PowerShell started by Word" }));
+    const panel = await screen.findByRole("region", { name: "Claude review" });
+    expect(panel).toHaveTextContent("Claude review: suspicious · would choose Fast path");
+    expect(panel).toHaveTextContent("Disagrees with the score engine, which chose Alert. An Office program starting encoded PowerShell is a hard fact.");
+    expect(panel).toHaveTextContent("powershell.exe was started by WINWORD.EXE with an encoded command.");
+    expect(panel).toHaveTextContent("Decode the command line of the PowerShell start.");
+    expect(panel).toHaveTextContent("Written by claude-opus-5-5 (medium confidence); user names, computer names, email addresses and internal addresses were masked before sending");
+    expect(panel).toHaveTextContent("3 of 20 reviews used in the last 24 hours.");
+    await userEvent.click(within(panel).getByRole("button", { name: "Review again" }));
+    expect(await within(panel).findByRole("status")).toHaveTextContent("Review running…");
+    expect(asked).toBe(1);
+    expect(within(panel).queryByRole("button", { name: "Review again" })).not.toBeInTheDocument();
+  });
+
   it("shows the email security grade and what to fix for each domain", async () => {
     const chk = (state: string, summary: string, fix = "") => ({ state, summary, fix });
     routes = {
