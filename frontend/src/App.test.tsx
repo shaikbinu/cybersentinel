@@ -1497,6 +1497,48 @@ describe("incident investigation", () => {
     expect(collectors).toHaveTextContent("Asked for.");
   });
 
+  it("shows the lane and the score factors, and records a person's check of the Drop lane", async () => {
+    const t = new Date(now).toISOString();
+    const inc = { id: 33, title: "Blocked connection to a listed address", severity: "medium", status: "new", rule: "known_bad_ip",
+      summary: "x", agent_name: "PC-84", src_ip: null, mitre_ids: [], alert_count: 3, first_seen: t, last_seen: t,
+      assignee: null, resolution: null, created_by: "system", created_at: t, updated_at: t, closed_at: null,
+      verdict: "expected", verdict_reason: "Every connection was blocked.", handled_auto: true, score: 0, lane: "drop",
+      lane_reason: "Score 0, and the rule verdict already explains it (expected or already stopped). Kept for audit.", score_at: t,
+      score_factors: [{ key: "severity", label: "Severity medium", points: 20, detail: null },
+        { key: "verdict", label: "Rule verdict: expected or already stopped", points: -30, detail: "Every connection was blocked." }] };
+    const summary = (sample: object[]) => ({ lanes: { fast: 0, alert: 1, queue: 4, drop: 6 }, unscored: 2, labels: {},
+      drop_audit: { days: 7, dropped: 6, agreed: 2, disagreed: 1, sample } });
+    const sent: object[] = [];
+    let checked = false;
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: { ...ME, permissions: [...ME.permissions, "incidents.write"] } }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: [] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 0, handled: 1, proposals: 0 } }),
+      "GET /api/v1/incidents/lanes": () => ({ status: 200, body: summary(checked ? [] : [inc]) }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/33": () => ({ status: 200, body: {
+        incident: checked ? { ...inc, drop_audit: "agreed", drop_audit_by: "jdoe", drop_audit_at: t } : inc, notes: [], alerts: [], playbooks: [] } }),
+      "POST /api/v1/incidents/33/drop-audit": (init) => { sent.push(JSON.parse(String(init?.body))); checked = true; return { status: 200, body: inc }; },
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByLabelText("Lanes of open incidents")).toHaveTextContent("Fast path 0 · Alert 1 · Queue 4 · Drop 6 · not scored yet 2");
+    await userEvent.click(screen.getByRole("tab", { name: "Drop check (1)" }));
+    expect(await screen.findByText(/6 dropped, 2 checked and agreed, 1 disagreed/)).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Incidents" })).toHaveTextContent("Drop 0");
+    await userEvent.click(screen.getByRole("button", { name: "#33 Blocked connection to a listed address" }));
+    const panel = await screen.findByRole("region", { name: "Score and lane" });
+    expect(panel).toHaveTextContent("Score: 0 / 100 · lane Drop");
+    const factors = within(panel).getByRole("table", { name: "Score factors" });
+    expect(factors).toHaveTextContent("+20Severity medium");
+    expect(factors).toHaveTextContent("-30Rule verdict: expected or already stopped");
+    expect(within(panel).getByRole("button", { name: "Disagree: back to Needs action" })).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: "Agree: rightly dropped" }));
+    expect(await screen.findByText(/Drop check: agreed/)).toBeInTheDocument();
+    expect(sent).toEqual([{ agree: true, note: null }]);
+    expect(screen.queryByRole("button", { name: "Agree: rightly dropped" })).not.toBeInTheDocument();
+  });
+
   it("shows the email security grade and what to fix for each domain", async () => {
     const chk = (state: string, summary: string, fix = "") => ({ state, summary, fix });
     routes = {

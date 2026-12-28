@@ -161,6 +161,15 @@ export interface Incident {
   ai_proposal?: AiProposal | null; ai_proposal_reason?: string | null; ai_proposal_state?: "pending" | "accepted" | "rejected" | null;
   ai_proposal_by?: string | null; ai_proposal_at?: string | null;
   escalation_level?: number; escalated_at?: string | null; escalation_due_at?: string | null;
+  score?: number | null; score_factors?: ScoreFactor[]; lane?: Lane | null; lane_reason?: string | null; score_at?: string | null;
+  drop_audit?: "agreed" | "disagreed" | null; drop_audit_by?: string | null; drop_audit_at?: string | null; drop_audit_note?: string | null;
+}
+// The score engine (backend scoring.py): fixed rules over the evidence pack, one readable line per factor.
+export type Lane = "fast" | "alert" | "queue" | "drop";
+export interface ScoreFactor { key: string; label: string; points: number; detail: string | null }
+export interface LaneSummary {
+  lanes: Record<Lane, number>; unscored: number;
+  drop_audit: { days: number; dropped: number; agreed: number; disagreed: number; sample: Incident[] };
 }
 export interface EscalationPolicy {
   enabled: boolean; critical: number; high: number; medium: number; low: number; updated_at?: string | null; levels?: number;
