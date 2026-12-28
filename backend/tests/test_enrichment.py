@@ -89,6 +89,28 @@ def test_the_computers_agents_and_open_vulnerabilities(db):
     assert _part(evidence.pack(db, cloud, NOW), "device")["status"] == "nothing"
 
 
+def test_a_firewall_alert_gets_its_site_its_destination_and_the_computer_behind_the_address(db):
+    """A firewall names an internal address and where it went, not a computer: the site and the destination are
+    checked for reputation, and the computer is found from the agents' records."""
+    db.add(Endpoint(source="sentinelone", external_id="s1-4", name="WS04", ip="172.16.50.203", status="connected",
+                    last_seen=NOW, updated_at=NOW))
+    visit = _alert(db, 20, "Allowed visit to a malicious site", source="fortigate", agent="FW-01", agent_id=None,
+                   raw={"srcip": "172.16.50.203", "dstip": "203.0.113.80", "url": "https://www.example.org/a?b=1"})
+    visit.src_ip = "172.16.50.203"
+    inc = _incident(db, [visit], src_ip="172.16.50.203")
+    pack = evidence.pack(db, inc, NOW)
+    assert set(_by_subject(_part(pack, "reputation"))) == {"203.0.113.80", "www.example.org"}
+    device = _part(pack, "device")
+    assert device["status"] == "collected" and {i["subject"] for i in device["items"]} == {"WS04"}
+    refs = [i["ref"] for i in device["items"]]
+    assert refs == ["address:172.16.50.203", "sentinelone:s1-4"]
+    assert "172.16.50.203" in device["items"][0]["text"]
+
+    unknown = _alert(db, 10, "Allowed visit to a malicious site", source="fortigate", agent="FW-01", agent_id=None)
+    unknown.src_ip = "172.16.50.77"                                         # no agent reports from this address
+    assert _part(evidence.pack(db, _incident(db, [unknown]), NOW), "device")["status"] == "nothing"
+
+
 def test_how_common_the_alerts_are(db):
     new = _alert(db, 20, "A rule never seen here")
     common = _alert(db, 19, "Logon failure")
@@ -140,7 +162,7 @@ def test_backups_of_the_computers_and_deletions_near_the_incident(db):
 def test_a_part_that_fails_says_so_and_the_others_are_still_read(db, monkeypatch):
     inc = _case(db)
 
-    def broken(d, names):
+    def broken(d, names, addresses=None):
         raise ValueError("unexpected record")
 
     monkeypatch.setattr(enrichment, "device", broken)
