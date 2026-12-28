@@ -306,6 +306,11 @@ class IncidentOut(BaseModel):
     drop_audit_by: str | None = None
     drop_audit_at: datetime | None = None
     drop_audit_note: str | None = None
+    review: dict | None = None                   # the Claude review (review.py): verdict, lane, reasons, next steps
+    review_lane: str | None = None
+    review_agrees: bool | None = None            # with the score engine's lane
+    review_at: datetime | None = None
+    review_note: str | None = None               # why there is no review
 
 
 class DropAuditIn(In):

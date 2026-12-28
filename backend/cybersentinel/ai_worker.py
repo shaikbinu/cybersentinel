@@ -96,7 +96,8 @@ def run_once() -> str:
         # transaction-level lock: released by the commit below, so it can never be left behind
         if not db.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": _LOCK}).scalar_one():
             return "busy"
-        if db.execute(select(func.count()).select_from(AiRequest).where(AiRequest.status == "running")).scalar_one():
+        if db.execute(select(func.count()).select_from(AiRequest).where(
+                AiRequest.status == "running", AiRequest.provider == "local")).scalar_one():
             return "busy"   # an analyst's request is running: the model answers one at a time
         scoring = ai_risk.pick(db)
         inc = scoring or (pick(db) if s.ai_auto_summary else None)
@@ -147,7 +148,7 @@ def _model_busy() -> bool:
     """A request of any customer is running: the model answers one at a time. Asked as the platform."""
     with _sessionmaker()() as db:
         return bool(db.execute(select(func.count()).select_from(AiRequest)
-                               .where(AiRequest.status == "running")).scalar_one())
+                               .where(AiRequest.status == "running", AiRequest.provider == "local")).scalar_one())
 
 
 _next_refresh = 0.0
@@ -264,6 +265,25 @@ def _digest_one(jobs) -> str | None:
     ai.run(rid)
     return ai_digest.finish(_sessionmaker(), rid, extra)
 
+
+
+def review_round() -> str | None:
+    """Claude reviews (review.py) of Alert and Fast path incidents, for the clients that switched it on: at most
+    one per round, starting with a different customer each time. It does not use the local model, so it does not
+    wait for it. Also answers the Test button of the Claude API card."""
+    if not get_settings().ai_enabled:
+        return None
+    from . import review
+    with _sessionmaker()() as db:
+        tested = review.answer_test(db)
+    for cid in _customers():
+        with customer_scope(cid):
+            done = review.run_once(_sessionmaker())
+        if done:
+            return done
+    return tested
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if "--health" in argv:
@@ -290,6 +310,13 @@ def main(argv: list[str]) -> int:
                     log.info("scheduled AI work: %s", done)
         except Exception:  # keep running; the next round retries
             log.exception("AI worker round failed")
+        HEARTBEAT.touch()
+        try:
+            reviewed = review_round()
+            if reviewed:
+                log.info(reviewed)
+        except Exception:  # a failed review never stops the summaries
+            log.exception("review round failed")
         HEARTBEAT.touch()
         time.sleep(INTERVAL)
 

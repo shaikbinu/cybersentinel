@@ -575,6 +575,13 @@ class Incident(Base):
     drop_audit_by: Mapped[str | None] = mapped_column(String(64))
     drop_audit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     drop_audit_note: Mapped[str | None] = mapped_column(String(500))
+    # Claude review (review.py): advisory, next to the score engine's lane; never changes the incident by itself
+    review: Mapped[dict | None] = mapped_column(JSONB)                      # verdict, lane, reasons, next steps
+    review_lane: Mapped[str | None] = mapped_column(String(8))              # the lane the review would choose
+    review_agrees: Mapped[bool | None] = mapped_column(Boolean)             # with the score engine's lane
+    review_basis: Mapped[str | None] = mapped_column(String(64))            # what was reviewed
+    review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # the last review or attempt
+    review_note: Mapped[str | None] = mapped_column(String(500))            # why there is no review, in words
 
 
 class Notification(Base):
@@ -682,6 +689,7 @@ class AiRequest(Base):
     trigger: Mapped[str] = mapped_column(String(8), default="user")   # user | auto
     alert_count: Mapped[int | None] = mapped_column(Integer)          # incident size when summarised
     refs: Mapped[list] = mapped_column(JSONB, default=list)            # knowledge used: [{source, ref, title}]
+    provider: Mapped[str] = mapped_column(String(16), default="local")  # local (this server) | claude
 
 
 class KnowledgeDoc(Base):
