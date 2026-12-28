@@ -306,13 +306,16 @@ function ReviewPanel({ i, st, write, onDone }: { i: Incident; st?: ReviewState; 
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {st?.running && <p className="small muted" role="status">Review running…</p>}
+      {(r || i.review_note) && st && !st.running && !(st.on && st.eligible) && (
+        <p className="small" role="status">No new review can be asked for now: {st.why ?? "reviews are not being made."}</p>
+      )}
       {write && st?.on && st.eligible && !st.running && (
         <button className="ghost" disabled={busy} onClick={() => void ask()}>{r ? "Review again" : "Review now"}</button>
       )}
       <p className="muted small">
         {r && <>Written by {r.model ?? "Claude"} ({r.confidence} confidence){r.fallback ? ", a fallback model" : ""}; {r.masked ? "user names, computer names, email addresses and internal addresses were masked before sending" : "sent without masking"}. </>}
         A second reading of the evidence pack by Claude, for incidents in the Alert and Fast path lanes of clients that agreed to it. Advisory: it changes nothing on the incident.
-        {st?.on ? ` ${st.used} of ${st.cap} reviews used in the last 24 hours.` : ""}
+        {st && st.cap ? ` ${st.used} of ${st.cap} reviews used in the last 24 hours.` : ""}
       </p>
     </section>
   );
