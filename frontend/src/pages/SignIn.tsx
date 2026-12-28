@@ -19,81 +19,78 @@ function errorText(e: unknown): string {
 export function SignIn() {
   const { me, refresh } = useAuth();
   const stage: Stage | "password" = me?.stage ?? "password";
+  const at = stage === "password" ? 0 : stage === "password_change" ? 2 : 1;
   return (
     <div className="si">
-      <div className="si-main">
-        <section className="si-about">
-          <Brand />
-          <p className="si-tag">Detect. Respond. <span>Secure.</span></p>
-          <p className="si-lead muted">Complete visibility. Faster response. Stronger security.</p>
-          <ul className="si-features">
-            {FEATURES.map((f) => (
-              <li key={f.title}>
-                <span className="si-ico"><Icon name={f.icon} size={20} /></span>
-                <span><strong>{f.title}</strong><small className="muted">{f.text}</small></span>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <section className="si-art" aria-hidden="true">
-          <div className="si-orbit">
-            <svg viewBox="0 0 100 100" className="si-lines">
-              <circle cx="50" cy="50" r="40" />
-              <circle cx="50" cy="50" r="27" />
-              {NODES.map((n) => <line key={n.label} x1="50" y1="50" x2={n.x} y2={n.y} />)}
+      <section className="si-hero">
+        <Brand />
+        <div className="si-scope-wrap" aria-hidden="true">
+          <div className="si-scope">
+            <svg viewBox="0 0 100 100" className="si-rings">
+              <line x1="50" y1="6" x2="50" y2="94" />
+              <line x1="6" y1="50" x2="94" y2="50" />
+              <circle cx="50" cy="50" r="16" />
+              <circle cx="50" cy="50" r="30" />
+              <circle cx="50" cy="50" r="44" className="si-ring-out" />
             </svg>
-            <div className="si-core"><Logo size={132} animate /></div>
-            {NODES.map((n) => (
-              <div key={n.label} className="si-node" style={{ left: `${n.x}%`, top: `${n.y}%` }}>
-                <span className="si-node-box"><Icon name={n.icon} size={26} /></span>
-                <small>{n.label}</small>
-              </div>
+            <div className="si-sweep" />
+            <div className="si-core"><Logo size={120} animate /></div>
+            {BLIPS.map((b) => (
+              <div key={b.label} className="si-blip" style={{ left: `${b.x}%`, top: `${b.y}%` }}><i /><span>{b.label}</span></div>
             ))}
           </div>
-          <p className="si-art-title">One platform for your security operations.</p>
-          <p className="si-art-text muted">
+        </div>
+        <div className="si-copy">
+          <h2>One watch over <em>every system.</em></h2>
+          <p>
             Alerts, identities, cloud accounts, backups and compliance evidence, read from your own systems and shown
             in one place.
           </p>
-        </section>
-        <section className="si-side">
-          <div className="card signin-card">
-            {stage === "password" && <PasswordStep onDone={refresh} />}
-            {stage === "mfa" && <MfaStep onDone={refresh} />}
-            {stage === "mfa_enroll" && <EnrollStep onDone={refresh} />}
-            {stage === "password_change" && <ChangePassword onDone={refresh} intro="Choose a new password to finish setting up your account." />}
-            <p className="si-help muted small">Trouble signing in? Contact your administrator.</p>
-          </div>
-          <p className="muted small si-legal">Authorised users only. Activity is recorded in the audit log.</p>
-        </section>
-      </div>
-      <footer className="si-foot muted small">
-        <span className="si-foot-brand"><Logo size={22} /> Security operations platform</span>
-        <span>© Cyber Sentinel. All rights reserved.</span>
-      </footer>
+          <ul className="si-facts">
+            {FACTS.map((f) => <li key={f.text}><Icon name={f.icon} size={16} />{f.text}</li>)}
+          </ul>
+        </div>
+      </section>
+      <section className="si-panel">
+        <div className="signin-card">
+          <ol className="si-steps" aria-label="Sign-in steps">
+            {STEPS.map((s, n) => (
+              <li key={s} className={n < at ? "done" : undefined} aria-current={n === at ? "step" : undefined}>{s}</li>
+            ))}
+          </ol>
+          {stage === "password" && <PasswordStep onDone={refresh} />}
+          {stage === "mfa" && <MfaStep onDone={refresh} />}
+          {stage === "mfa_enroll" && <EnrollStep onDone={refresh} />}
+          {stage === "password_change" && <ChangePassword onDone={refresh} intro="Choose a new password to finish setting up your account." />}
+          <p className="si-help small">Trouble signing in? Contact your administrator.</p>
+        </div>
+        <p className="small si-legal">
+          <span>Authorised users only. Activity is recorded in the audit log.</span>
+          <span>© Cyber Sentinel</span>
+        </p>
+      </section>
     </div>
   );
 }
 
-const FEATURES: { icon: IconName; title: string; text: string }[] = [
-  { icon: "pulse", title: "Threat Detection", text: "Alerts and incidents from your SIEM" },
-  { icon: "identity", title: "Identity Protection", text: "Sign-in attacks and leaked passwords" },
-  { icon: "globe", title: "Cloud Security", text: "Azure, Oracle, AWS and Google Cloud" },
-  { icon: "backup", title: "Backup Security", text: "Job results, deletions and tampering" },
-  { icon: "compliance", title: "Compliance", text: "ISO 27001 controls from live evidence" },
-  { icon: "response", title: "Enterprise Security", text: "MFA, roles and an audit log" },
+const STEPS = ["Account", "Verification"];
+
+const FACTS: { icon: IconName; text: string }[] = [
+  { icon: "check", text: "Read-only on your systems" },
+  { icon: "key", text: "Two-factor sign-in for every account" },
+  { icon: "log", text: "Every action in the audit log" },
 ];
 
-// Eight nodes on a circle of radius 40 around the centre of a 100 x 100 box.
-const NODES: { icon: IconName; label: string; x: number; y: number }[] = [
-  { icon: "globe", label: "Cloud", x: 50, y: 10 },
-  { icon: "endpoint", label: "Endpoints", x: 78.3, y: 21.7 },
-  { icon: "backup", label: "Backups", x: 90, y: 50 },
-  { icon: "compliance", label: "Compliance", x: 78.3, y: 78.3 },
-  { icon: "network", label: "Network", x: 50, y: 90 },
-  { icon: "mail", label: "Email", x: 21.7, y: 78.3 },
-  { icon: "identity", label: "Identity", x: 10, y: 50 },
-  { icon: "bug", label: "Vulnerabilities", x: 21.7, y: 21.7 },
+// What the watch covers, as contacts on the scope: positions in percent of the scope, on its two outer rings.
+const BLIPS: { label: string; x: number; y: number }[] = [
+  { label: "Cloud", x: 50, y: 6 },
+  { label: "Endpoints", x: 74.6, y: 32.8 },
+  { label: "Network", x: 92.5, y: 61.4 },
+  { label: "Backups", x: 60.3, y: 78.2 },
+  { label: "Compliance", x: 24.8, y: 86 },
+  { label: "Email", x: 21, y: 57.8 },
+  { label: "Identity", x: 10.1, y: 31.4 },
+  { label: "Vulnerabilities", x: 39.7, y: 21.8 },
 ];
 
 function PasswordStep({ onDone }: { onDone: () => Promise<void> }) {
@@ -101,6 +98,7 @@ function PasswordStep({ onDone }: { onDone: () => Promise<void> }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [show, setShow] = useState(false);
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -118,16 +116,21 @@ function PasswordStep({ onDone }: { onDone: () => Promise<void> }) {
   return (
     <form onSubmit={submit}>
       <h1>Sign in</h1>
+      <p className="si-sub">Use your Cyber Sentinel account to open the console.</p>
       <label>
         Username
         <input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus />
       </label>
-      <label>
-        Password
-        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-      </label>
+      <div className="si-pass">
+        <label>
+          Password
+          <input type={show ? "text" : "password"} autoComplete="current-password" value={password}
+            onChange={(e) => setPassword(e.target.value)} required />
+        </label>
+        <button type="button" className="si-show" aria-pressed={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
+      </div>
       {error && <p role="alert" className="error">{error}</p>}
-      <button type="submit" disabled={busy}>Continue</button>
+      <button type="submit" disabled={busy}>{busy ? "Checking…" : "Continue"}</button>
     </form>
   );
 }
