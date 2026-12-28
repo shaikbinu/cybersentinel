@@ -343,6 +343,8 @@ tr.in-incident td { background: rgba(34, 211, 197, 0.06); }
 .process-tree .pill { margin-left: 0.4rem; }
 .evidence-pack .command { overflow-wrap: anywhere; color: var(--muted); }
 .evidence-pack .fact-row { display: contents; }
+.evidence-pack .enrichment-part { margin: 0.5rem 0; }
+.evidence-pack .enrichment-part ul { margin: 0.2rem 0 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
 .evidence-pack td details > summary { cursor: pointer; }
 .ai-badge { font-size: 0.7rem; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
   padding: 0.05rem 0.5rem; margin-left: 0.5rem; vertical-align: middle; }

@@ -1450,6 +1450,13 @@ describe("incident investigation", () => {
       kinds: { process: 2 }, weights: { for: 1, against: 0, neutral: 1 },
       process_tree: [node("winword.exe", { stub: true, ts: null, children: [
         node("powershell.exe", { in_incident: true, weight: "for", command: "powershell.exe -enc QUJD", children: [node("cmd.exe")] })] })],
+      enrichment: [
+        { key: "reputation", name: "Reputation of addresses, domains and files", status: "collected", note: null, items: [
+          { subject: "203.0.113.7", text: "on the known-bad list abuse.ch Feodo Tracker (Emotet C2)", weight: "for", ref: "ip:203.0.113.7" }] },
+        { key: "device", name: "The computers involved", status: "collected", note: null, items: [
+          { subject: "PC-84", text: "Wazuh agent active, last seen 2026-12-28 07:00 UTC", weight: "neutral", ref: "wazuh:012" }] },
+        { key: "backup", name: "Backups of the computers involved", status: "not_connected", note: "No Veeam events are received for this client.", items: [] },
+      ],
     });
     let asked = 0;
     routes = {
@@ -1469,6 +1476,12 @@ describe("incident investigation", () => {
     expect(collectors).toHaveTextContent("Collected Alerts of this incident");
     expect(collectors).toHaveTextContent("Collected Wazuh events around the alert");
     expect(region).toHaveTextContent("2 facts · 1 point to an attack · 0 point away · 1 neutral");
+    const known = within(region).getByRole("group", { name: "Enrichment" });
+    expect(known).toHaveTextContent("Collected Reputation of addresses, domains and files");
+    expect(known).toHaveTextContent("203.0.113.7: on the known-bad list abuse.ch Feodo Tracker (Emotet C2) Points to an attack");
+    expect(known).toHaveTextContent("PC-84: Wazuh agent active");
+    expect(known).toHaveTextContent("Not connected Backups of the computers involved");
+    expect(known).toHaveTextContent("No Veeam events are received for this client.");
     const tree = within(region).getByRole("group", { name: "Process tree" });
     expect(tree).toHaveTextContent("winword.exe");
     expect(tree).toHaveTextContent("no start event of its own in the pack");
