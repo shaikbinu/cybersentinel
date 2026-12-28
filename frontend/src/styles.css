@@ -456,6 +456,12 @@ section[aria-label="What to do"] li { margin: 0.25rem 0; }
 .tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--line); margin: 0.75rem 0; flex-wrap: wrap; }
 .tabs button { background: transparent; color: var(--text); border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-weight: 500; }
 .tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); }
+/* Incident page: the decision on top, the reading in tabs. A panel that is not chosen stays mounted but hidden. */
+.tab-off { display: none; }
+.incident-tabs { position: sticky; top: 0; z-index: 3; background: var(--panel); margin-top: 1rem; }
+.incident-detail section[aria-label="Your decision"] { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem 1rem 0.25rem; margin: 0.5rem 0 0.75rem; background: var(--panel-2); }
+.incident-detail section[aria-label="Your decision"] h3 { margin-top: 0; }
+@media print { .tab-off { display: block; } .incident-tabs { display: none; } }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--hover, rgba(127,127,127,0.08)); }
 .code-chip { font-family: var(--mono, monospace); font-size: 0.8rem; white-space: nowrap; }

@@ -16,6 +16,7 @@ subject, the statement in plain words and a weight (points to an attack, points 
 """
 
 from collections import Counter
+from contextlib import suppress
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -64,6 +65,31 @@ def hosts(inc: Incident, alerts: list[Alert]) -> dict[str, str]:
     for n, _ in Counter(n for n in names if _host_like(n)).most_common():
         found.setdefault(_short(n), n)
     return dict(list(found.items())[:MAX_HOSTS])
+
+
+def by_address(db: Session, inc: Incident, alerts: list[Alert], now: datetime, cache: dict | None = None) -> dict:
+    """The computers behind the internal addresses the incident names (a firewall alert names an address, not a
+    computer): short name -> (name as written, address). Resolved from the agents' own records (who.Directory),
+    read once per client and pass."""
+    from .evidence import _host_like
+    from .incidents import _private
+    from .who import Directory
+    ips = [v for v in dict.fromkeys([inc.src_ip, *(a.src_ip for a in alerts)]) if v and _private(v)][:20]
+    if not ips:
+        return {}
+    key = ("who", inc.customer_id)
+    directory = (cache or {}).get(key) or Directory.load(db, now)
+    if cache is not None:
+        cache[key] = directory
+    found: dict[str, tuple[str, str]] = {}
+    for ip in ips:
+        h = directory.get(ip)
+        if h.dns_server or not h.agents:        # a DNS server relays everyone's lookups: it is not the computer
+            continue
+        for n in sorted(h.names):
+            if _host_like(n):
+                found.setdefault(_short(n), (n, ip))
+    return found
 
 
 # --- reputation ---------------------------------------------------------------------------------------------------
@@ -139,13 +165,19 @@ def _vulnerabilities(db: Session, names: dict[str, str]) -> dict[str, dict]:
     return out
 
 
-def device(db: Session, names: dict[str, str]) -> dict:
+def device(db: Session, names: dict[str, str], addresses: dict[str, str] | None = None) -> dict:
+    """addresses: short name -> the internal address that led to the computer, when the incident named only that."""
     if not names:
-        return _part("device", "nothing", note="No computer is named in this incident.")
+        return _part("device", "nothing", note="No computer is named in this incident, and no agent reports "
+                                               "from the internal addresses in it.")
     agents, vulns = _agents(db, names), _vulnerabilities(db, names)
     items = []
     for key, name in names.items():
         mine = agents.get(key) or []
+        if (addresses or {}).get(key):
+            items.append(_item(name, f"The incident names the address {addresses[key]}: the agents' records of the "
+                                     "last 14 days give it to this computer (addresses can change).",
+                               ref=f"address:{addresses[key]}"))
         if not mine:
             items.append(_item(name, "No Wazuh or SentinelOne agent is known under this name: nothing on the "
                                      "computer itself reports to Cyber Sentinel.", ref=f"host:{key}", tag="no_agent"))
@@ -247,7 +279,8 @@ def enrich(db: Session, inc: Incident, alerts: list[Alert], now: datetime, cache
     for the whole platform reads as the incident's customer here, so one client's computers are never described
     with another client's agents, vulnerabilities or backups."""
     names = hosts(inc, alerts)
-    parts = (("reputation", lambda: reputation(db, inc)), ("device", lambda: device(db, names)),
+    addresses: dict[str, str] = {}
+    parts = (("reputation", lambda: reputation(db, inc)), ("device", lambda: device(db, names, addresses)),
              ("prevalence", lambda: prevalence(db, inc, alerts, now)),
              ("backup", lambda: backups(db, inc, names, now, cache)))
     whole_platform = scope_of(db) is None
@@ -255,6 +288,11 @@ def enrich(db: Session, inc: Incident, alerts: list[Alert], now: datetime, cache
         set_scope(db, inc.customer_id)
     out = []
     try:
+        # If this lookup fails, the computers the incident names itself are still described.
+        with suppress(SQLAlchemyError, ValueError, TypeError, KeyError, AttributeError), db.begin_nested():
+            for key, (name, ip) in by_address(db, inc, alerts, now, cache).items():
+                if key not in names and len(names) < MAX_HOSTS:
+                    names[key], addresses[key] = name, ip
         for key, read in parts:
             try:
                 with db.begin_nested():
