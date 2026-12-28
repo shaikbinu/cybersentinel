@@ -41,7 +41,8 @@ TAMPER_DAYS = 3
 SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
 # Wazuh rule id -> (key, label, class). Classes: job, task, config, test, restore (results and records),
-# tamper (deleted or switched off), detect (malware), change, access, problem
+# tamper (deleted or switched off), detect (malware), change, access, problem, retention (Veeam's own clean-up of
+# restore points older than a job's retention: counted, never shown as tampering)
 KINDS: dict[str, tuple[str, str, str]] = {
     "119910": ("job", "Backup job finished", "job"),
     "119911": ("job", "Backup job finished with a warning", "job"),
@@ -73,7 +74,13 @@ KINDS: dict[str, tuple[str, str, str]] = {
     "119937": ("mfa_exceeded", "Too many wrong authentication codes", "access"),
     "119938": ("connection_lost", "Repository or proxy connection lost", "problem"),
     "119939": ("licence", "Licence expired, exceeded or removed", "problem"),
+    "119940": ("retention", "Restore point removed by Veeam (retention)", "retention"),
+    "119941": ("mass_retention", "Unusually many restore points removed by SYSTEM", "tamper"),
 }
+RETENTION = "119940"
+# Alerts stored before rule 119940 existed: every removal, Veeam's own included, was 119921 or 119922.
+_WAS_RETENTION = ("119921", "119922")
+_BY_SYSTEM = re.compile(r"(?i)\bremoved by user\s+(?:NT AUTHORITY\\)?SYSTEM\W*$")
 
 STEPS = {
     "failed": "Open the Veeam console, Home, Last 24 hours, Failed: read the reason for each job and run Retry. A job that fails every night leaves its machines without a recent restore point.",
@@ -204,8 +211,10 @@ def summary(db: Session, now: datetime, days: int = 7) -> dict:
         kind = KINDS.get(a.rule_id)
         if kind is None:
             continue
-        key, label, cls = kind
         p = parse(a.raw)
+        if a.rule_id in _WAS_RETENTION and _BY_SYSTEM.search(p["message"]):
+            kind = KINDS[RETENTION]
+        key, label, cls = kind
         outcome = _outcome(a.rule_id, p)
         counts[key] += 1
         if a.agent_name:
@@ -226,6 +235,8 @@ def summary(db: Session, now: datetime, days: int = 7) -> dict:
                 tests["last_run"], tests["last_result"] = a.ts, outcome
         elif cls == "restore":
             restores += 1
+        if cls == "retention":
+            continue        # counted in "kinds"; Veeam's own clean-up is neither tampering nor a change
         if cls not in ("job", "task", "config", "test") or outcome == "failed":
             events.append({"id": a.id, "ts": a.ts, "severity": a.severity, "kind": key, "label": label, "class": cls,
                            "server": a.agent_name, "user": p["user"], "subject": p["job"] or p["machine"],
