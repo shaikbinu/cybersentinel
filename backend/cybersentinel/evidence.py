@@ -13,6 +13,9 @@ Collectors so far:
                   Wazuh connector may reach Wazuh, so it collects them (collect_due, called on every pass) and stores
                   them; the API only reads what is stored. At most 300 events, the highest levels first.
 
+Next to the facts the pack carries the enrichment (enrichment.py): what is known about the addresses, files,
+computers and rules the incident names: reputation, agents and vulnerabilities, prevalence, backups.
+
 Every collector reports one of: collected, nothing (it looked and found nothing), not_connected, failed, pending
 (queued) or idle (not asked for). "No events" is therefore never confused with "nobody looked".
 
@@ -228,8 +231,10 @@ def _wazuh_entry(db: Session, inc: Incident, facts: int, now: datetime) -> dict:
 
 
 def pack(db: Session, inc: Incident, now: datetime | None = None) -> dict:
+    from . import enrichment
     now = now or datetime.now(UTC)
-    own = [fact(a, ALERTS, True) for a in _own_alerts(db, inc)]
+    alerts = _own_alerts(db, inc)
+    own = [fact(a, ALERTS, True) for a in alerts]
     known = {f["ref"] for f in own}
     rows = db.execute(select(IncidentEvidence).where(IncidentEvidence.incident_id == inc.id)
                       .order_by(IncidentEvidence.ts).execution_options(populate_existing=True)).scalars().all()
@@ -240,7 +245,7 @@ def pack(db: Session, inc: Incident, now: datetime | None = None) -> dict:
     return {"incident_id": inc.id, "generated_at": now, "collectors": collectors, "facts": facts,
             "kinds": dict(Counter(f["kind"] for f in facts)),
             "weights": {w: sum(1 for f in facts if f["weight"] == w) for w in ("for", "against", "neutral")},
-            "process_tree": process_tree(facts)}
+            "process_tree": process_tree(facts), "enrichment": enrichment.enrich(db, inc, alerts, now)}
 
 
 def request(db: Session, inc: Incident, who: str, now: datetime | None = None) -> None:

@@ -194,6 +194,11 @@ export interface ProcessNode {
 export interface EvidencePackData {
   incident_id: number; generated_at: string; collectors: EvidenceCollector[]; facts: EvidenceFact[];
   kinds: Record<string, number>; weights: Record<EvidenceWeight, number>; process_tree: ProcessNode[];
+  enrichment?: EnrichmentPart[];
+}
+export interface EnrichmentPart {
+  key: string; name: string; status: CollectorStatus; note: string | null;
+  items: { subject: string; text: string; weight: EvidenceWeight; ref: string | null }[];
 }
 
 export type CheckStatus = "found" | "clear" | "unknown";
