@@ -845,6 +845,12 @@ def run(db: Session, now: datetime | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001 (a verdict failure must never stop incident creation)
         db.rollback()
         log.warning("verdicts failed: %s", exc)
+    try:
+        from . import scoring
+        judged = {**judged, **scoring.refresh(db, now)}
+    except Exception as exc:  # noqa: BLE001 (a scoring failure must never stop incident creation)
+        db.rollback()
+        log.warning("scoring failed: %s", exc)
     if opened or extended or cleaned:
         log.info("incidents: %d opened, %d extended %s %s", opened, extended, cleaned, judged)
     return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned, **judged}

@@ -230,7 +230,7 @@ def _wazuh_entry(db: Session, inc: Incident, facts: int, now: datetime) -> dict:
     return _entry(WAZUH, "idle", "Not collected for this incident. Collect asks the Wazuh connector for it.", 0)
 
 
-def pack(db: Session, inc: Incident, now: datetime | None = None) -> dict:
+def pack(db: Session, inc: Incident, now: datetime | None = None, cache: dict | None = None) -> dict:
     from . import enrichment
     now = now or datetime.now(UTC)
     alerts = _own_alerts(db, inc)
@@ -245,7 +245,7 @@ def pack(db: Session, inc: Incident, now: datetime | None = None) -> dict:
     return {"incident_id": inc.id, "generated_at": now, "collectors": collectors, "facts": facts,
             "kinds": dict(Counter(f["kind"] for f in facts)),
             "weights": {w: sum(1 for f in facts if f["weight"] == w) for w in ("for", "against", "neutral")},
-            "process_tree": process_tree(facts), "enrichment": enrichment.enrich(db, inc, alerts, now)}
+            "process_tree": process_tree(facts), "enrichment": enrichment.enrich(db, inc, alerts, now, cache)}
 
 
 def request(db: Session, inc: Incident, who: str, now: datetime | None = None) -> None:

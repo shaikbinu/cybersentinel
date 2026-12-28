@@ -42,8 +42,10 @@ def _part(key: str, status: str, items: list[dict] | None = None, note: str | No
     return {"key": key, "name": PARTS[key], "status": status, "note": note, "items": items or []}
 
 
-def _item(subject: str, text: str, weight: str = "neutral", ref: str | None = None) -> dict:
-    return {"subject": subject[:200], "text": text[:600], "weight": weight, "ref": ref}
+def _item(subject: str, text: str, weight: str = "neutral", ref: str | None = None, tag: str | None = None) -> dict:
+    """tag names what the item states, for the score engine: listed, malicious, suspicious, clean, no_agent,
+    agent_down, exploited, new_rule, common_rule, tamper."""
+    return {"subject": subject[:200], "text": text[:600], "weight": weight, "ref": ref, "tag": tag}
 
 
 def _short(name: str) -> str:
@@ -83,29 +85,29 @@ def reputation(db: Session, inc: Incident) -> dict:
             listed = db.execute(select(Indicator).where(Indicator.kind == kind, Indicator.value == value)
                                 .limit(1)).scalar_one_or_none()
         rep = lookups.reputation(lookups.latest(db, kind, value), labels)
-        said, weight = [], "neutral"
+        said, weight, tag = [], "neutral", None
         if listed:
             about = f" ({listed.description})" if listed.description else ""
             said.append(f"on the known-bad list {matcher.names.get(listed.source, listed.source)}{about}")
-            weight = "for"
+            weight, tag = "for", "listed"
         else:
             said.append("on no known-bad list held here")
         if rep["malicious"]:
             said.append(f"malicious per {', '.join(rep['malicious'])} "
                         f"({len(rep['malicious'])} of {rep['sources']} services)")
-            weight = "for"
+            weight, tag = "for", tag or "malicious"
         elif rep["suspicious"]:
             said.append(f"suspicious per {', '.join(rep['suspicious'])} ({rep['sources']} services asked)")
-            weight = "for"
+            weight, tag = "for", tag or "suspicious"
         elif rep["sources"]:
             said.append(f"no reputation service calls it malicious ({rep['sources']} asked)")
             if not listed and rep["sources"] >= 2:
-                weight = "against"
+                weight, tag = "against", "clean"
         elif rep["pending"]:
             said.append("reputation lookup queued")
         elif asked:
             said.append("not looked up at a reputation service yet")
-        items.append(_item(value, "; ".join(said), weight, f"{kind}:{value}"))
+        items.append(_item(value, "; ".join(said), weight, f"{kind}:{value}", tag))
     note = None if asked else "No reputation service is switched on (Integrations page): known-bad lists only."
     return _part("reputation", "collected", items, note)
 
@@ -146,16 +148,17 @@ def device(db: Session, names: dict[str, str]) -> dict:
         mine = agents.get(key) or []
         if not mine:
             items.append(_item(name, "No Wazuh or SentinelOne agent is known under this name: nothing on the "
-                                     "computer itself reports to Cyber Sentinel.", ref=f"host:{key}"))
+                                     "computer itself reports to Cyber Sentinel.", ref=f"host:{key}", tag="no_agent"))
         for e in mine:
             label = AGENT_SOURCES[e.source]
             mode = (e.details or {}).get("mode")
             text = (f"{label} agent {e.status}" + (f", mode {mode}" if mode else "")
                     + (f", {e.os}" if e.os else "") + (f", address {e.ip}" if e.ip else "")
                     + f", last seen {_when(e.last_seen)}")
-            if str(e.status).lower() not in _UP:
+            down = str(e.status).lower() not in _UP
+            if down:
                 text += ". The agent is not connected: what happened on this computer since is not recorded"
-            items.append(_item(name, text, ref=f"{e.source}:{e.external_id}"))
+            items.append(_item(name, text, ref=f"{e.source}:{e.external_id}", tag="agent_down" if down else None))
         v = vulns.get(key)
         if v:
             counts = ", ".join(f"{v['counts'][s]} {s}" for s in ("critical", "high", "medium", "low")
@@ -165,7 +168,8 @@ def device(db: Session, names: dict[str, str]) -> dict:
                 more = f" and {len(v['kev']) - 5} more" if len(v["kev"]) > 5 else ""
                 text += (f". Exploited in the wild (CISA KEV): {len(v['kev'])} ({', '.join(v['kev'][:5])}{more})"
                          + (f"; {v['ransomware']} used by ransomware" if v["ransomware"] else ""))
-            items.append(_item(name, text, "for" if v["kev"] else "neutral", ref=f"vulnerabilities:{key}"))
+            items.append(_item(name, text, "for" if v["kev"] else "neutral", f"vulnerabilities:{key}",
+                               "exploited" if v["kev"] else None))
     return _part("device", "collected", items)
 
 
@@ -185,26 +189,31 @@ def prevalence(db: Session, inc: Incident, alerts: list[Alert], now: datetime) -
         before = db.execute(select(func.count()).where(*mine, Alert.ts < inc.first_seen - timedelta(hours=1))
                             ).scalar_one()
         text = f"{total} alert(s)" + (f" on {computers} computer(s)" if computers else "") + " in 30 days"
-        weight = "neutral"
+        weight, tag = "neutral", None
         if not before:
             text += "; not seen in the 30 days before this incident"
-            weight = "for"
+            weight, tag = "for", "new_rule"
         elif computers >= COMMON_AT:
             text += f"; seen {before} time(s) before this incident and common across computers"
-            weight = "against"
+            weight, tag = "against", "common_rule"
         else:
             text += f"; seen {before} time(s) before this incident"
         subject = f"{described.get((source, rule_id)) or 'Rule'} ({source} rule {rule_id})"
-        items.append(_item(subject, text, weight, f"rule:{source}:{rule_id}"))
+        items.append(_item(subject, text, weight, f"rule:{source}:{rule_id}", tag))
     return _part("prevalence", "collected", items)
 
 
 # --- backup -------------------------------------------------------------------------------------------------------
 
-def backups(db: Session, inc: Incident, names: dict[str, str], now: datetime) -> dict:
-    if not backup.receiving(db):
+def backups(db: Session, inc: Incident, names: dict[str, str], now: datetime, cache: dict | None = None) -> dict:
+    """cache: one pass over many incidents reads each customer's backup summary once."""
+    cache = cache if cache is not None else {}
+    key = ("backup", inc.customer_id)
+    if key not in cache:
+        cache[key] = backup.summary(db, now, backup.FINDING_DAYS) if backup.receiving(db) else None
+    s = cache[key]
+    if s is None:
         return _part("backup", "not_connected", note="No Veeam events are received for this client.")
-    s = backup.summary(db, now, backup.FINDING_DAYS)
     machines = {_short(m["name"]): m for m in s["machines"]}
     items = []
     for key, name in names.items():
@@ -224,7 +233,7 @@ def backups(db: Session, inc: Incident, names: dict[str, str], now: datetime) ->
         who = sorted({e["user"] for e in near if e["user"]})
         items.append(_item("Backup server", f"{len(near)} deletion(s) or protection change(s) on the backup server "
                            f"within 24 hours of this incident: {what}" + (f"; by {', '.join(who[:3])}" if who else ""),
-                           "for", "backup:tamper"))
+                           "for", "backup:tamper", "tamper"))
     if not items:
         return _part("backup", "nothing", note="No computer is named in this incident, and nothing was deleted or "
                                                "switched off on the backup server near it.")
@@ -233,14 +242,14 @@ def backups(db: Session, inc: Incident, names: dict[str, str], now: datetime) ->
 
 # --- all parts ----------------------------------------------------------------------------------------------------
 
-def enrich(db: Session, inc: Incident, alerts: list[Alert], now: datetime) -> list[dict]:
+def enrich(db: Session, inc: Incident, alerts: list[Alert], now: datetime, cache: dict | None = None) -> list[dict]:
     """Every part for one incident. A part that fails says so and does not stop the others. A session that works
     for the whole platform reads as the incident's customer here, so one client's computers are never described
     with another client's agents, vulnerabilities or backups."""
     names = hosts(inc, alerts)
     parts = (("reputation", lambda: reputation(db, inc)), ("device", lambda: device(db, names)),
              ("prevalence", lambda: prevalence(db, inc, alerts, now)),
-             ("backup", lambda: backups(db, inc, names, now)))
+             ("backup", lambda: backups(db, inc, names, now, cache)))
     whole_platform = scope_of(db) is None
     if whole_platform:
         set_scope(db, inc.customer_id)
