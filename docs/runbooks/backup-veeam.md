@@ -142,7 +142,8 @@ only. That is expected; do not raise the role for it.
 | --- | --- |
 | A job failed on its last run | Alerts, finding BK-01 |
 | Veeam found malware activity in a backup | Alerts, finding BK-02; opens an incident |
-| Restore point, job or repository deleted; MFA or four-eyes authorization switched off; password deleted | Alerts, finding BK-03 for 3 days; a removed repository and many deleted restore points open an incident |
+| Restore point, job or repository deleted by a person; MFA or four-eyes authorization switched off; password deleted | Alerts, finding BK-03 for 3 days; a removed repository, or ten restore points deleted by a person in ten minutes, opens an incident |
+| Restore points removed by Veeam itself under a job's retention (user SYSTEM) | Kept as a record only; 100 or more in ten minutes opens an incident |
 | No job has reported for 48 hours | Alerts, finding BK-04 |
 | A job stopped running on its usual schedule | Alerts, finding BK-05 |
 | The configuration backup failed | Alerts, finding BK-06 |
@@ -156,6 +157,18 @@ The ISO 27001 control A.8.13 (Information backup) on the Compliance page follows
 
 Deleting restore points by hand as part of normal housekeeping raises BK-03. That is intended: the same action is the
 first step of most ransomware attacks, so each one should be recognised by somebody.
+
+Retention is different. Once a job has as many restore points as its retention allows, Veeam removes the oldest
+after every run and writes the same event with user SYSTEM. That is routine and raises nothing. A script run as
+SYSTEM on the backup server would be written the same way, so 100 removals by SYSTEM in ten minutes still open an
+incident. If a normal night comes close to 100 (many machines in one job, or a short retention after a long one),
+raise `frequency` in rule 119941 in the rules file and install it again.
+
+## Update the rules
+
+After a change to `cybersentinel_veeam_rules.xml`: copy the file to the Wazuh server and repeat 1.1 (the `install`
+line) and 1.2 (check, then restart). Alerts already stored keep the rule they were stored with; Cyber Sentinel reads
+removals by SYSTEM stored under the older rules as retention as well.
 
 ## Remove
 
