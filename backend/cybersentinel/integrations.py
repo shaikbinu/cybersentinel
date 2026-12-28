@@ -893,6 +893,13 @@ def wait(seconds: float, names: tuple[str, ...] | None, step: float = 5.0, looku
 
 def status(db: Session, kind: Kind, name: str | None = None) -> dict:
     name = name or kind.name
+    if kind.name == "claude_review":
+        # A switch, not a connection: what it has to show is when the last review was made.
+        from .models import Incident
+        done, tried = db.execute(select(
+            func.max(Incident.review_at).filter(Incident.review_lane.is_not(None)),
+            func.max(Incident.review_at))).one()
+        return {"last_success": done, "last_attempt": tried, "last_error": None}
     if kind.addable:
         f = FeedStatus.find(db, name)
         day = datetime.now(UTC) - timedelta(days=1)
