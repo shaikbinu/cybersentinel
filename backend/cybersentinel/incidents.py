@@ -727,11 +727,8 @@ def _merge_web_repeats(db: Session, now: datetime) -> int:
         newest = max([keep, *others], key=lambda x: (SEVERITY_RANK[x.severity], x.last_seen))
         keep.title, keep.summary, keep.severity = newest.title, newest.summary, newest.severity
         for o in others:
-            db.execute(insert(IncidentAlert).from_select(
-                ["incident_id", "alert_id"],
-                select(literal(keep.id), IncidentAlert.alert_id).where(IncidentAlert.incident_id == o.id))
-                .on_conflict_do_nothing())
-            db.execute(delete(IncidentAlert).where(IncidentAlert.incident_id == o.id))
+            # an alert belongs to one incident (unique in the database), so the links are moved, not copied
+            db.execute(update(IncidentAlert).where(IncidentAlert.incident_id == o.id).values(incident_id=keep.id))
             keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
             o.status, o.closed_at, o.updated_at, o.alert_count = "resolved", now, now, 0
             o.resolution = f"Merged into #{keep.id}: one incident per computer for visits to bad sites"
