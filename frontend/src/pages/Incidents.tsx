@@ -439,6 +439,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const [error, setError] = useState("");
   const [decision, setDecision] = useState<Decision | "">("");
   const [why, setWhy] = useState("");
+  const [tab, setTab] = useState<"overview" | "ai" | "evidence" | "investigation" | "steps" | "notes">("overview");
 
   const load = useCallback(async () => {
     try {
@@ -487,50 +488,12 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
       <div className="panel-body">
         {error && <p role="alert" className="error">{error}</p>}
         {(i.code || i.subject) && <p className="muted">{[i.code, i.subject].filter(Boolean).join(" · ")}</p>}
-        <AiProposalPanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
-        <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
-        <ScorePanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
-        <ReviewPanel i={i} st={d.review_state} write={write} onDone={() => void load()} />
-        <AiOpinion i={i} />
-        {d.earlier && d.earlier.length > 0 && (
-          <section aria-label="Earlier decisions">
-            <h3>Earlier decisions on the same detection</h3>
-            <ul className="plain small">
-              {d.earlier.map((e) => (
-                <li key={e.id}>#{e.id}, closed {fmtDateTime(e.closed_at)}{e.by ? ` by ${e.by}` : ""}: <strong>{e.decision ? DECISION[e.decision] : "Resolved"}</strong>. {e.reason}</li>
-              ))}
-            </ul>
-          </section>
-        )}
-        <Evidence d={d} />
-        {d.about && (
-          <section className="about-rule" aria-label="About this rule">
-            <h3>About {d.about.code}: {d.about.name}</h3>
-            <p>{d.about.about}</p>
-            <ol>{d.about.steps.map((x, n) => <li key={n}>{x}</li>)}</ol>
-          </section>
-        )}
-        <EvidencePack id={id} key={`evidence-${id}`} />
-        <InvestigationPanel id={id} key={id} />
-        <dl className="facts">
-          <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
-          <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
-          {i.disposition && (<><dt>Decision</dt><dd>{DECISION[i.disposition]}{i.disposition_by ? `, by ${i.disposition_by}` : ""}</dd></>)}
-          <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
-          {(i.escalation_level || i.escalation_due_at) ? (<><dt>Escalation</dt><dd>
-            {i.escalation_level ? `Escalated${i.escalation_level > 1 ? " twice" : ""}${i.escalated_at ? `, last ${fmtDateTime(i.escalated_at)}` : ""}. ` : ""}
-            {i.escalation_due_at ? `Escalated${i.escalation_level ? " again" : ""} at ${fmtDateTime(i.escalation_due_at)} unless someone takes it or changes the status.` : ""}
-          </dd></>) : null}
-          <dt>{i.agent_name || i.src_ip ? "Asset" : "Hosts"}</dt>
-          <dd>{i.agent_name ?? i.src_ip ?? ([...new Set(d.alerts.map((a) => a.agent).filter(Boolean))].join(", ") || "Unknown")}</dd>
-          <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
-          {i.mitre_ids.length > 0 && (<><dt>ATT&amp;CK</dt><dd className="mono">{i.mitre_ids.join(", ")}</dd></>)}
-        </dl>
-
+        {/* What the analyst does stays on top; everything to read is in the tabs below. The panels stay
+            mounted, so a collection or a check that is running is not started again on a tab change. */}
         {write && d.decisions && (
           <section aria-label="Your decision">
             <h3>Your decision</h3>
-            <p className="muted small">Read what the alerts recorded (below), then say what this was. It closes the incident in your name, and the next incident of the same detection shows your decision.</p>
+            <p className="muted small">Read what the alerts recorded (Evidence and alerts), then say what this was. It closes the incident in your name, and the next incident of the same detection shows your decision.</p>
             <div className="row filters">
               {d.decisions.map((x) => (
                 <label key={x.key} title={x.meaning}><input type="radio" name="decision" checked={decision === x.key} onChange={() => setDecision(x.key)} /> {x.label}</label>
@@ -541,7 +504,6 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
             {decision && <p className="small">{DECISION[decision]}: {d.decisions.find((x) => x.key === decision)?.meaning}.</p>}
           </section>
         )}
-
         {write && (
           <div className="row filters">
             <label>Status
@@ -557,7 +519,48 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
             {i.assignee !== me?.username && <button className="ghost" onClick={() => void patch({ assignee: me?.username })}>Assign to me</button>}
           </div>
         )}
-
+        <div className="tabs incident-tabs" role="tablist" aria-label="Incident sections">
+          {([["overview", "Overview"], ["ai", "AI opinions"], ["evidence", `Evidence and alerts (${d.alerts.length})`],
+            ["investigation", "Investigation"], ["steps", "Response steps"], ["notes", `Notes (${d.notes.length})`]] as const).map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}</button>
+          ))}
+        </div>
+        <div role="tabpanel" data-tab="overview" className={tab === "overview" ? undefined : "tab-off"}>
+        <AiProposalPanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
+        <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
+        <ScorePanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
+        {d.earlier && d.earlier.length > 0 && (
+          <section aria-label="Earlier decisions">
+            <h3>Earlier decisions on the same detection</h3>
+            <ul className="plain small">
+              {d.earlier.map((e) => (
+                <li key={e.id}>#{e.id}, closed {fmtDateTime(e.closed_at)}{e.by ? ` by ${e.by}` : ""}: <strong>{e.decision ? DECISION[e.decision] : "Resolved"}</strong>. {e.reason}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <Evidence d={d} />
+        <dl className="facts">
+          <dt>Opened by</dt><dd>{RULE[i.rule] ?? i.rule}</dd>
+          <dt>Status</dt><dd>{STATUS[i.status]}{i.resolution ? `: ${i.resolution}` : ""}</dd>
+          {i.disposition && (<><dt>Decision</dt><dd>{DECISION[i.disposition]}{i.disposition_by ? `, by ${i.disposition_by}` : ""}</dd></>)}
+          <dt>Owner</dt><dd>{i.assignee ?? "Unassigned"}</dd>
+          {(i.escalation_level || i.escalation_due_at) ? (<><dt>Escalation</dt><dd>
+            {i.escalation_level ? `Escalated${i.escalation_level > 1 ? " twice" : ""}${i.escalated_at ? `, last ${fmtDateTime(i.escalated_at)}` : ""}. ` : ""}
+            {i.escalation_due_at ? `Escalated${i.escalation_level ? " again" : ""} at ${fmtDateTime(i.escalation_due_at)} unless someone takes it or changes the status.` : ""}
+          </dd></>) : null}
+          <dt>{i.agent_name || i.src_ip ? "Asset" : "Hosts"}</dt>
+          <dd>{i.agent_name ?? i.src_ip ?? ([...new Set(d.alerts.map((a) => a.agent).filter(Boolean))].join(", ") || "Unknown")}</dd>
+          <dt>Alerts</dt><dd>{i.alert_count}, {fmtDateTime(i.first_seen)} to {fmtDateTime(i.last_seen)}</dd>
+          {i.mitre_ids.length > 0 && (<><dt>ATT&amp;CK</dt><dd className="mono">{i.mitre_ids.join(", ")}</dd></>)}
+        </dl>
+        </div>
+        <div role="tabpanel" data-tab="ai" className={tab === "ai" ? undefined : "tab-off"}>
+        <ReviewPanel i={i} st={d.review_state} write={write} onDone={() => void load()} />
+        <AiOpinion i={i} />
+        <AiSummary id={id} />
+        </div>
+        <div role="tabpanel" data-tab="evidence" className={tab === "evidence" ? undefined : "tab-off"}>
         {d.evidence && (
           <section aria-label="Verified facts">
             <h3>Sign-ins in this incident (from the sign-in logs)</h3>
@@ -577,36 +580,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
             </div>
           </section>
         )}
-
-        {d.playbooks && d.playbooks.length > 0 && (
-          <section aria-label="What to do">
-            <h3>What to do</h3>
-            <p className="muted small">Checked steps for this kind of incident. Advice only: nothing is changed on any device. Apply in a change window and check against your firmware.</p>
-            {d.playbooks.map((pb) => (
-              <details key={pb.id} open={pb === d.playbooks?.[0]}>
-                <summary><strong>{pb.title}</strong></summary>
-                <ol>{pb.steps.map((s, n) => <li key={n}>{s}</li>)}</ol>
-              </details>
-            ))}
-          </section>
-        )}
-
-        <AiSummary id={id} />
-        <IndicatorLookups id={id} />
-
-        <h3>Timeline</h3>
-        <ol className="timeline">
-          {d.notes.map((n) => (
-            <li key={n.id}><span className="muted small">{fmtDateTime(n.ts)} · {n.author}</span><br />{n.text}</li>
-          ))}
-        </ol>
-        {write && (
-          <form onSubmit={(e) => void addNote(e)} className="row" aria-label="Add note">
-            <label className="grow">Note<input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you checked or did" /></label>
-            <button type="submit" disabled={!note.trim()}>Add note</button>
-          </form>
-        )}
-
+        <EvidencePack id={id} key={`evidence-${id}`} />
         <h3>Alerts</h3>
         <p className="muted small">Under each alert: what the event recorded, fixed checks on those facts (▲ points to an attack, ▽ points away from one), and why the rule fired.</p>
         <div className="table-wrap">
@@ -637,6 +611,46 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
               ))}
             </tbody>
           </table>
+        </div>
+        </div>
+        <div role="tabpanel" data-tab="investigation" className={tab === "investigation" ? undefined : "tab-off"}>
+        <InvestigationPanel id={id} key={id} />
+        <IndicatorLookups id={id} />
+        </div>
+        <div role="tabpanel" data-tab="steps" className={tab === "steps" ? undefined : "tab-off"}>
+        {d.about && (
+          <section className="about-rule" aria-label="About this rule">
+            <h3>About {d.about.code}: {d.about.name}</h3>
+            <p>{d.about.about}</p>
+            <ol>{d.about.steps.map((x, n) => <li key={n}>{x}</li>)}</ol>
+          </section>
+        )}
+        {d.playbooks && d.playbooks.length > 0 && (
+          <section aria-label="What to do">
+            <h3>What to do</h3>
+            <p className="muted small">Checked steps for this kind of incident. Advice only: nothing is changed on any device. Apply in a change window and check against your firmware.</p>
+            {d.playbooks.map((pb) => (
+              <details key={pb.id} open={pb === d.playbooks?.[0]}>
+                <summary><strong>{pb.title}</strong></summary>
+                <ol>{pb.steps.map((s, n) => <li key={n}>{s}</li>)}</ol>
+              </details>
+            ))}
+          </section>
+        )}
+        </div>
+        <div role="tabpanel" data-tab="notes" className={tab === "notes" ? undefined : "tab-off"}>
+        <h3>Timeline</h3>
+        <ol className="timeline">
+          {d.notes.map((n) => (
+            <li key={n.id}><span className="muted small">{fmtDateTime(n.ts)} · {n.author}</span><br />{n.text}</li>
+          ))}
+        </ol>
+        {write && (
+          <form onSubmit={(e) => void addNote(e)} className="row" aria-label="Add note">
+            <label className="grow">Note<input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you checked or did" /></label>
+            <button type="submit" disabled={!note.trim()}>Add note</button>
+          </form>
+        )}
         </div>
       </div>
     </section>
