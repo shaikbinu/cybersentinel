@@ -563,6 +563,18 @@ class Incident(Base):
     # Escalation timers (escalation.py): 1 = not picked up within the severity's timer, 2 = within twice the timer
     escalation_level: Mapped[int] = mapped_column(Integer, default=0)
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Score engine (scoring.py): the factors counted from the evidence pack, their sum and the lane
+    score: Mapped[int | None] = mapped_column(Integer)                      # 0-100
+    score_factors: Mapped[list] = mapped_column(JSONB, default=list)        # [{key, label, points, detail}]
+    lane: Mapped[str | None] = mapped_column(String(8))                     # fast / alert / queue / drop
+    lane_reason: Mapped[str | None] = mapped_column(String(300))
+    score_basis: Mapped[str | None] = mapped_column(String(120))            # what it was scored on
+    score_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A person's check of a Drop lane incident: agreed / disagreed
+    drop_audit: Mapped[str | None] = mapped_column(String(16))
+    drop_audit_by: Mapped[str | None] = mapped_column(String(64))
+    drop_audit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    drop_audit_note: Mapped[str | None] = mapped_column(String(500))
 
 
 class Notification(Base):

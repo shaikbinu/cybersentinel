@@ -507,6 +507,10 @@ td.num-bar .bar-fill { height: 100%; background: var(--accent); border-radius: 0
 .ai-chip { font-size: 0.72rem; border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4rem; color: var(--muted); }
 .ai-opinion { border: 1px dashed var(--line); border-radius: var(--radius); padding: 0.6rem 1rem; margin: 0 0 1rem; }
 .ai-opinion h3 { margin: 0.2rem 0; }
+.score-panel { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem 1rem; margin: 0 0 1rem; background: var(--panel-2); }
+.score-panel h3 { margin: 0.2rem 0; }
+.score-panel table { margin: 0.4rem 0; }
+.score-panel .drop-check { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.4rem 0; }
 .ai-proposal { border: 1px solid var(--accent, #2563eb); border-left-width: 4px; border-radius: var(--radius); padding: 0.6rem 1rem; margin: 0 0 1rem; }
 .ai-proposal h3 { margin: 0.2rem 0; }
 .briefing .briefing-headline { font-size: 1.05rem; margin: 0 0 0.4rem; }

@@ -297,6 +297,20 @@ class IncidentOut(BaseModel):
     escalation_level: int = 0
     escalated_at: datetime | None = None
     escalation_due_at: datetime | None = None    # when it is escalated (again) unless someone picks it up
+    score: int | None = None                     # score engine (scoring.py): 0-100, with the factors counted
+    score_factors: list = []
+    lane: str | None = None                      # fast / alert / queue / drop
+    lane_reason: str | None = None
+    score_at: datetime | None = None
+    drop_audit: str | None = None                # a person's check of a Drop lane incident: agreed / disagreed
+    drop_audit_by: str | None = None
+    drop_audit_at: datetime | None = None
+    drop_audit_note: str | None = None
+
+
+class DropAuditIn(In):
+    agree: bool
+    note: str | None = Field(default=None, max_length=500)
 
 
 class EscalationPolicyIn(In):

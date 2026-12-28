@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Verdict } from "../api";
+import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Lane, type LaneSummary, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
@@ -187,6 +187,72 @@ function VerdictPanel({ i, write, onMoved }: { i: Incident; write: boolean; onMo
   );
 }
 
+const LANE: Record<Lane, { label: string; cls: string; means: string }> = {
+  fast: { label: "Fast path", cls: "bad", means: "the evidence confirms it: act now" },
+  alert: { label: "Alert", cls: "warn", means: "enough points to an attack to tell somebody now" },
+  queue: { label: "Queue", cls: "muted", means: "a person looks at it in working hours" },
+  drop: { label: "Drop", cls: "good", means: "explained and kept for audit" },
+};
+
+function LanePill({ i }: { i: Incident }) {
+  if (!i.lane) return <span className="muted">–</span>;
+  return <span className={`pill ${LANE[i.lane].cls}`} title={`Score ${i.score ?? "–"}: ${LANE[i.lane].means}`}>{LANE[i.lane].label}{i.score != null ? ` ${i.score}` : ""}</span>;
+}
+
+// The score: every factor counted from the evidence pack, with its points, and the lane that follows. Fixed rules,
+// no AI. In the Drop lane a person records whether dropping it was right.
+function ScorePanel({ i, write, onDone }: { i: Incident; write: boolean; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  if (!i.lane || i.score == null) return null;
+  const answer = async (agree: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/incidents/${i.id}/drop-audit`, { method: "POST", body: { agree, note: note.trim() || null } });
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="score-panel" aria-label="Score and lane">
+      <div className="row-between">
+        <h3>Score: <span className={`risk-num ${riskCls(i.score)}`}>{i.score}</span><small className="muted"> / 100</small> · lane <span className={`pill ${LANE[i.lane].cls}`}>{LANE[i.lane].label}</span></h3>
+        {i.score_at && <span className="small muted">scored {ago(i.score_at)}</span>}
+      </div>
+      {i.lane_reason && <p>{i.lane_reason}</p>}
+      {i.score_factors && i.score_factors.length > 0 && (
+        <table className="compact" aria-label="Score factors">
+          <thead><tr><th>Points</th><th>Factor</th><th>From</th></tr></thead>
+          <tbody>
+            {i.score_factors.map((f) => (
+              <tr key={f.key}>
+                <td className={`risk-num ${f.points > 0 ? "bad" : f.points < 0 ? "good" : ""}`}>{f.points > 0 ? `+${f.points}` : f.points}</td>
+                <td>{f.label}</td>
+                <td className="small muted">{f.detail ?? ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {error && <p role="alert" className="error">{error}</p>}
+      {i.drop_audit && <p className="small"><strong>Drop check: {i.drop_audit}</strong> by {i.drop_audit_by ?? "a person"}{i.drop_audit_at ? ` ${ago(i.drop_audit_at)}` : ""}{i.drop_audit_note ? `. ${i.drop_audit_note}` : ""}</p>}
+      {i.lane === "drop" && !i.drop_audit && write && (
+        <div className="drop-check">
+          <label className="small">Was it right to drop this one? <input value={note} maxLength={500} placeholder="Note (optional)" onChange={(e) => setNote(e.target.value)} /></label>
+          <button className="ghost" disabled={busy} onClick={() => void answer(true)}>Agree: rightly dropped</button>
+          <button className="ghost" disabled={busy} onClick={() => void answer(false)}>Disagree: back to Needs action</button>
+        </div>
+      )}
+      <p className="muted small">Counted by fixed rules from the evidence pack below; no AI. Lanes: Fast path (act now), Alert (tell somebody now), Queue (working hours), Drop (explained, kept for audit). An incident is only dropped when the rule verdict already handled it and the evidence leaves its score under 25.</p>
+    </section>
+  );
+}
+
 export const PROPOSAL: Record<AiProposal, { label: string; button: string; short: string }> = {
   close_benign: { label: "Close as resolved (benign or already stopped)", button: "Accept: close as resolved", short: "Close" },
   close_false_positive: { label: "Close as a false positive", button: "Accept: close as false positive", short: "False positive" },
@@ -355,6 +421,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         {(i.code || i.subject) && <p className="muted">{[i.code, i.subject].filter(Boolean).join(" · ")}</p>}
         <AiProposalPanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
         <VerdictPanel i={i} write={write} onMoved={() => { void load(); onChange(); }} />
+        <ScorePanel i={i} write={write} onDone={() => { void load(); onChange(); }} />
         <AiOpinion i={i} />
         {d.earlier && d.earlier.length > 0 && (
           <section aria-label="Earlier decisions">
@@ -555,12 +622,20 @@ export function Incidents() {
   const [rows, setRows] = useState<Incident[] | null>(null);
   const [counts, setCounts] = useState<{ needs_action: number; handled: number; proposals?: number } | null>(null);
   const [rules, setRules] = useState<Rules | null>(null);
+  const [lanes, setLanes] = useState<LaneSummary | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
-      const q = ["needs_action", "handled", "proposals"].includes(state) ? `state=open&queue=${state}` : `state=${state}`;
-      setRows(await api<Incident[]>(`/incidents?${q}`));
+      if (state === "drop_check") {
+        const l = await api<LaneSummary>("/incidents/lanes");
+        setLanes(l);
+        setRows(l.drop_audit.sample);
+      } else {
+        const q = ["needs_action", "handled", "proposals"].includes(state) ? `state=open&queue=${state}` : `state=${state}`;
+        setRows(await api<Incident[]>(`/incidents?${q}`));
+        api<LaneSummary>("/incidents/lanes").then(setLanes).catch(() => undefined);
+      }
       api<{ needs_action: number; handled: number; proposals?: number }>("/incidents/queue").then(setCounts).catch(() => undefined);
     } catch (e) {
       setError((e as Error).message);
@@ -587,10 +662,23 @@ export function Incidents() {
       </div>
       <div className="tabs" role="tablist" aria-label="Incident queue">
         {([["needs_action", `Needs action${counts ? ` (${counts.needs_action})` : ""}`], ["handled", `Handled automatically${counts ? ` (${counts.handled})` : ""}`],
-          ["proposals", `AI proposals${counts?.proposals != null ? ` (${counts.proposals})` : ""}`], ["open", "All open"], ["closed", "Closed"], ["all", "All"]] as const).map(([k, label]) => (
+          ["proposals", `AI proposals${counts?.proposals != null ? ` (${counts.proposals})` : ""}`], ["drop_check", `Drop check${lanes ? ` (${lanes.drop_audit.sample.length})` : ""}`],
+          ["open", "All open"], ["closed", "Closed"], ["all", "All"]] as const).map(([k, label]) => (
           <button key={k} role="tab" aria-selected={state === k} onClick={() => setState(k)}>{label}</button>
         ))}
       </div>
+      {lanes && (
+        <p className="muted small" aria-label="Lanes of open incidents">
+          Lanes of open incidents: {(Object.keys(LANE) as Lane[]).map((k) => `${LANE[k].label} ${lanes.lanes[k] ?? 0}`).join(" · ")}
+          {lanes.unscored > 0 ? ` · not scored yet ${lanes.unscored}` : ""}
+        </p>
+      )}
+      {state === "drop_check" && lanes && (
+        <p className="muted small">
+          A sample of the incidents the score engine put in the Drop lane in the last {lanes.drop_audit.days} days, for a person to check: {lanes.drop_audit.dropped} dropped,{" "}
+          {lanes.drop_audit.agreed} checked and agreed, {lanes.drop_audit.disagreed} disagreed. Open one and say whether dropping it was right; disagreeing puts it back on Needs action for good.
+        </p>
+      )}
       {state === "proposals" && <p className="muted small">Open incidents where the local AI suggests closing or escalating, with its reason. Open one to accept or reject the proposal; nothing changes until you do.</p>}
       {state === "handled" && <p className="muted small">Incidents the rules judged expected or a false positive, each with the reason: blocked by the firewall with no other sign on the computer, internet attacks that failed, logins from a known site. Open one to see the evidence or move it back to Needs action.</p>}
       {state === "needs_action" && counts && counts.handled > 0 && <p className="muted small">{counts.handled} more open incident(s) were handled automatically (see that tab).</p>}
@@ -602,16 +690,17 @@ export function Incidents() {
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {rows && rows.length === 0 ? (
-        <p className="muted">{state === "needs_action" ? "Nothing needs action." : state === "proposals" ? "No AI proposals waiting." : state === "open" ? "No open incidents." : "No incidents."}</p>
+        <p className="muted">{state === "needs_action" ? "Nothing needs action." : state === "proposals" ? "No AI proposals waiting." : state === "drop_check" ? "Nothing in the Drop lane waits for a check." : state === "open" ? "No open incidents." : "No incidents."}</p>
       ) : (
         <div className="table-wrap">
           <table aria-label="Incidents">
-            <thead><tr><th>Severity</th><th title="The higher of the rule risk and the AI score, 0-100">Risk</th><th>Verdict</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
+            <thead><tr><th>Severity</th><th title="The higher of the rule risk and the AI score, 0-100">Risk</th><th title="Score engine: Fast path, Alert, Queue or Drop, with the score 0-100">Lane</th><th>Verdict</th><th>Incident</th><th>Asset</th><th>Alerts</th><th>Status</th><th>Owner</th><th>Last seen</th></tr></thead>
             <tbody>
               {rows?.map((i) => (
                 <tr key={i.id}>
                   <td><span className={`sev sev-${i.severity}`}>{i.severity}</span></td>
                   <td><RiskCell i={i} /></td>
+                  <td><LanePill i={i} /></td>
                   <td><VerdictPill v={i.verdict} /></td>
                   <td><button className="linklike" onClick={() => setParams({ id: String(i.id) })}>#{i.id} {i.title}</button>
                     {i.handled_auto && i.handled_reason ? <div className="small muted">{i.handled_reason}</div> : null}
