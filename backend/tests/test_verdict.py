@@ -154,7 +154,7 @@ def _wazuh(host, desc, level=10, groups=("vulnerability-detector",), minutes=5):
     return row
 
 
-def _incident(db, title, code, rule="spread", subject=None):
+def _incident(db, title, code, rule="spread", subject=None, link=True):
     now = datetime.now(UTC)
     inc = Incident(title=title, severity="high", status="new", rule=rule, dedup_key=f"{rule}:{title}", code=code,
                    subject=subject, summary="", mitre_ids=[], alert_count=0, first_seen=now, last_seen=now,
@@ -162,7 +162,7 @@ def _incident(db, title, code, rule="spread", subject=None):
     db.add(inc)
     db.flush()
     from cybersentinel.models import Alert
-    for a in db.query(Alert).all():
+    for a in db.query(Alert).all() if link else []:
         db.add(IncidentAlert(incident_id=inc.id, alert_id=a.id))
         inc.alert_count += 1
     db.commit()
@@ -283,8 +283,11 @@ def test_one_web_incident_per_computer_and_the_attention_view(db, client, login_
     assert first.alert_count == 6
     # a double from before the change: same computer, opened on another day, nobody touched it
     dup = _incident(db, "172.16.11.38 reached a malicious site through ATH-FW-01", "NET-02", rule="web_threat",
-                    subject="172.16.11.38")
+                    subject="172.16.11.38", link=False)
     dup.dedup_key = first.dedup_key
+    moved = [r.alert_id for r in db.query(IncidentAlert).filter(IncidentAlert.incident_id == first.id).limit(3)]
+    db.query(IncidentAlert).filter(IncidentAlert.alert_id.in_(moved)).update({"incident_id": dup.id})
+    dup.alert_count, first.alert_count = 3, 3
     db.commit()
     assert incidents.consolidate(db, None, datetime.now(UTC)).get("merged") == 1
     db.commit()
@@ -296,9 +299,9 @@ def test_one_web_incident_per_computer_and_the_attention_view(db, client, login_
     assert incidents.consolidate(db, None, datetime.now(UTC)).get("merged") is None       # nothing left to merge
     # the attention view
     first.lane, first.handled_auto = "alert", False
-    waiting = _incident(db, "Something for working hours", "EP-01", rule="high_level", subject="PC-1")
+    waiting = _incident(db, "Something for working hours", "EP-01", rule="high_level", subject="PC-1", link=False)
     waiting.lane = "queue"
-    unscored = _incident(db, "Not scored yet", "EP-01", rule="high_level", subject="PC-2")
+    unscored = _incident(db, "Not scored yet", "EP-01", rule="high_level", subject="PC-2", link=False)
     db.commit()
     login_as(["soc_lead"])
     ids = {i["id"] for i in client.get("/api/v1/incidents?state=open&queue=attention").json()}
