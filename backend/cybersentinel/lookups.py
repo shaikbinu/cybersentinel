@@ -10,6 +10,7 @@ each service's rate limit; results are cached for 24 hours and every lookup is a
 import ipaddress
 import re
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -117,8 +118,19 @@ def out(r: Lookup, label: str | None = None) -> dict:
             "requested_at": r.requested_at, "done_at": r.done_at, "trigger": r.trigger}
 
 
+def _site(url) -> str | None:
+    """The host name in a URL, or None."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        return urlsplit(url if "://" in url else f"//{url}").hostname
+    except ValueError:
+        return None
+
+
 def observables(db: Session, incident_id: int) -> list[tuple[str, str]]:
-    """Public indicators in an incident's alerts: source IP addresses and file hashes (Wazuh file integrity)."""
+    """Public indicators in an incident's alerts: source and destination addresses, visited sites and file hashes
+    (Wazuh file integrity). Internal addresses and names are left out by classify."""
     alerts = db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
                         .where(IncidentAlert.incident_id == incident_id).order_by(Alert.ts.desc()).limit(200)).scalars()
     inc = db.get(Incident, incident_id)
@@ -128,8 +140,12 @@ def observables(db: Session, incident_id: int) -> list[tuple[str, str]]:
         candidates.append(a.src_ip)
         sc = (a.raw or {}).get("syscheck") or {}
         candidates += [sc.get("sha256_after"), sc.get("md5_after")]
-        data = (a.raw or {}).get("data") or {}
-        candidates += [data.get("dstip"), data.get("dst_ip")]
+        # Where the traffic went: Wazuh keeps the device's fields under "data", the firewall connectors keep them
+        # at the top. A visited site is named by its host name or its URL.
+        raw = a.raw if isinstance(a.raw, dict) else {}
+        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+        for d in (data, raw):
+            candidates += [d.get("dstip"), d.get("dst_ip"), d.get("hostname"), _site(d.get("url"))]
     for c in candidates:
         if not c or not isinstance(c, str):
             continue
