@@ -30,6 +30,9 @@ EVENTS = {
     "restore": ("290", "The restore session has finished with Success state.", "119919"),
     "job_deleted": ("23090", "Backup job Archive has been deleted", "119920"),
     "point_deleted": ("10050", "Restore point for VM FS01 has been removed by user CORP\\tempadmin", "119921"),
+    "retention": ("10050", "Restore point for VM 'RDP3' has been removed by user SYSTEM.", "119940"),
+    "retention_long": ("10050", "Restore point for VM 'RDP3' has been removed by user NT AUTHORITY\\SYSTEM", "119940"),
+    "point_deleted_lookalike": ("10050", "Restore point for VM FS01 has been removed by user CORP\\systemadmin", "119921"),
     "repo_deleted": ("28200", "Backup repository Main has been deleted", "119923"),
     "delete_refused": ("41800", "Failed attempt to delete backup from 172.16.30.99", "119924"),
     "mfa_off": ("40201", "Multi-factor authentication has been disabled by CORP\\tempadmin", "119927"),
@@ -94,6 +97,34 @@ def test_ruleset_is_well_formed_and_matches_the_module():
 def test_sample_events_reach_the_right_rule():
     for name, (event_id, message, want) in EVENTS.items():
         assert _match(event_id, message) == want, name
+
+
+def test_retention_by_veeam_itself_does_not_count_as_many_deletions():
+    by = {r["id"]: r for r in _rules()}
+    assert by["119940"]["parent"] == "119921" and by["119940"]["level"] == 3       # a record, under the deletion rule
+    assert by["119922"]["after"] == "119921" and by["119922"]["level"] == 12       # ten by a person: still an incident
+    root = ET.fromstring(RULES.read_text(encoding="utf-8"))  # noqa: S314
+    burst = next(r for r in root.findall("rule") if r.get("id") == "119941")
+    assert burst.findtext("if_matched_sid") == "119940" and burst.get("level") == "12"
+    assert int(burst.get("frequency")) >= 50 and burst.get("timeframe") == "600"   # far above a normal night
+
+
+def test_retention_is_counted_but_is_not_tampering(db):
+    now = datetime.now(UTC)
+    rows = []
+    for i, (key, rule_id) in enumerate([("retention", None), ("retention", None), ("retention", "119921"),
+                                        ("retention", "119922"), ("point_deleted", None)]):
+        hit = _hit(100 + i, key, now - timedelta(hours=1, minutes=i))
+        if rule_id:                                     # stored before rule 119940 existed
+            hit["_source"]["rule"].update(id=rule_id, level=12 if rule_id == "119922" else 8)
+        rows.append(Alert(**wazuh.normalise(hit)))
+    db.add_all(rows)
+    db.commit()
+    s = backup.summary(db, now, 7)
+    assert [e["kind"] for e in s["tamper"]] == ["point_deleted"] and s["kpis"]["tamper"] == 1
+    assert s["changes"] == [] and {k["key"]: k["count"] for k in s["kinds"]} == {"retention": 4, "point_deleted": 1}
+    found = backup.findings(db, now)
+    assert [f["code"] for f in found] == ["BK-03"] and found[0]["subject"] == "CORP\\tempadmin"
 
 
 def _hit(i, key, ts, agent="VEEAM01"):

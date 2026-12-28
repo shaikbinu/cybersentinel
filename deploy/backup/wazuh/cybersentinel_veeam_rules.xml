@@ -13,6 +13,7 @@
   - Levels: 3 = record (job, machine, configuration backup and SureBackup results, restores), 4 to 7 = worth a look
     (warnings, failures, settings changed, sign-in problems), 8 to 10 = tampering (restore points, jobs or passwords
     deleted, protection switched off), 12 = act (a repository deleted, many restore points deleted, malware found).
+  - Restore points that Veeam removes itself under a job's retention (user SYSTEM) are a record, not tampering.
 -->
 <group name="cybersentinel_veeam,">
 
@@ -120,9 +121,28 @@
 
   <rule id="119922" level="12" frequency="10" timeframe="600">
     <if_matched_sid>119921</if_matched_sid>
-    <description>Veeam: many restore points deleted in ten minutes</description>
+    <description>Veeam: many restore points deleted by a user in ten minutes</description>
     <mitre><id>T1490</id><id>T1485</id></mitre>
     <group>cs_veeam_mass_delete,</group>
+  </rule>
+
+  <!-- Retention: after a job Veeam itself removes the restore points that are older than the job's retention, and
+       writes the same event 10050 with user SYSTEM. That is every night's routine once a job has reached its
+       retention, so it is kept as a record (level 3) and does not count towards rule 119922. A script run as SYSTEM
+       on the backup server would be written the same way, so a burst far above a normal night still opens an
+       incident (119941): 100 in ten minutes. Raise that number if a normal night comes close to it. -->
+  <rule id="119940" level="3">
+    <if_sid>119921</if_sid>
+    <field name="win.system.message" type="pcre2">(?i)removed by user\s+(NT AUTHORITY\\)?SYSTEM\W*$</field>
+    <description>Veeam: restore point removed by Veeam itself (retention)</description>
+    <group>cs_veeam_retention,</group>
+  </rule>
+
+  <rule id="119941" level="12" frequency="100" timeframe="600">
+    <if_matched_sid>119940</if_matched_sid>
+    <description>Veeam: unusually many restore points removed by SYSTEM in ten minutes</description>
+    <mitre><id>T1490</id><id>T1485</id></mitre>
+    <group>cs_veeam_mass_retention,</group>
   </rule>
 
   <rule id="119923" level="12">
