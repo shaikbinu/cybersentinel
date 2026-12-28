@@ -349,9 +349,13 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                            "Find out who used it today; if nobody did, treat it as an attack: change its password and "
                            "review its sign-ins.", evidence)
         if "succeeded" in t and "mfa not satisfied" in t:
-            return Verdict("likely", 75, "Someone outside entered this account's correct password; MFA stopped the "
-                           "sign-in. The password is known to an attacker.", "Reset the password now, revoke sessions "
-                           "and check the account's MFA methods.", evidence)
+            # The sign-in went through (this is not a blocked attempt), and its record shows no MFA.
+            return Verdict("likely", 75, "A sign-in to this account succeeded from an outside address after attempts "
+                           "on it, and its record shows no MFA. Either an attacker has the password and is in the "
+                           "account, or it was the user from a new place: the records cannot tell which.",
+                           "Phone the user now. If it was not them: revoke sessions, reset the password and check "
+                           "the MFA methods, inbox rules and forwarding. Either way, find out why MFA was not asked "
+                           "for (Conditional Access).", evidence)
         return Verdict("check", 55, "Unusual sign-in activity on this account; the evidence decides.", default_action,
                        evidence)
 

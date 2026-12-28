@@ -63,7 +63,7 @@ def test_blocked_web_threat_is_handled_unless_the_pc_shows_more(db, client, logi
     lan.store_alerts(db, [web("172.16.11.38", h) for h in ("a.bad", "b.bad", "c.bad")]
                      + [web("172.16.11.84", h) for h in ("a.bad", "b.bad", "c.bad")])
     db.add(Endpoint(source="sentinelone", external_id="9", name="PC-84", ip="172.16.11.84", status="active",
-                    updated_at=datetime.now(UTC), details={"last_user": "TADAWI\\nurse1"}))
+                    updated_at=datetime.now(UTC), details={"last_user": "CORP\\nurse1"}))
     lan.store_alerts(db, [edr("PC-84", "172.16.11.84")])
     db.commit()
     _run(db)
@@ -247,3 +247,20 @@ def test_ai_score_can_raise_attention_but_never_hide(db, client, login_as):
     login_as(["soc_lead"])
     rows = client.get("/api/v1/incidents?queue=needs_action").json()
     assert rows[0]["id"] == a.id and rows[0]["risk"] == 82 and rows[0]["ai_agreement"] == "higher"
+
+
+def test_a_sign_in_that_succeeded_without_mfa_is_not_called_stopped(db):
+    """The alert is about a sign-in that went through. The verdict must say so, not that MFA stopped it."""
+    row = _wazuh("Microsoft 365", "Microsoft 365 sign-in succeeded from an outside address", groups=("m365",))
+    row.update(source="m365", src_ip="203.0.113.9")
+    lan.store_alerts(db, [row])
+    db.commit()
+    inc = _incident(db, "Suspicious sign-in to user@corp.example: succeeded from an outside address after attempts "
+                        "on the same account in 24 hours (failures from 7 different outside addresses), MFA not "
+                        "satisfied", "ID-02", rule="m365_account", subject="user@corp.example")
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "likely" and inc.verdict_confidence == 75
+    assert "succeeded" in inc.verdict_reason and "shows no MFA" in inc.verdict_reason
+    assert "stopped" not in inc.verdict_reason
+    assert inc.verdict_action.startswith("Phone the user now.") and "Conditional Access" in inc.verdict_action
