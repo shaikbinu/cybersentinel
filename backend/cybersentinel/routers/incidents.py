@@ -8,13 +8,24 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from .. import ai_risk, alert_facts, audit, escalation, evidence, incidents, investigation, playbooks, rulebook
+from .. import (
+    ai_risk,
+    alert_facts,
+    audit,
+    escalation,
+    evidence,
+    incidents,
+    investigation,
+    playbooks,
+    rulebook,
+    scoring,
+)
 from ..connectors import m365
 from ..db import get_db
 from ..deps import Principal, client_ip, require
 from ..errors import Problem
 from ..models import Alert, Incident, IncidentAlert, IncidentNote, User
-from ..schemas import EscalationPolicyIn, IncidentNoteIn, IncidentOut, IncidentPatch
+from ..schemas import DropAuditIn, EscalationPolicyIn, IncidentNoteIn, IncidentOut, IncidentPatch
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -52,9 +63,12 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 def list_incidents(state: Literal["open", "closed", "all"] = "open",
                    severity: Literal["critical", "high", "medium", "low"] | None = None,
                    queue: Literal["needs_action", "handled", "proposals", "all"] = "all",
+                   lane: Literal["fast", "alert", "queue", "drop"] | None = None,
                    limit: int = Query(100, ge=1, le=500),
                    p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     q = select(Incident)
+    if lane:
+        q = q.where(Incident.lane == lane)
     if queue == "proposals":
         q = q.where(Incident.ai_proposal_state == "pending")
     elif queue != "all":
@@ -84,6 +98,34 @@ def queue_counts(p: Principal = Depends(require("incidents.read")), db: Session 
     return {"needs_action": sum(n for h, _, n in rows if not h), "handled": sum(n for h, _, n in rows if h),
             "proposals": proposals,
             "verdicts": {f"{'handled' if h else 'open'}:{v or 'none'}": n for h, v, n in rows}}
+
+
+@router.get("/lanes")
+def lanes(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """Open incidents per lane, and the Drop lane check: how many were dropped in the last week, how the checks by
+    a person went, and the next few to check."""
+    d = scoring.drop_sample(db)
+    return {**scoring.lane_counts(db), "labels": scoring.LANES,
+            "drop_audit": {**d, "sample": [_out(i) for i in d["sample"]]}}
+
+
+@router.post("/{iid}/drop-audit", response_model=IncidentOut)
+def drop_audit(iid: int, body: DropAuditIn, request: Request, p: Principal = Depends(require("incidents.write")),
+               db: Session = Depends(get_db)):
+    """A person checks an incident the score engine put in the Drop lane. Disagreeing puts it back on Needs action
+    for good; agreeing changes nothing else."""
+    inc = _get(db, iid)
+    if inc.lane != "drop":
+        raise Problem(409, "This incident is not in the Drop lane")
+    if inc.drop_audit:
+        raise Problem(409, f"Already checked by {inc.drop_audit_by}")
+    score = inc.score
+    scoring.record_drop_audit(db, inc, p.user.username, body.agree, body.note)
+    _audit(db, request, p, "incident.drop_audit", iid,
+           {"agree": body.agree, "score": score, "lane_after": inc.lane, "note": (body.note or "")[:300]})
+    db.commit()
+    db.refresh(inc)
+    return _out(inc)
 
 
 PROPOSAL_LABEL = {"close_benign": "close as resolved (benign)", "close_false_positive": "close as a false positive",
