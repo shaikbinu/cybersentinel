@@ -175,13 +175,19 @@ def checkpoint(db: Session, source: str, backfill: timedelta) -> datetime:
     return max(last, floor) if last else datetime.now(UTC) - backfill
 
 
+STORE_CHUNK = 500      # rows per INSERT: PostgreSQL takes at most 65,535 values in one statement
+
+
 def store_alerts(db: Session, rows: list[dict]) -> int:
-    if not rows:
-        return 0
-    res = db.execute(insert(Alert).values(rows)
-                     .on_conflict_do_nothing(index_elements=["source", "external_id", "customer_id"])
-                     .returning(Alert.id))
-    return len(res.all())
+    """Store alerts once each; returns how many were new. In chunks: one statement with every row of a busy
+    quarter of an hour passes the limit of values, fails, and the connector then never gets past that time."""
+    new = 0
+    for i in range(0, len(rows), STORE_CHUNK):
+        res = db.execute(insert(Alert).values(rows[i:i + STORE_CHUNK])
+                         .on_conflict_do_nothing(index_elements=["source", "external_id", "customer_id"])
+                         .returning(Alert.id))
+        new += len(res.all())
+    return new
 
 
 def set_status(db: Session, name: str, *, error: str | None = None, detail: dict | None = None) -> None:

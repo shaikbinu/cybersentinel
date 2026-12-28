@@ -229,12 +229,13 @@ def _checkpoint(db: Session, backfill: timedelta) -> datetime:
 
 
 def store_alerts(db: Session, rows: list[dict]) -> int:
-    if not rows:
-        return 0
-    res = db.execute(insert(Alert).values(rows)
-                     .on_conflict_do_nothing(index_elements=["source", "external_id", "customer_id"])
-                     .returning(Alert.id))
-    return len(res.all())
+    new = 0
+    for i in range(0, len(rows), PAGE):         # PostgreSQL takes at most 65,535 values in one statement
+        res = db.execute(insert(Alert).values(rows[i:i + PAGE])
+                         .on_conflict_do_nothing(index_elements=["source", "external_id", "customer_id"])
+                         .returning(Alert.id))
+        new += len(res.all())
+    return new
 
 
 def min_level(db: Session) -> int:
