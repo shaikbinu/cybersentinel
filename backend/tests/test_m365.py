@@ -312,9 +312,15 @@ def test_slow_attempts_on_one_account_open_one_incident_then_escalate_on_success
                          "countries (24 h)")
     assert "smart lockout" in inc.summary and "malicious address" in inc.summary
     # a success from an outside address without MFA: critical, same incident
-    rows = m365.judge_successes(db, [ok("45.9.20.1", "itsupport@corp.example", minutes=1)], {})
+    # a record that is silent about MFA (the v1.0 sign-in log) is not "no MFA": high, and it says so
+    quiet = m365.judge_successes(db, [ok("45.9.20.9", "itsupport@corp.example", minutes=2)], {})[0]
+    assert quiet["level"] == 10 and quiet["rule_description"].endswith("MFA not recorded")
+    assert quiet["raw"]["facts"]["mfa_satisfied"] is None and quiet["raw"]["facts"]["mfa_source"] == "not recorded"
+    rows = m365.judge_successes(db, [ok("45.9.20.1", "itsupport@corp.example", minutes=1,
+                                        authenticationRequirement="singleFactorAuthentication")], {})
     assert rows[0]["rule_id"] == "m365-signin-afterattack" and rows[0]["level"] == 12
-    assert rows[0]["raw"]["facts"]["mfa_satisfied"] is False
+    assert rows[0]["raw"]["facts"]["mfa_satisfied"] is False and rows[0]["raw"]["facts"]["mfa_source"] == "sign-in log"
+    assert rows[0]["raw"]["mfa"].startswith("not asked for")
     lan.store_alerts(db, rows)
     db.commit()
     incidents.run(db)
@@ -325,6 +331,44 @@ def test_slow_attempts_on_one_account_open_one_incident_then_escalate_on_success
     mfa = ok("45.9.20.2", "itsupport@corp.example")
     mfa["status"]["additionalDetails"] = "MFA requirement satisfied by claim in the token"
     assert m365.judge_successes(db, [mfa], {})[0]["level"] == 10
+    strong = ok("45.9.20.3", "itsupport@corp.example", authenticationRequirement="multiFactorAuthentication")
+    assert m365.judge_successes(db, [strong], {})[0]["raw"]["facts"]["mfa_satisfied"] is True
+    step = ok("45.9.20.4", "itsupport@corp.example", authenticationRequirement="singleFactorAuthentication",
+              authenticationDetails=[{"authenticationMethod": "Previously satisfied", "succeeded": True,
+                                      "authenticationStepRequirement": "Multifactor authentication",
+                                      "authenticationStepResultDetail": "MFA requirement satisfied by claim in the token"}])
+    assert m365.mfa_state(step) == (True, "sign-in log")
+
+
+def test_stored_sign_ins_get_their_mfa_result_read_again(db, monkeypatch):
+    """Sign-ins judged before the MFA result was collected are fetched once more, by their id, from the beta log."""
+    m365.judge_successes(db, [ok(NAT, "kim@corp.example", minutes=900)], {})
+    lan.store_alerts(db, [fail_at("177.10.1.1", "kim@corp.example", 400, 50126, "BR"),
+                          fail_at("2a12:bec4:1b74:ab70::1", "kim@corp.example", 300, 50053, "US", "locked"),
+                          fail_at("185.220.101.3", "kim@corp.example", 200, 50053, "DE", "locked")])
+    db.commit()
+    rows = m365.judge_successes(db, [ok("45.9.20.1", "kim@corp.example", minutes=1),
+                                     ok("45.9.20.2", "kim@corp.example", minutes=2)], {})
+    for r in rows:                                          # as stored before this change: no source, "False"
+        r["raw"]["facts"].pop("mfa_source")
+        r["raw"]["facts"]["mfa_satisfied"] = False
+    lan.store_alerts(db, rows)
+    db.commit()
+    asked = []
+
+    def fake_get(token, url):
+        asked.append(url)
+        if len(asked) == 1:
+            return {"authenticationRequirement": "multiFactorAuthentication", "status": {"errorCode": 0}}
+        raise RuntimeError("Microsoft Graph answered 404")
+
+    monkeypatch.setattr(m365, "_get", fake_get)
+    assert len(rows) == 2
+    assert m365.backfill_mfa(db, "tok") == 2 and all(u.startswith(m365.GRAPH_BETA + "/auditLogs/signIns/") for u in asked)
+    got = sorted(str(a.raw["facts"]["mfa_satisfied"]) + ":" + a.raw["facts"]["mfa_source"]
+                 for a in db.query(Alert).filter(Alert.rule_groups.any("authentication_success")).all())
+    assert got == ["None:not recorded", "True:sign-in log"]
+    assert m365.backfill_mfa(db, "tok") == 0                # each one is asked for once
 
 
 def test_emergency_account_any_attempt_is_an_incident(db):
