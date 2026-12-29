@@ -581,6 +581,8 @@ class Incident(Base):
     review_agrees: Mapped[bool | None] = mapped_column(Boolean)             # with the score engine's lane
     review_basis: Mapped[str | None] = mapped_column(String(64))            # what was reviewed
     review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # the last review or attempt
+    # Root cause (causes.py): the customer weakness that fully explains this incident; groups it under one issue
+    cause: Mapped[str | None] = mapped_column(String(48))
     review_note: Mapped[str | None] = mapped_column(String(500))            # why there is no review, in words
 
 

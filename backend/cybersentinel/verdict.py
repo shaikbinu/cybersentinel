@@ -422,7 +422,7 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
 
 def refresh(db: Session, now: datetime | None = None, force: bool = False) -> dict:
     """Judge every open incident. Throttled to once every 5 minutes unless new alerts arrived. Commits."""
-    from . import ai_risk
+    from . import ai_risk, causes
     from .incidents import OPEN
     global _last
     if not force and time.monotonic() - _last < EVERY:
@@ -430,6 +430,7 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
     _last = time.monotonic()
     now = now or datetime.now(UTC)
     ctx = Context(db, now)
+    unenforced = causes.mfa_unenforced(db)
     handled = returned = 0
     for inc in db.execute(select(Incident).where(Incident.status.in_(OPEN)).order_by(Incident.id.desc())
                           .limit(500)).scalars().all():
@@ -438,6 +439,7 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
         inc.verdict, inc.verdict_confidence = v.verdict, v.confidence
         inc.verdict_reason, inc.verdict_action = v.reason[:1000], v.action[:1000]
         inc.verdict_evidence, inc.verdict_at, inc.verdict_score = v.evidence[:20], now, v.risk()
+        inc.cause = causes.of(inc, alerts, v.verdict, unenforced, ctx.matcher.match)
         if v.handled and not inc.handled_auto and not inc.handled_override and not ai_risk.held_by_ai(inc):
             inc.handled_auto, inc.handled_reason = True, v.reason[:500]
             handled += 1
@@ -452,5 +454,7 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
                                 text=f"Back on Needs action ({LABELS[v.verdict]}): {v.reason}"[:4000]))
             audit.record(db, "incident.needs_action", actor="system", object_type="incident", object_id=str(inc.id),
                          details={"verdict": v.verdict})
+    db.flush()
+    causes.ungroup_small(db, OPEN)
     db.commit()
     return {"auto_handled": handled, "returned": returned}
