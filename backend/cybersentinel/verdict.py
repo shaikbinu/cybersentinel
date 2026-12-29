@@ -228,6 +228,17 @@ def judge(inc: Incident, alerts: list[Alert], ctx: Context) -> Verdict:
     return v
 
 
+def _mfa_known_missing(alerts: list[Alert]) -> bool:
+    """A successful sign-in whose record says no MFA was asked for. A record that is silent about MFA (the v1.0
+    sign-in log, read before the MFA result was collected) does not count: silence is not "no MFA"."""
+    for a in alerts:
+        facts = (a.raw or {}).get("facts") or {}
+        if "authentication_success" in (a.rule_groups or []) and facts.get("mfa_satisfied") is False \
+                and facts.get("mfa_source") == "sign-in log":
+            return True
+    return False
+
+
 def _only_travel(alerts: list[Alert], ctx: Context) -> str | None:
     """The countries, when every flagged successful sign-in was flagged for its place alone (a new country, or two
     countries close in time), passed MFA and came from an address on no threat list. None otherwise."""
@@ -374,7 +385,15 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
             return Verdict("check", 80, "The emergency (break-glass) account should never sign in.",
                            "Find out who used it today; if nobody did, treat it as an attack: change its password and "
                            "review its sign-ins.", evidence)
-        if "succeeded" in t and "mfa not satisfied" in t:
+        after_attack = "succeeded" in t and ("mfa not satisfied" in t or "mfa not recorded" in t)
+        if after_attack and not _mfa_known_missing(alerts):
+            return Verdict("check", 60, "A sign-in to this account succeeded from an outside address after attempts "
+                           "on it. The sign-in record does not say whether MFA was done, so this is not proof that "
+                           "an attacker is in: it can equally be the user.",
+                           "Ask the user whether they signed in at that time and from that place. If it was not "
+                           "them: revoke sessions, reset the password and check the MFA methods, inbox rules and "
+                           "forwarding.", evidence)
+        if after_attack:
             # The sign-in went through (this is not a blocked attempt), and its record shows no MFA.
             return Verdict("likely", 75, "A sign-in to this account succeeded from an outside address after attempts "
                            "on it, and its record shows no MFA. Either an attacker has the password and is in the "
