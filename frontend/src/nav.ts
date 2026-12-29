@@ -32,6 +32,7 @@ export const NAV: NavGroup[] = [
       { label: "Alerts", path: "/soc", icon: "pulse", anyOf: SOC, live: true, about: "Threats to act on now, posture findings and the alert stream" },
       { label: "Alert noise", path: "/soc/noise", icon: "log", anyOf: SOC, live: true, about: "Noisiest rules and agents, agent health and the audited suppression list" },
       { label: "Incidents", path: "/incidents", icon: "incident", anyOf: SOC, live: true, about: "Correlated incidents with timelines, evidence and ownership" },
+      { label: "Assets", path: "/assets", icon: "endpoint", anyOf: SOC, live: true, about: "One record per computer: protection, incidents, alerts, vulnerabilities and coverage gaps" },
       { label: "M365 Security", path: "/identity", icon: "identity", anyOf: ASSESS, live: true, about: "Microsoft 365 / Entra ID: attacked accounts, risky sign-ins, MFA and posture" },
       { label: "Dark Web Monitoring", path: "/darkweb", icon: "globe", anyOf: ASSESS, live: true, about: "Own email accounts found in breaches and dark web leaks" },
       { label: "AI Analyst", path: "/ai", icon: "ai", anyOf: ["ai.investigate"], live: true, about: "AI-assisted investigations using local models first, with every step audited" },

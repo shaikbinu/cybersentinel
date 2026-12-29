@@ -817,6 +817,39 @@ describe("console", () => {
     expect(within(screen.getByRole("navigation")).getByRole("link", { name: /Dark Web Monitoring/ })).toBeInTheDocument();
   });
 
+  it("lists the asset register and opens one computer with everything known about it", async () => {
+    const t = new Date(now).toISOString();
+    const pc = { name: "pc-01", kind: "workstation", os: "Windows 11 Pro", ips: ["10.0.0.6"], last_user: "CORP\\jdoe",
+      agents: { sentinelone: { status: "active", version: "25.1", last_seen: t, stale: false, mode: "detect", state: null, infected: false, groups: ["Default site"] } },
+      ad: { enabled: true, last_logon: t, is_dc: false, dns: "pc-01.corp.example" }, last_seen: t, open_incidents: 1, alerts_7d: 4,
+      vulns: { critical: 2, high: 1, exploited: 1, total: 9 }, gaps: ["No Wazuh agent"] };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/endpoints/assets": () => ({ status: 200, body: {
+        generated_at: t, sources: { wazuh: true, sentinelone: true, ad: true },
+        tiles: { assets: 2, servers: 0, domain_controllers: 0, workstations: 1, unknown: 1, with_gaps: 2, with_open_incidents: 1 },
+        assets: [pc, { ...pc, name: "10.0.0.99", kind: "unknown device", os: null, ips: ["10.0.0.99"], last_user: null, agents: {}, ad: null, open_incidents: 0,
+          vulns: { critical: 0, high: 0, exploited: 0, total: 0 }, gaps: ["No agent reports this address"] }] } }),
+      "GET /api/v1/endpoints/assets/pc-01": () => ({ status: 200, body: {
+        asset: pc, generated_at: t, backup: null,
+        incidents: [{ id: 12, code: "NET-02", severity: "high", title: "10.0.0.6 reached a malicious site", status: "new", verdict: "likely", lane: "alert", handled_auto: false, last_seen: t, alerts: 3 }],
+        alerts: [{ source: "fortigate", rule_id: "fgt-web-26", rule: "Blocked malicious site", level: 8, count: 4, last: t }],
+        vulnerabilities: [{ cve: "CVE-2026-0001", severity: "critical", score: 9.8, package: "openssl", version: "3.0", exploited: true, ransomware: false, fix_by: null }] } }),
+    };
+    window.history.pushState({}, "", "/assets");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Assets" })).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Asset register" });
+    expect(table).toHaveTextContent("No Wazuh agent");
+    expect(table).toHaveTextContent("unknown device");
+    await userEvent.setup().click(within(table).getByRole("button", { name: "pc-01" }));
+    expect(await screen.findByRole("heading", { name: "pc-01" })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Incidents on this asset" })).toHaveTextContent("#12 10.0.0.6 reached a malicious site");
+    expect(screen.getByRole("table", { name: "Protection" })).toHaveTextContent("mode detect");
+    expect(screen.getByRole("table", { name: "Vulnerabilities on this asset" })).toHaveTextContent("CVE-2026-0001");
+    expect(screen.getByLabelText("Coverage gaps")).toHaveTextContent("No Wazuh agent");
+  });
+
   it("shows SentinelOne activity, agents, AD coverage and attention items on Endpoint Security", async () => {
     const t = new Date(now).toISOString();
     routes = {

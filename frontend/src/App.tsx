@@ -16,6 +16,7 @@ import { PostureReport } from "./pages/PostureReport";
 import { ActivityReport } from "./pages/ActivityReport";
 import { Reports } from "./pages/Reports";
 import { Endpoints } from "./pages/Endpoints";
+import { Assets } from "./pages/Assets";
 import { EmailSecurity } from "./pages/EmailSecurity";
 import { Hunting } from "./pages/Hunting";
 import { ResponsePage } from "./pages/Response";
@@ -48,6 +49,7 @@ const LIVE: Record<string, () => React.JSX.Element> = {
   "/paloalto": PaloAlto,
   "/switches": Switches,
   "/endpoints": Endpoints,
+  "/assets": Assets,
   "/darkweb": DarkWeb,
   "/vulnerabilities": Vulnerabilities,
   "/email": EmailSecurity,
