@@ -186,6 +186,19 @@ def read_alerts(c: PinnedClient, token: str, since_ms: int, base: str = API, unt
     return out, total, True
 
 
+def read_slice(c: PinnedClient, token: str, lo: int, hi: int, base: str = API,
+               depth: int = 0) -> tuple[list[dict], bool]:
+    """One time slice, whole. The API pages through 10,000 alerts at most: a busier slice is read again as two
+    halves (down to two seconds), so its later alerts are not cut off. Returns (documents, still cut)."""
+    docs, _, stopped = read_alerts(c, token, lo, base, hi, max_pages=100)
+    if not stopped or depth >= 6 or hi - lo < 2000:
+        return docs, stopped
+    mid = (lo + hi) // 2
+    a, cut_a = read_slice(c, token, lo, mid, base, depth + 1)
+    b, cut_b = read_slice(c, token, mid, hi, base, depth + 1)
+    return a + b, cut_a or cut_b
+
+
 def _base(db: Session) -> str:
     from .. import integrations
     return api_base(integrations.settings(db, NAME).get("api_path"))
@@ -223,7 +236,7 @@ def poll(db: Session, creds: dict) -> dict:
     pos = max(start - int(timedelta(days=6).total_seconds() * 1000), cursor - OVERLAP_MS)
     while pos < now_ms and slices < MAX_SLICES and read < MAX_DOCS:
         end = min(now_ms, pos + SLICE_MS)
-        docs, _, stopped = read_alerts(c, token, pos, base, end, max_pages=100)
+        docs, stopped = read_slice(c, token, pos, end, base)
         short += 1 if stopped else 0
         rows = [r for r in (normalise(d, sev) for d in docs) if r]
         new += lan.store_alerts(db, list({r["external_id"]: r for r in rows}.values()))

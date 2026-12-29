@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from .. import (
@@ -63,7 +63,9 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 
 # What a person must look at now: the Fast path and Alert lanes, and anything the score engine has not placed yet.
 # The Queue lane (working hours) and the Drop lane stay on their own tabs.
-_ATTENTION = or_(Incident.lane.in_(("fast", "alert")), Incident.lane.is_(None))
+# A critical incident is never left for working hours, whatever lane its score gave it.
+_ATTENTION = or_(Incident.lane.in_(("fast", "alert")), Incident.lane.is_(None),
+                 and_(Incident.lane == "queue", Incident.severity == "critical"))
 # A vulnerability is planned patching work, not an incident to work through: it has its own tab.
 _NOT_PATCH = or_(Incident.verdict.is_(None), Incident.verdict != "patch")
 # Incidents explained by one root cause are listed under their issue (GET /incidents/issues), not one by one.

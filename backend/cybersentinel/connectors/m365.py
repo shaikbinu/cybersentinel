@@ -74,10 +74,14 @@ FAIL_CODES = {
     50057: ("account disabled", 5),
     50055: ("password expired", 3),
     53003: ("blocked by Conditional Access", 5),
+    # The password was right and the second factor failed or was denied: somebody else may hold the password
+    500121: ("the password was accepted, MFA failed or was denied", 6),
 }
+MFA_FAILED = 500121
+MFA_FAILS_FOR_ATTEMPT = 5      # of one account from outside addresses in 24 hours
 # Short reason and MFA result for the Failed sign-ins table (the password step comes before MFA)
 REASONS = {50126: "wrong password", 50034: "unknown account", 50053: "locked out", 50057: "account disabled",
-           50055: "password expired", 53003: "blocked by Conditional Access"}
+           50055: "password expired", 53003: "blocked by Conditional Access", 500121: "MFA failed or denied"}
 PASSWORD_STAGE = {50126, 50034, 50053, 50057, 50055}
 
 # Judging successful sign-ins (per account, see judge_successes)
@@ -86,6 +90,7 @@ FAILS_FOR_ACCOUNT = 5          # failures of the same account within WINDOW
 SPRAY_ACCOUNTS = 5             # different accounts failing from one address within WINDOW
 ORG_MIN_ACCOUNTS = 5           # accounts that signed in from one address: the organisation's own (shared NAT)
 ORG_DAYS = 30
+ORG_AGE = timedelta(days=3)    # an address is the organisation's own only after it has been in use this long
 LEARNING = timedelta(days=7)
 ATTACK_WINDOW = timedelta(hours=24)  # slow, distributed attempts on one account
 TRAVEL = timedelta(hours=2)          # two countries for one account within this time: impossible travel
@@ -367,13 +372,22 @@ class OrgAddresses:
 
 
 def org_addresses(db: Session, s: dict | None = None, batch: dict[str, set] | None = None) -> OrgAddresses:
-    since = datetime.now(UTC) - timedelta(days=ORG_DAYS)
+    now = datetime.now(UTC)
+    since = now - timedelta(days=ORG_DAYS)
+    start = db.execute(select(func.min(M365SigninSeen.first_seen))).scalar_one_or_none()
+    learning = start is None or now - start < LEARNING
     accounts: dict[str, set] = defaultdict(set)
-    for ip, acct in db.execute(select(M365SigninSeen.ip, M365SigninSeen.account)
-                               .where(M365SigninSeen.last_seen >= since)):
+    oldest: dict[str, datetime] = {}
+    for ip, acct, first in db.execute(select(M365SigninSeen.ip, M365SigninSeen.account, M365SigninSeen.first_seen)
+                                      .where(M365SigninSeen.last_seen >= since)):
         accounts[ip].add(acct)
+        oldest[ip] = min(oldest.get(ip, first), first)
     for ip, accts in (batch or {}).items():
         accounts[ip] |= accts
+    if not learning:
+        # After the first week an address is the organisation's own only once it has been in use for some days:
+        # one address that signs in to five accounts today is what an attacker with five passwords looks like.
+        accounts = {ip: a for ip, a in accounts.items() if ip in oldest and now - oldest[ip] >= ORG_AGE}
     try:
         nets = parse_networks((s if s is not None else _settings(db)).get("org_addresses"))
     except ValueError:
@@ -411,6 +425,9 @@ def account_pattern(fails: list[dict]) -> list[str]:
         why.append(f"{locked} smart lockout(s)")
     if blocked:
         why.append(f"{blocked} sign-in(s) blocked by Entra as coming from a malicious address")
+    mfa = sum(f.get("code") == MFA_FAILED for f in ext)
+    if mfa >= MFA_FAILS_FOR_ATTEMPT:
+        why.append(f"{mfa} sign-ins with the right password where MFA failed or was denied")
     return why
 
 
@@ -532,6 +549,8 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
         if ip:
             by_ip[ip].append((ts, u))
     nev = never_use_patterns(s)
+    from ..intel import Matcher
+    matcher = Matcher.load(db)
     last: dict[str, tuple] = {}             # account -> (time, country) of its latest earlier success
     for acct, rows in seen.items():
         for country, _f, ls, _n in rows.values():
@@ -566,6 +585,11 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
             what = ("from an anonymising service (Tor or anonymous proxy)" if "anonymizedIPAddress" in events
                     else f"with an Entra ID risk detection ({', '.join(events) or risk + ' risk'})")
             basis.append(("risk", 12, f"Microsoft 365 sign-in succeeded {what}"))
+        listed = matcher.match(ip) if not org_why else None
+        facts["address_on_threat_list"] = bool(listed)
+        if listed:
+            basis.append(("listed", 12, f"Microsoft 365 sign-in succeeded from {ip}, an address on a threat list "
+                                        f"({clean(getattr(listed, 'description', ''), 80) or 'known-bad address'})"))
         if not org_why and len(sprayed) >= SPRAY_ACCOUNTS:
             basis.append(("spray", 12, f"Microsoft 365 sign-in succeeded from {ip}, which failed for {len(sprayed)} "
                                        "different accounts in the hour before (password spraying)"))
@@ -595,12 +619,14 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
         if not basis:
             continue
         basis.sort(key=lambda b: -b[1])
-        key = f"signin-ok:{lan.external_id(acct, ip, ts.date().isoformat())}"
+        ids = [b[0] for b in basis]
+        # One alert per account, address, day and set of reasons: a later sign-in of the same day that is suspicious
+        # for a new reason (a risk detection, attempts on the account) is its own alert, not dropped as a repeat.
+        key = f"signin-ok:{lan.external_id(acct, ip, ts.date().isoformat(), *sorted(ids))}"
         level = max(b[1] for b in basis)
         if key in out and out[key]["level"] >= level:
             continue
         st = x.get("status") if isinstance(x.get("status"), dict) else {}
-        ids = [b[0] for b in basis]
         out[key] = {
             "source": NAME, "external_id": key, "ts": ts, "level": level, "severity": _sev(level),
             "rule_id": f"m365-signin-{ids[0]}", "rule_description": clean(basis[0][2], 300),
