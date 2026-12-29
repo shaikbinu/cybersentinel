@@ -371,6 +371,33 @@ def test_stored_sign_ins_get_their_mfa_result_read_again(db, monkeypatch):
     assert m365.backfill_mfa(db, "tok") == 0                # each one is asked for once
 
 
+def test_a_dropped_connection_keeps_the_sign_ins_already_read_again(db, monkeypatch):
+    """One failed request must not lose the batch: what was read is kept and the rest is asked for next time."""
+    m365.judge_successes(db, [ok(NAT, "lee@corp.example", minutes=900)], {})
+    lan.store_alerts(db, [fail_at("177.10.1.1", "lee@corp.example", 400, 50126, "BR"),
+                          fail_at("2a12:bec4:1b74:ab70::1", "lee@corp.example", 300, 50053, "US", "locked"),
+                          fail_at("185.220.101.3", "lee@corp.example", 200, 50053, "DE", "locked")])
+    db.commit()
+    rows = m365.judge_successes(db, [ok("45.9.20.1", "lee@corp.example", minutes=1),
+                                     ok("45.9.20.2", "lee@corp.example", minutes=2)], {})
+    lan.store_alerts(db, rows)
+    db.commit()
+    calls = []
+
+    def flaky(token, url):
+        calls.append(url)
+        if len(calls) == 2:
+            raise ConnectionResetError("Remote end closed connection without response")
+        if len(calls) == 3:
+            raise RuntimeError("Microsoft Graph answered 400 for /beta/auditLogs/signIns/x: bad request")
+        return {"authenticationRequirement": "singleFactorAuthentication", "status": {"errorCode": 0}}
+
+    monkeypatch.setattr(m365, "_get", flaky)
+    assert m365.backfill_mfa(db, "tok") == 1                # the second request dropped: one kept
+    assert m365.backfill_mfa(db, "tok") == 0                # refused with 400: not marked, asked for again later
+    assert m365.backfill_mfa(db, "tok") == 1
+    assert m365.backfill_mfa(db, "tok") == 0
+
 def test_emergency_account_any_attempt_is_an_incident(db):
     s = {"never_use_accounts": None}
     assert m365.is_never_use("emergency@corp.example", m365.never_use_patterns(s))
