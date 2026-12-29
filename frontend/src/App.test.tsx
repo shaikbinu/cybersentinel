@@ -827,9 +827,9 @@ describe("console", () => {
       "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
       "GET /api/v1/endpoints/assets": () => ({ status: 200, body: {
         generated_at: t, sources: { wazuh: true, sentinelone: true, ad: true },
-        tiles: { assets: 2, servers: 0, domain_controllers: 0, workstations: 1, unknown: 1, with_gaps: 2, with_open_incidents: 1 },
+        tiles: { assets: 2, servers: 0, domain_controllers: 0, workstations: 1, unknown: 1, unknown_quiet: 3, unknown_min_alerts: 10, with_gaps: 1, with_open_incidents: 1 },
         assets: [pc, { ...pc, name: "10.0.0.99", kind: "unknown device", os: null, ips: ["10.0.0.99"], last_user: null, agents: {}, ad: null, open_incidents: 0,
-          vulns: { critical: 0, high: 0, exploited: 0, total: 0 }, gaps: ["No agent reports this address"] }] } }),
+          vulns: { critical: 0, high: 0, exploited: 0, total: 0 }, gaps: [] }] } }),
       "GET /api/v1/endpoints/assets/pc-01": () => ({ status: 200, body: {
         asset: pc, generated_at: t, backup: null,
         incidents: [{ id: 12, code: "NET-02", severity: "high", title: "10.0.0.6 reached a malicious site", status: "new", verdict: "likely", lane: "alert", handled_auto: false, last_seen: t, alerts: 3 }],
@@ -841,8 +841,13 @@ describe("console", () => {
     expect(await screen.findByRole("heading", { name: "Assets" })).toBeInTheDocument();
     const table = await screen.findByRole("table", { name: "Asset register" });
     expect(table).toHaveTextContent("No Wazuh agent");
-    expect(table).toHaveTextContent("unknown device");
-    await userEvent.setup().click(within(table).getByRole("button", { name: "pc-01" }));
+    expect(table).not.toHaveTextContent("10.0.0.99");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Unknown devices (1)" }));
+    expect(screen.getByRole("table", { name: "Asset register" })).toHaveTextContent("10.0.0.99");
+    expect(screen.getByText(/3 quieter addresses are left out/)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Computers (1)" }));
+    await user.click(within(screen.getByRole("table", { name: "Asset register" })).getByRole("button", { name: "pc-01" }));
     expect(await screen.findByRole("heading", { name: "pc-01" })).toBeInTheDocument();
     expect(await screen.findByRole("table", { name: "Incidents on this asset" })).toHaveTextContent("#12 10.0.0.6 reached a malicious site");
     expect(screen.getByRole("table", { name: "Protection" })).toHaveTextContent("mode detect");
