@@ -455,7 +455,7 @@ def backfill_mfa(db: Session, token: str, now: datetime | None = None) -> int:
     now = now or datetime.now(UTC)
     rows = db.execute(select(Alert).where(
         Alert.source == NAME, Alert.rule_groups.any("authentication_success"), Alert.ts >= now - timedelta(days=21),
-        Alert.raw["signin_id"].astext.is_not(None), Alert.raw["facts"]["mfa_source"].astext.is_(None))
+        Alert.raw["signin_id"].astext.is_not(None), Alert.raw["facts"]["mfa_reread"].astext.is_(None))
         .order_by(Alert.ts.desc()).limit(MFA_BACKFILL)).scalars().all()
     done = 0
     for a in rows:
@@ -469,14 +469,21 @@ def backfill_mfa(db: Session, token: str, now: datetime | None = None) -> int:
                 st = x.get("status") if isinstance(x.get("status"), dict) else {}
             except NotPermitted:
                 break
-            except RuntimeError:
-                state, src, st = None, "not recorded", {}      # gone from the log, or beta refused: do not retry
+            except RuntimeError as e:
+                if "answered 404" not in str(e):                # refused or busy: leave the rest for the next poll
+                    log.warning("m365: stored sign-ins not read again (%s)", e)
+                    break
+                state, src, st = None, "not recorded", {}      # gone from the log: do not retry
+            except OSError as e:                                # connection dropped: keep what is done so far
+                log.warning("m365: stored sign-ins not read again (%s)", clean(str(e), 120))
+                break
         raw = dict(a.raw or {})
-        raw["facts"] = {**(raw.get("facts") or {}), "mfa_satisfied": state, "mfa_source": src}
+        raw["facts"] = {**(raw.get("facts") or {}), "mfa_satisfied": state, "mfa_source": src,
+                        "mfa_reread": True}
         raw["mfa"] = mfa_text(state, st)
         a.raw = raw
         done += 1
-    db.commit()
+        db.commit()
     return done
 
 
@@ -670,7 +677,12 @@ def _get(token: str, url: str) -> dict:
     if status == 429:
         raise RuntimeError("Microsoft Graph rate limit (429): will retry")
     if status != 200:
-        raise RuntimeError(f"Microsoft Graph answered {status} for {urllib.parse.urlsplit(url).path}")
+        try:
+            why = clean((json.loads(data).get("error") or {}).get("message", ""), 200)
+        except (ValueError, AttributeError):
+            why = ""
+        raise RuntimeError(f"Microsoft Graph answered {status} for {urllib.parse.urlsplit(url).path}"
+                           + (f": {why}" if why else ""))
     try:
         doc = json.loads(data or b"{}")
     except ValueError:
@@ -819,11 +831,17 @@ def poll(db: Session, creds: dict) -> dict:
         since = max(_ts(cursors.get("successes")) or floor, floor)
         try:
             flt = {"$filter": f"createdDateTime ge {_iso(since)} and status/errorCode eq 0", "$top": "1000"}
-            try:
-                items = _list(token, "/auditLogs/signIns", {**flt, "$select": SUCCESS_SELECT_BETA}, pages=20,
-                              base=GRAPH_BETA)
-            except RuntimeError as e:           # beta refused or changed: v1.0 still gives everything but MFA
-                log.warning("m365: beta sign-in log not read (%s); MFA will show as not recorded", e)
+            items = None
+            for params in ({**flt, "$select": SUCCESS_SELECT_BETA}, flt):     # second try: every field, no $select
+                try:
+                    items = _list(token, "/auditLogs/signIns", params, pages=20, base=GRAPH_BETA)
+                    break
+                except NotPermitted:
+                    raise
+                except RuntimeError as e:
+                    log.warning("m365: beta sign-in log not read (%s)", e)
+            if items is None:                   # beta refused or changed: v1.0 still gives everything but MFA
+                log.warning("m365: sign-ins read from v1.0; MFA will show as not recorded")
                 items = _list(token, "/auditLogs/signIns", {**flt, "$select": SUCCESS_SELECT}, pages=20)
             read += len(items)
             admins = set(((pd.get("posture") or {}).get("roles") or {}).get("global_admin_upns") or [])
