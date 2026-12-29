@@ -312,3 +312,21 @@ def endpoint_findings(db: Session, now: datetime | None = None) -> list[dict]:
                 "Remove the older, offline agent of each host from the console (reinstalled or renamed machines).")
     from .. import sysmon
     return out + sysmon.findings(db, now)
+
+@router.get("/assets")
+def asset_register(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """One record per computer, merged from the agents, Active Directory and what the network saw."""
+    from .. import assets
+    return assets.register(db)
+
+
+@router.get("/assets/{name}")
+def asset_detail(name: str, p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """Everything known about one computer: protection, incidents, alerts, vulnerabilities, backup."""
+    from fastapi import HTTPException
+
+    from .. import assets
+    d = assets.detail(db, name[:128])
+    if d is None:
+        raise HTTPException(status_code=404, detail="No such asset")
+    return d
