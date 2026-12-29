@@ -6,7 +6,15 @@ from datetime import UTC, datetime, timedelta
 
 from cybersentinel import incidents, intel, platform_health, verdict
 from cybersentinel.connectors import clear_ndr, lan, m365
-from cybersentinel.models import Alert, ConnectorStatus, Incident, IncidentAlert, IncidentNote, Integration, M365SigninSeen
+from cybersentinel.models import (
+    Alert,
+    ConnectorStatus,
+    Incident,
+    IncidentAlert,
+    IncidentNote,
+    Integration,
+    M365SigninSeen,
+)
 
 from .test_m365 import EXT, ok, signin
 from .test_verdict import _incident, _vpn_ok, _wazuh, ndr
