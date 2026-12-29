@@ -48,6 +48,9 @@ log = logging.getLogger("cybersentinel.connectors.m365")
 NAME = "m365"
 LOGIN = "https://login.microsoftonline.com"
 GRAPH = "https://graph.microsoft.com/v1.0"
+# The v1.0 sign-in record has no MFA field. The beta record has authenticationRequirement and authenticationDetails,
+# so successful sign-ins are read from beta (same host, same permission) and from v1.0 when beta refuses.
+GRAPH_BETA = "https://graph.microsoft.com/beta"
 BASE_HOSTS = ("login.microsoftonline.com", "graph.microsoft.com")
 BACKFILL = timedelta(hours=24)
 MAX_PAGES = 10
@@ -89,6 +92,8 @@ NEVER_USE_DEFAULT = "emergency, breakglass, break-glass, break.glass"   # "new c
 KEEP_SEEN = timedelta(days=90)
 SUCCESS_SELECT = ("id,createdDateTime,userPrincipalName,ipAddress,location,status,appDisplayName,clientAppUsed,"
                   "riskLevelDuringSignIn,riskEventTypes_v2,riskState,conditionalAccessStatus")
+SUCCESS_SELECT_BETA = SUCCESS_SELECT + ",authenticationRequirement,authenticationDetails"
+MFA_BACKFILL = 60                    # stored sign-ins re-read for their MFA result, per poll
 SYNC_ROLE = "d29b2b05-8046-44ba-8758-1e26182fcf32"      # Directory Synchronization Accounts (Entra Connect)
 SEV_LEVEL = {"high": 12, "medium": 10, "low": 7, "informational": 4}
 
@@ -419,9 +424,60 @@ def is_never_use(upn: Any, patterns: list[str]) -> bool:
     return bool(local) and any(p in local if "@" not in p else p == str(upn).lower() for p in patterns)
 
 
-def mfa_satisfied(x: dict) -> bool:
+def mfa_state(x: dict) -> tuple[bool | None, str]:
+    """(MFA satisfied, where that comes from) for a successful sign-in. None when the record does not say: the v1.0
+    record has no MFA field, so silence there is not "no MFA"."""
     st = x.get("status") if isinstance(x.get("status"), dict) else {}
-    return "mfa" in str(st.get("additionalDetails") or "").lower()
+    steps = [d for d in x.get("authenticationDetails") or [] if isinstance(d, dict)]
+    req = str(x.get("authenticationRequirement") or "").lower()
+    if req or steps:
+        second = any(d.get("succeeded") and ("multi" in str(d.get("authenticationStepRequirement") or "").lower()
+                                             or "mfa" in str(d.get("authenticationStepResultDetail") or "").lower())
+                     for d in steps)
+        if second or req.startswith("multifactor"):
+            return True, "sign-in log"
+        if req.startswith("singlefactor"):
+            return False, "sign-in log"
+    if "mfa" in str(st.get("additionalDetails") or "").lower():
+        return True, "status text"
+    return None, "not recorded"
+
+
+def mfa_text(state: bool | None, st: dict) -> str:
+    if state is True:
+        return clean(st.get("additionalDetails"), 160) or "satisfied"
+    return "not asked for (single-factor sign-in)" if state is False else "not recorded"
+
+
+def backfill_mfa(db: Session, token: str, now: datetime | None = None) -> int:
+    """Stored successful sign-ins judged before the MFA result was read: fetch each one again and record it, so
+    open incidents are judged on the fact instead of on its absence. Read-only at Microsoft; a few per poll."""
+    now = now or datetime.now(UTC)
+    rows = db.execute(select(Alert).where(
+        Alert.source == NAME, Alert.rule_groups.any("authentication_success"), Alert.ts >= now - timedelta(days=21),
+        Alert.raw["signin_id"].astext.is_not(None), Alert.raw["facts"]["mfa_source"].astext.is_(None))
+        .order_by(Alert.ts.desc()).limit(MFA_BACKFILL)).scalars().all()
+    done = 0
+    for a in rows:
+        sid = str((a.raw or {}).get("signin_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", sid):
+            state, src, st = None, "not recorded", {}
+        else:
+            try:
+                x = _get(token, f"{GRAPH_BETA}/auditLogs/signIns/{sid}")
+                state, src = mfa_state(x)
+                st = x.get("status") if isinstance(x.get("status"), dict) else {}
+            except NotPermitted:
+                break
+            except RuntimeError:
+                state, src, st = None, "not recorded", {}      # gone from the log, or beta refused: do not retry
+        raw = dict(a.raw or {})
+        raw["facts"] = {**(raw.get("facts") or {}), "mfa_satisfied": state, "mfa_source": src}
+        raw["mfa"] = mfa_text(state, st)
+        a.raw = raw
+        done += 1
+    db.commit()
+    return done
 
 
 def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | None = None,
@@ -491,9 +547,9 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
                  "countries_before": countries[:10], "organisation_address": org_why,
                  "risk_level": risk or None, "risk_events": events[:10], "baseline_learning": learning}
         attempt = account_pattern([f for f in tried.get(acct, []) if ts - ATTACK_WINDOW <= f["ts"] <= ts])
-        mfa_ok = mfa_satisfied(x)
+        mfa_ok, mfa_src = mfa_state(x)
         prev = last.get(acct)
-        facts.update(attempts_on_account_24h=attempt, mfa_satisfied=mfa_ok, previous_success=(
+        facts.update(attempts_on_account_24h=attempt, mfa_satisfied=mfa_ok, mfa_source=mfa_src, previous_success=(
             {"time": prev[0].isoformat(), "country": prev[1]} if prev else None))
         basis = []
         if is_never_use(acct, nev):
@@ -509,10 +565,10 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
             basis.append(("afterfail", 12, f"Microsoft 365 sign-in succeeded after {len(own)} failed sign-ins for "
                                            f"the same account within 1 hour, from an address new for it ({ip})"))
         if not org_why and attempt:
-            lvl = 10 if mfa_ok else 12
+            lvl = 12 if mfa_ok is False else 10         # critical only when the record says no MFA was asked for
+            said = "satisfied" if mfa_ok else "not recorded" if mfa_ok is None else "not satisfied"
             basis.append(("afterattack", lvl, "Microsoft 365 sign-in succeeded from an outside address after attempts "
-                                              f"on the same account in 24 hours ({'; '.join(attempt)}), MFA "
-                                              + ("satisfied" if mfa_ok else "not satisfied")))
+                                              f"on the same account in 24 hours ({'; '.join(attempt)}), MFA {said}"))
         if not org_why and acct in (admins or set()):
             basis.append(("admin", 10, f"Microsoft 365 sign-in by a Global Administrator from an outside address "
                                        f"({ip}{', ' + country if country else ''})"))
@@ -546,7 +602,7 @@ def judge_successes(db: Session, items: list[dict], s: dict, now: datetime | Non
             "mitre_tactics": [], "agent_id": None, "agent_name": DEVICE, "agent_ip": None, "src_ip": ip,
             "location": clean(x.get("appDisplayName"), 300) or None,
             "raw": {"user": acct, "app": x.get("appDisplayName"), "client": x.get("clientAppUsed"), "errorCode": 0,
-                    "country": country, "city": loc.get("city"), "mfa": mfa_result(0, st),
+                    "country": country, "city": loc.get("city"), "mfa": mfa_text(mfa_ok, st),
                     "conditionalAccess": x.get("conditionalAccessStatus"), "signin_id": clean(x.get("id"), 64),
                     "basis": [{"id": b[0], "text": b[2]} for b in basis], "facts": facts},
         }
@@ -599,7 +655,7 @@ class NotPermitted(RuntimeError):
 
 
 def _get(token: str, url: str) -> dict:
-    if not url.startswith(GRAPH + "/"):
+    if not url.startswith((GRAPH + "/", GRAPH_BETA + "/")):
         raise RuntimeError("unexpected Graph link")
     status, data = http("GET", url, {"Authorization": f"Bearer {token}", "ConsistencyLevel": "eventual"})
     if status in (401, 403):
@@ -609,7 +665,7 @@ def _get(token: str, url: str) -> dict:
             msg = ""
         # A token issued before admin consent carries no roles until it expires: fetch a new one next time
         _token["value"] = None
-        path = urllib.parse.urlsplit(url).path.removeprefix("/v1.0")
+        path = urllib.parse.urlsplit(url).path.removeprefix("/v1.0").removeprefix("/beta")
         raise NotPermitted(f"{status} on {path}: {clean(msg, 160)}")
     if status == 429:
         raise RuntimeError("Microsoft Graph rate limit (429): will retry")
@@ -624,8 +680,8 @@ def _get(token: str, url: str) -> dict:
     return doc
 
 
-def _list(token: str, path: str, params: dict, pages: int = MAX_PAGES) -> list[dict]:
-    url, out = f"{GRAPH}{path}?{urllib.parse.urlencode(params, safe='$/,')}", []
+def _list(token: str, path: str, params: dict, pages: int = MAX_PAGES, base: str = GRAPH) -> list[dict]:
+    url, out = f"{base}{path}?{urllib.parse.urlencode(params, safe='$/,')}", []
     for _ in range(pages):
         doc = _get(token, url)
         out += [x for x in doc.get("value") or [] if isinstance(x, dict)]
@@ -762,9 +818,13 @@ def poll(db: Session, creds: dict) -> dict:
         # Successful sign-ins: all of them feed the per-account baseline; only suspicious ones become alerts
         since = max(_ts(cursors.get("successes")) or floor, floor)
         try:
-            items = _list(token, "/auditLogs/signIns", {
-                "$filter": f"createdDateTime ge {_iso(since)} and status/errorCode eq 0", "$top": "1000",
-                "$select": SUCCESS_SELECT}, pages=20)
+            flt = {"$filter": f"createdDateTime ge {_iso(since)} and status/errorCode eq 0", "$top": "1000"}
+            try:
+                items = _list(token, "/auditLogs/signIns", {**flt, "$select": SUCCESS_SELECT_BETA}, pages=20,
+                              base=GRAPH_BETA)
+            except RuntimeError as e:           # beta refused or changed: v1.0 still gives everything but MFA
+                log.warning("m365: beta sign-in log not read (%s); MFA will show as not recorded", e)
+                items = _list(token, "/auditLogs/signIns", {**flt, "$select": SUCCESS_SELECT}, pages=20)
             read += len(items)
             admins = set(((pd.get("posture") or {}).get("roles") or {}).get("global_admin_upns") or [])
             new += lan.store_alerts(db, judge_successes(db, items, s, admins=admins))
@@ -772,6 +832,7 @@ def poll(db: Session, creds: dict) -> dict:
             stamps = [t for t in (_ts(x.get("createdDateTime")) for x in items) if t]
             if stamps:
                 cursors["successes"] = (max(stamps) + timedelta(seconds=1)).isoformat()
+            backfill_mfa(db, token)
         except (NotPermitted, ServiceError) as e:
             db.rollback()
             log.warning("m365: success check skipped: %s", e)
