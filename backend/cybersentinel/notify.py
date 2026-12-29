@@ -21,7 +21,7 @@ import time
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -36,7 +36,7 @@ TEMPLATE = "teams"
 TEMPLATES = ("teams", "whatsapp", "email")
 GRAPH = "https://graph.microsoft.com"
 HOST_SUFFIXES = (".logic.azure.com", ".api.powerplatform.com", ".webhook.office.com")
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 10              # about six hours of retries (2, 4 ... 60 minutes apart) before a message is given up
 PER_ROUND = 10                 # messages per channel per minute, at most
 WINDOW = timedelta(hours=24)   # only incidents active in the last day are posted
 _MARKUP = re.compile(r"[\[\]()*_`~<>#|\\{}]")
@@ -95,10 +95,15 @@ def collect(db: Session, now: datetime | None = None) -> int:
         if st.get("new_incidents", 1):
             floor = incidents.SEVERITY_RANK.get(str(st.get("min_severity") or "high"), 3)
             sevs = [s for s, n in incidents.SEVERITY_RANK.items() if n >= floor]
+            # Those not posted yet, newest first: with the oldest 100 read every round, the 101st incident of a
+            # busy day was never posted. The Fast path lane is posted whatever its severity.
+            posted = select(Notification.incident_id).where(Notification.channel == r.name,
+                                                            Notification.event == "incident")
             for iid in db.execute(select(Incident.id).where(
                     Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False),
-                    Incident.severity.in_(sevs), Incident.created_at >= added,
-                    Incident.last_seen >= now - WINDOW).order_by(Incident.created_at).limit(100)).scalars():
+                    or_(Incident.severity.in_(sevs), Incident.lane == "fast"), Incident.created_at >= added,
+                    Incident.last_seen >= now - WINDOW, Incident.id.not_in(posted))
+                    .order_by(Incident.created_at.desc()).limit(100)).scalars():
                 queued += _queue(db, r.name, "incident", iid)
         if st.get("escalations", 1):
             for iid, level in db.execute(select(Incident.id, Incident.escalation_level).where(

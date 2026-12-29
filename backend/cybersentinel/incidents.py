@@ -191,8 +191,11 @@ def _lateral(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
             continue
         s = (a.rule_description or "").lower()
         dst = str((a.raw or {}).get("dest_ip") or "")
-        if (any(k in s for k in LATERAL_STRONG) or any(k in s for k in LATERAL_WEAK)) and a.src_ip \
-                and _private(a.src_ip) and _private(dst) and a.src_ip not in RESOLVERS:
+        strong_sig = any(k in s for k in LATERAL_STRONG)
+        # A domain controller copies files to every computer all day, so that alone says nothing. Remote commands
+        # from one are kept: a controller in an attacker's hands is the worst case, not an exception.
+        if (strong_sig or any(k in s for k in LATERAL_WEAK)) and a.src_ip \
+                and _private(a.src_ip) and _private(dst) and (strong_sig or a.src_ip not in RESOLVERS):
             by_src[a.src_ip].append(a)
     for src, rows in by_src.items():
         dsts = sorted({str((a.raw or {}).get("dest_ip")) for a in rows})
@@ -209,7 +212,8 @@ def _lateral(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
             summary=f"Clear NDR saw {src} send tools or commands to {len(dsts)} internal computer(s) "
                     f"({', '.join(dsts[:6])}) in 24 hours: " + "; ".join(f"{t} ({c})" for t, c in sigs)
                     + (". Includes remote command execution (PowerShell, PsExec or service control)." if strong
-                       else ". Program files copied to several computers."),
+                       else ". Program files copied to several computers.")
+                    + (" The source is a DNS server or domain controller." if src in RESOLVERS else ""),
             alerts=rows)
 
 
@@ -616,15 +620,27 @@ def _linked(db: Session, incident_id: int) -> list[Alert]:
 
 def _refresh_bad(db: Session, inc: Incident, matcher) -> None:
     """Re-describe a known-bad-address incident from all of its alerts (addresses, counts, blocked or not)."""
-    title, summary, severity, ip = describe_bad(_linked(db, inc.id), matcher, inc.dedup_key.split(":", 1)[1])
+    rows = _linked(db, inc.id)
+    listed = sum(1 for a in rows if _bad_hit(a, matcher))
+    if not listed:
+        return      # every address has left the threat lists since: what was found while they were listed stays
+    title, summary, severity, ip = describe_bad(rows, matcher, inc.dedup_key.split(":", 1)[1])
+    if listed < len(rows) and SEVERITY_RANK.get(severity, 0) < SEVERITY_RANK.get(inc.severity, 0):
+        # Indicators expire after a few days. An incident must not become less serious because a list forgot the
+        # address: the severity and title found while it was listed are kept.
+        inc.src_ip = inc.src_ip or ip
+        return
     inc.title, inc.summary, inc.severity, inc.src_ip = title[:300], summary[:1000], severity, ip
 
 
 def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incident | None, bool]:
     ids = [a.id for a in f.alerts]
-    linked = set(db.execute(select(IncidentAlert.alert_id).where(IncidentAlert.alert_id.in_(ids))).scalars())
+    held = dict(db.execute(select(IncidentAlert.alert_id, IncidentAlert.incident_id)
+                           .where(IncidentAlert.alert_id.in_(ids))).all())
+    linked = set(held)
     fresh = [a for a in f.alerts if a.id not in linked]
     if not fresh:
+        _also_matches(db, f, set(held.values()), now)
         return None, False
     # One open incident per Microsoft 365 account while it stays open (attacks on one account go on for days)
     # and one per computer for visits to bad sites: the same browser or program goes on for days
@@ -665,6 +681,33 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
         audit.record(db, "incident.create", actor="system", object_type="incident", object_id=str(inc.id),
                      details={"rule": f.rule, "severity": f.severity, "alerts": len(fresh)})
     return inc, created
+
+
+ALSO_RULES = ("lateral_movement", "attack_chain", "spread", "password_spray", "cloud_spray", "web_threat")
+
+
+def _also_matches(db: Session, f: Finding, holders: set[int], now: datetime) -> None:
+    """A correlation whose alerts all belong to other incidents already (an alert belongs to one incident) opened
+    nothing and was lost. It is written on the incidents that hold its alerts, once, and raises their severity."""
+    if f.rule not in ALSO_RULES or not holders:
+        return
+    incs = list(db.execute(select(Incident).where(Incident.id.in_(sorted(holders)), Incident.status.in_(OPEN))
+                           .order_by(Incident.id)).scalars())
+    if not incs or any(i.rule == f.rule for i in incs):
+        return                              # the correlation has its own incident
+    mark = f"Also matches the correlation rule {f.rule}: "
+    for inc in incs[:5]:
+        if db.execute(select(IncidentNote.id).where(IncidentNote.incident_id == inc.id,
+                                                    IncidentNote.text.startswith(mark)).limit(1)).first():
+            continue
+        if SEVERITY_RANK[f.severity] > SEVERITY_RANK[inc.severity]:
+            inc.severity = f.severity
+        inc.updated_at = now
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now,
+                            text=(mark + f"{f.title}. {f.summary}")[:4000]))
+        audit.record(db, "incident.also_matches", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"rule": f.rule, "severity": f.severity})
+    db.flush()
 
 
 def _touched(inc: Incident) -> bool:
@@ -738,8 +781,12 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
     merged += _merge_web_repeats(db, now)
     has_visible = (select(IncidentAlert.incident_id).join(Alert, Alert.id == IncidentAlert.alert_id)
                    .where(noise.visible()))
+    # Only when its alerts are still there and hidden. An incident whose alerts were deleted at the end of the
+    # retention time has no visible alert either, and was closed as noise without anyone having looked at it.
+    has_any = select(IncidentAlert.incident_id)
     for inc in db.execute(select(Incident).where(Incident.status == "new", Incident.created_by == "system",
-                                                 Incident.alert_count > 0, Incident.id.not_in(has_visible))).scalars():
+                                                 Incident.alert_count > 0, Incident.id.in_(has_any),
+                                                 Incident.id.not_in(has_visible))).scalars():
         inc.status, inc.closed_at, inc.updated_at = "resolved", now, now
         inc.resolution = ("Closed automatically: every alert is now classed as host or agent health or noise (see "
                           "Alert noise), not a security incident")
@@ -953,12 +1000,14 @@ def run(db: Session, now: datetime | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001 (a verdict failure must never stop incident creation)
         db.rollback()
         log.warning("verdicts failed: %s", exc)
+        judged["verdict_error"] = f"verdicts: {type(exc).__name__}: {str(exc)[:200]}"   # shown on Platform health
     try:
         from . import scoring
         judged = {**judged, **scoring.refresh(db, now)}
     except Exception as exc:  # noqa: BLE001 (a scoring failure must never stop incident creation)
         db.rollback()
         log.warning("scoring failed: %s", exc)
+        judged["scoring_error"] = f"scoring: {type(exc).__name__}: {str(exc)[:200]}"
     if opened or extended or cleaned:
         log.info("incidents: %d opened, %d extended %s %s", opened, extended, cleaned, judged)
     return {"opened": opened, "extended": extended, "alerts_checked": len(alerts), **cleaned, **judged}

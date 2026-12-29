@@ -68,6 +68,11 @@ def _customer_names(db: Session) -> dict[int, str]:
     return {i: n for i, n in db.execute(select(Customer.id, Customer.name).where(Customer.active.is_(True))).all()}
 
 
+def clean_error(v) -> str:
+    return (str(v)[:300] + ". Alerts that need attention can sit unseen until this is fixed: check the log of the "
+            "source's container for the full error.")
+
+
 def _problem(key: str, severity: str, title: str, detail: str, since: datetime | None) -> dict:
     return {"key": key, "severity": severity, "title": title, "detail": detail,
             "since": since.isoformat() if since else None}
@@ -145,6 +150,12 @@ def problems(db: Session, now: datetime | None = None, vault_now: dict | None = 
                 hours = 24
             limit = timedelta(hours=hours + 2)
         last = row.last_success
+        d = row.detail if isinstance(row.detail, dict) else {}
+        if last is not None and now - last <= limit and d.get("correlation_error"):
+            # The feed works and stores alerts, but the pass that turns them into incidents and verdicts failed.
+            out.append(_problem(f"correlation:{row.name}{tag}", "high",
+                                who + f"New {CONNECTORS[row.name]} alerts are stored but incidents are not being "
+                                "built or judged", clean_error(d["correlation_error"]), last))
         if last is not None and now - last <= limit:
             quiet = (_wazuh_quiet(row, now) if row.name == "wazuh"
                      else _ndr_quiet(row, now) if row.name == "clear_ndr" else None)

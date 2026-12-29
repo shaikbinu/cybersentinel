@@ -36,6 +36,8 @@ HANDLED = ("expected", "false_positive")
 BEACON_KEEP = 500    # blocked requests to one site, per computer, from which a person looks at it
 SOFT_BASIS = {"basis_newcountry", "basis_travel"}     # a sign-in flagged for its place alone
 EVERY = 300          # seconds between full passes when nothing new arrived
+NEWEST = 500         # open incidents judged every pass, newest first
+IN_TURN = 300        # older open incidents judged per pass on top of those, in turn
 _last: dict = {}        # per customer: one customer's pass never postpones another's
 
 
@@ -109,9 +111,15 @@ class Context:
         """Users among these who had a successful VPN login from this address before the given time."""
         if not users or not remote:
             return []
+        from .incidents import OPEN
+        # A login that sits in an open incident nobody has settled is a question, not history: without this an
+        # attacker's first login made the address "known" for the same incident a day later.
+        unsettled = (select(IncidentAlert.alert_id).join(Incident, Incident.id == IncidentAlert.incident_id)
+                     .where(Incident.status.in_(OPEN), Incident.handled_auto.is_(False)))
         rows = self.db.execute(select(Alert.raw).where(
             Alert.source == "fortigate", Alert.rule_id == "fgt-vpn-login-ok", Alert.ts < before,
-            Alert.ts >= before - timedelta(days=90), Alert.src_ip == remote).limit(500)).scalars()
+            Alert.ts >= before - timedelta(days=90), Alert.src_ip == remote,
+            Alert.id.not_in(unsettled)).limit(500)).scalars()
         return sorted({str((r or {}).get("user")) for r in rows} & users)
 
     def site_of(self, ip: str | None) -> str | None:
@@ -366,8 +374,23 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
 
     if any(a.rule_id == "fgt-vpn-login-ok" for a in alerts):
         ok = [a for a in alerts if a.rule_id == "fgt-vpn-login-ok"]
-        remote = str((ok[0].raw or {}).get("remip") or ok[0].src_ip or "")
+        # Every login is judged, each address with its own user: one explained login must not explain another.
+        pairs = sorted({(str((a.raw or {}).get("remip") or a.src_ip or ""), str((a.raw or {}).get("user") or ""))
+                        for a in ok})
+        before = min(a.ts for a in ok) - timedelta(hours=24)
+        explained, open_pairs = [], []
+        for addr, user in pairs:
+            site_range = ctx.trusted(addr)
+            if site_range:
+                explained.append(f"{addr} is in the trusted site range {site_range}")
+            elif user and ctx.vpn_history({user}, addr, before=before):
+                explained.append(f"{user} logged in successfully from {addr} before (more than a day earlier)")
+            else:
+                open_pairs.append((addr, user))
+        remote = (open_pairs or pairs)[0][0]
         users = Counter(str((a.raw or {}).get("user") or "") for a in ok if (a.raw or {}).get("user"))
+        if open_pairs:
+            users = Counter(u for _, u in open_pairs if u)
         user_txt = ", ".join(u for u, _ in users.most_common(3)) or "unknown user"
         site = ctx.site_of(remote)
         if site:
@@ -375,15 +398,15 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                                     f"network as the IPsec peer of tunnel {site} (a partner or branch office?). Not "
                                     "proof on its own: add the range under trusted sites on the FortiGate card if "
                                     "it is one."}]
-        trusted = ctx.trusted(remote)
-        known = ctx.vpn_history(set(users), remote, before=min(a.ts for a in ok) - timedelta(hours=24))
-        if trusted or known:
-            why = (f"{remote} is in the trusted site range {trusted}" if trusted else
-                   f"{', '.join(known)} logged in successfully from {remote} before (more than a day earlier)")
+        if not open_pairs:
+            why = "; ".join(explained[:3])
             evidence = evidence + [{"source": "FortiGate", "weight": "for", "text": why}]
             return Verdict("expected", 80, f"The VPN login matches a known pattern: {why}. The failed attempts from "
                            f"that address are most likely other people there mistyping. User(s): {user_txt}.",
                            "Nothing to do; it comes back if the user or address changes.", evidence)
+        if len(open_pairs) > 1:
+            evidence = evidence + [{"source": "FortiGate", "weight": "against", "text": "Logins not explained: "
+                                    + "; ".join(f"{u or 'unknown user'} from {a}" for a, u in open_pairs[:6])}]
         return Verdict("check", 60, f"A VPN login succeeded from {remote} after failed logins from the same "
                        f"address, and this user has not been seen from there before. User(s): {user_txt}.",
                        f"Call {user_txt} to confirm the login; if it was not them, disable the account, reset the "
@@ -442,8 +465,13 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
     ctx = Context(db, now)
     unenforced = causes.mfa_unenforced(db)
     handled = returned = 0
-    for inc in db.execute(select(Incident).where(Incident.status.in_(OPEN)).order_by(Incident.id.desc())
-                          .limit(500)).scalars().all():
+    todo = db.execute(select(Incident).where(Incident.status.in_(OPEN)).order_by(Incident.id.desc())
+                      .limit(NEWEST)).scalars().all()
+    if len(todo) == NEWEST:      # more are open: the older ones take turns, longest unjudged first, so none is skipped
+        oldest_first = (Incident.verdict_at.asc().nulls_first(), Incident.id)
+        todo += db.execute(select(Incident).where(Incident.status.in_(OPEN), Incident.id < todo[-1].id)
+                           .order_by(*oldest_first).limit(IN_TURN)).scalars().all()
+    for inc in todo:
         alerts = _alerts(db, inc)
         v = judge(inc, alerts, ctx)
         inc.verdict, inc.verdict_confidence = v.verdict, v.confidence
