@@ -207,15 +207,31 @@ def external_id(*parts: Any) -> str:
     return hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:40]
 
 
+PASS_ERRORS: dict = {}      # per customer: why the last incident pass failed, until one succeeds
+
+
+def pass_error(out: dict | None) -> str | None:
+    """Why an incident pass (incidents.run) did not do all of its work, from its result."""
+    return "; ".join(str(out[k]) for k in ("verdict_error", "scoring_error") if (out or {}).get(k)) or None
+
+
 def incidents_after(db: Session, new: int) -> None:
     if not new:
         return
+    from ..db import scope_of
+    who = scope_of(db)
     try:
         from .. import incidents
-        incidents.run(db)
+        err = pass_error(incidents.run(db))
     except Exception as exc:  # noqa: BLE001 (a failure here must not mark the connector as down)
         db.rollback()
         log.warning("incident run failed: %s", exc)
+        err = f"incidents: {type(exc).__name__}: {str(exc)[:200]}"
+    # The feed itself works, so the source stays "connected"; Platform health shows this as its own problem.
+    if err:
+        PASS_ERRORS[who] = err
+    else:
+        PASS_ERRORS.pop(who, None)
 
 
 # -- The connector loop ----------------------------------------------------------------------------------------------
@@ -256,6 +272,9 @@ def one_pass(db: Session, name: str, state: dict, poll, test, poll_seconds: int 
         if state["creds"] is None:
             state["creds"] = read_kv(integrations.vault_path(db, name))
         detail = poll(db, state["creds"])
+        from ..db import scope_of
+        if PASS_ERRORS.get(scope_of(db)) and isinstance(detail, dict):
+            detail = {**detail, "correlation_error": PASS_ERRORS[scope_of(db)]}
         set_status(db, name, detail=detail)
         if detail.get("new_alerts"):
             log.info("%s: %s", name, detail)

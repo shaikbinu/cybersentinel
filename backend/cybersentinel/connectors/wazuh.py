@@ -565,9 +565,20 @@ def run_once(creds: dict, agents: bool = True) -> dict:
         from .. import incidents
         if new:
             detail["incidents"] = incidents.run(db)
+            err = "; ".join(str(detail["incidents"][k]) for k in ("verdict_error", "scoring_error")
+                            if detail["incidents"].get(k))
+            if err:
+                detail["correlation_error"] = err
+                set_status(db, detail=detail)
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         log.warning("incident run failed: %s", exc)
+        detail["correlation_error"] = f"incidents: {type(exc).__name__}: {str(exc)[:200]}"
+        try:
+            set_status(db, detail=detail)
+        except Exception as exc2:  # noqa: BLE001 (the database itself is down: the feed reports that next pass)
+            db.rollback()
+            log.warning("status not written: %s", exc2)
     finally:
         db.close()
     return detail
