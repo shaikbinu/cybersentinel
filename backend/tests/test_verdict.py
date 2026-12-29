@@ -252,12 +252,21 @@ def test_ai_score_can_raise_attention_but_never_hide(db, client, login_as):
 def test_a_sign_in_that_succeeded_without_mfa_is_not_called_stopped(db):
     """The alert is about a sign-in that went through. The verdict must say so, not that MFA stopped it."""
     row = _wazuh("Microsoft 365", "Microsoft 365 sign-in succeeded from an outside address", groups=("m365",))
-    row.update(source="m365", src_ip="203.0.113.9")
+    row.update(source="m365", src_ip="203.0.113.9", rule_groups=["m365", "signin", "authentication_success"],
+               raw={"user": "user@corp.example", "facts": {"mfa_satisfied": False}})
     lan.store_alerts(db, [row])
     db.commit()
     inc = _incident(db, "Suspicious sign-in to user@corp.example: succeeded from an outside address after attempts "
                         "on the same account in 24 hours (failures from 7 different outside addresses), MFA not "
                         "satisfied", "ID-02", rule="m365_account", subject="user@corp.example")
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    # a record that is silent about MFA is not proof of a sign-in without MFA
+    assert inc.verdict == "check" and "does not say whether MFA was done" in inc.verdict_reason
+    from cybersentinel.models import Alert
+    a = db.query(Alert).filter(Alert.source == "m365").one()
+    a.raw = {**a.raw, "facts": {"mfa_satisfied": False, "mfa_source": "sign-in log"}}
+    db.commit()
     verdict.refresh(db, force=True)
     db.refresh(inc)
     assert inc.verdict == "likely" and inc.verdict_confidence == 75
