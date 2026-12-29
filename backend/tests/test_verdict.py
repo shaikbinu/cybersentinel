@@ -308,3 +308,52 @@ def test_one_web_incident_per_computer_and_the_attention_view(db, client, login_
     assert ids == {first.id, unscored.id}
     q = client.get("/api/v1/incidents/queue").json()
     assert q["attention"] == 2 and q["needs_action"] == 3
+
+def test_blocked_repeats_are_handled_and_patching_has_its_own_tab(db, client, login_as):
+    """A few dozen blocked requests to one site are handled automatically until they pass the number a person looks
+    at; vulnerabilities are counted and listed apart from what needs action."""
+    lan.store_alerts(db, [web("172.16.11.40", "ads.bad") for _ in range(25)])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).filter(Incident.rule == "web_threat").one()
+    assert "keeps trying" in inc.title
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "expected" and inc.handled_auto
+    inc.alert_count = verdict.BEACON_KEEP
+    db.commit()
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "check" and not inc.handled_auto and "calling home" in inc.verdict_reason
+    job = _incident(db, "CVE-2026-0001 affects Example Server on PC-1", "EP-01", rule="high_level", subject="PC-1",
+                    link=False)
+    verdict.refresh(db, force=True)
+    db.refresh(job)
+    assert job.verdict == "patch"
+    login_as(["soc_lead"])
+    q = client.get("/api/v1/incidents/queue").json()
+    assert q["needs_action"] == 1 and q["patch"] == 1
+    assert [i["id"] for i in client.get("/api/v1/incidents?state=open&queue=patch").json()] == [job.id]
+    assert [i["id"] for i in client.get("/api/v1/incidents?state=open&queue=needs_action").json()] == [inc.id]
+
+
+def test_a_sign_in_flagged_only_for_its_place_is_handled_when_it_passed_mfa(db):
+    """A new country alone, with MFA passed, is most likely travel; without MFA it stays with a person."""
+    from cybersentinel.models import Alert
+    row = _wazuh("Microsoft 365", "Microsoft 365 sign-in succeeded from a country new for that account (IN, before: "
+                 "AE)", groups=("m365", "signin", "authentication_success", "basis_newcountry"))
+    row.update(source="m365", src_ip="203.0.113.9",
+               raw={"user": "user@corp.example", "country": "IN", "facts": {"mfa_satisfied": True}})
+    lan.store_alerts(db, [row])
+    db.commit()
+    inc = _incident(db, "Suspicious sign-in to user@corp.example: succeeded from a country new for that account "
+                        "(IN, before: AE)", "ID-02", rule="m365_account", subject="user@corp.example")
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "expected" and inc.handled_auto and "(IN)" in inc.verdict_reason
+    a = db.query(Alert).filter(Alert.source == "m365").one()
+    a.raw = {**a.raw, "facts": {"mfa_satisfied": False}}
+    db.commit()
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "check" and not inc.handled_auto
