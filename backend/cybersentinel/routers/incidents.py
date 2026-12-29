@@ -63,12 +63,14 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 # What a person must look at now: the Fast path and Alert lanes, and anything the score engine has not placed yet.
 # The Queue lane (working hours) and the Drop lane stay on their own tabs.
 _ATTENTION = or_(Incident.lane.in_(("fast", "alert")), Incident.lane.is_(None))
+# A vulnerability is planned patching work, not an incident to work through: it has its own tab.
+_NOT_PATCH = or_(Incident.verdict.is_(None), Incident.verdict != "patch")
 
 
 @router.get("", response_model=list[IncidentOut])
 def list_incidents(state: Literal["open", "closed", "all"] = "open",
                    severity: Literal["critical", "high", "medium", "low"] | None = None,
-                   queue: Literal["attention", "needs_action", "handled", "proposals", "all"] = "all",
+                   queue: Literal["attention", "needs_action", "patch", "handled", "proposals", "all"] = "all",
                    lane: Literal["fast", "alert", "queue", "drop"] | None = None,
                    limit: int = Query(100, ge=1, le=500),
                    p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
@@ -79,8 +81,12 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
         q = q.where(Incident.ai_proposal_state == "pending")
     elif queue == "attention":
         q = q.where(Incident.handled_auto.is_(False), _ATTENTION)
-    elif queue != "all":
-        q = q.where(Incident.handled_auto.is_(queue == "handled"))
+    elif queue == "patch":
+        q = q.where(Incident.handled_auto.is_(False), Incident.verdict == "patch")
+    elif queue == "needs_action":
+        q = q.where(Incident.handled_auto.is_(False), _NOT_PATCH)
+    elif queue == "handled":
+        q = q.where(Incident.handled_auto.is_(True))
     if state == "open":
         q = q.where(Incident.status.in_(incidents.OPEN))
     elif state == "closed":
@@ -105,8 +111,9 @@ def queue_counts(p: Principal = Depends(require("incidents.read")), db: Session 
         Incident.status.in_(incidents.OPEN), Incident.ai_proposal_state == "pending")).scalar_one()
     attention = db.execute(select(func.count()).select_from(Incident).where(
         Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False), _ATTENTION)).scalar_one()
-    return {"needs_action": sum(n for h, _, n in rows if not h), "handled": sum(n for h, _, n in rows if h),
-            "proposals": proposals, "attention": attention,
+    return {"needs_action": sum(n for h, v, n in rows if not h and v != "patch"),
+            "patch": sum(n for h, v, n in rows if not h and v == "patch"),
+            "handled": sum(n for h, _, n in rows if h), "proposals": proposals, "attention": attention,
             "verdicts": {f"{'handled' if h else 'open'}:{v or 'none'}": n for h, v, n in rows}}
 
 

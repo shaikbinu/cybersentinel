@@ -32,6 +32,8 @@ SCORE = {"confirmed": 95, "likely": 80, "check": 55, "patch": 40, "expected": 10
 STRONG_WAZUH = {"malware", "virus", "rootkit", "trojan", "ransomware", "exploit", "attack", "web_attack",
                 "sql_injection", "virustotal", "yara", "rootcheck"}
 HANDLED = ("expected", "false_positive")
+BEACON_KEEP = 500    # blocked requests to one site, per computer, from which a person looks at it
+SOFT_BASIS = {"basis_newcountry", "basis_travel"}     # a sign-in flagged for its place alone
 EVERY = 300          # seconds between full passes when nothing new arrived
 _last = 0.0
 
@@ -226,6 +228,21 @@ def judge(inc: Incident, alerts: list[Alert], ctx: Context) -> Verdict:
     return v
 
 
+def _only_travel(alerts: list[Alert], ctx: Context) -> str | None:
+    """The countries, when every flagged successful sign-in was flagged for its place alone (a new country, or two
+    countries close in time), passed MFA and came from an address on no threat list. None otherwise."""
+    oks = [a for a in alerts if "authentication_success" in (a.rule_groups or []) and a.level >= 10]
+    places = set()
+    for a in oks:
+        raw = a.raw or {}
+        basis = {g for g in (a.rule_groups or []) if g.startswith("basis_")}
+        if not basis or basis - SOFT_BASIS or (raw.get("facts") or {}).get("mfa_satisfied") is not True \
+                or ctx.matcher.match(a.src_ip):
+            return None
+        places.add(str(raw.get("country") or "unknown country"))
+    return ", ".join(sorted(places)) if oks else None
+
+
 def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: list[dict], evidence: list[dict],
                   default_action: str) -> Verdict:
     from .incidents import blocked
@@ -286,10 +303,19 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
             return Verdict("likely", 70, "This computer reached a site rated malicious or phishing; the firewall did "
                            "not stop it.", "Check the computer with SentinelOne now; if a phishing page was reached, "
                            "reset the user's password and revoke sessions.", evidence)
+        if "keeps trying" in title and (inc.alert_count or 0) >= BEACON_KEEP:
+            return Verdict("check", 55, "Every request was blocked, but one site is requested over and over "
+                           f"({inc.alert_count} requests), which looks like a program calling home.",
+                           "Find the program making the requests (SentinelOne Deep Visibility on this computer, or "
+                           "the browser extensions) and remove it.", evidence)
         if "keeps trying" in title:
-            return Verdict("check", 55, "Every request was blocked, but one site is requested over and over, which "
-                           "looks like a program calling home.", "Find the program making the requests (SentinelOne "
-                           "Deep Visibility on this computer, or the browser extensions) and remove it.", evidence)
+            # A few dozen blocked requests to one advertising or spam site is what a browser tab or a phone app does.
+            # judge() still returns it to a person when the same computer shows endpoint or network detections.
+            return Verdict("expected", 75, f"The firewall blocked every request ({inc.alert_count or len(alerts)} to "
+                           "one site) and nothing else points to an infection on this computer (no SentinelOne or "
+                           "Wazuh alert, no suspicious network detections).", "Nothing to do; it comes back to Needs "
+                           f"action if anything gets through, the requests pass {BEACON_KEEP}, or the computer shows "
+                           "other activity.", evidence)
         return Verdict("expected", 80, "The firewall blocked every request and nothing else points to an infection "
                        "on this computer (no SentinelOne or Wazuh alert, no suspicious network detections).",
                        "Nothing to do; it comes back to Needs action if anything gets through or the computer shows "
@@ -356,6 +382,15 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                            "Phone the user now. If it was not them: revoke sessions, reset the password and check "
                            "the MFA methods, inbox rules and forwarding. Either way, find out why MFA was not asked "
                            "for (Conditional Access).", evidence)
+        travel = _only_travel(alerts, ctx)
+        bad_rep = any((f or {}).get("key") == "reputation_bad" for f in (inc.score_factors or []))
+        if travel and not bad_rep and "under attack" not in t:
+            return Verdict("expected", 70, "The only unusual thing about this sign-in is the place (" + travel + "). "
+                           "It passed MFA, Entra ID raised no risk on it, the address is on no threat list and the "
+                           "account is not an administrator: most likely the user travelling or on a VPN.",
+                           "Nothing to do; it comes back to Needs action if failed attempts, a risk detection or a "
+                           "sign-in without MFA follow. A stolen session can also look like this, so the Drop check "
+                           "samples these.", evidence)
         return Verdict("check", 55, "Unusual sign-in activity on this account; the evidence decides.", default_action,
                        evidence)
 
