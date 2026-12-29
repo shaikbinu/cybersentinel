@@ -50,7 +50,10 @@ def test_import_api_findings_export_and_delete(db, client, login_as):
     r = client.post("/api/v1/integrations", headers=H, json={"template": "hudsonrock", "values": {"domains": "corp.example"}})
     assert r.status_code == 201, r.text
     assert [e["host"] for e in r.json()["egress"]] == ["cavalier.hudsonrock.com"]
-    r = client.post("/api/v1/darkweb/import", headers=H, json={"filename": "report.csv", "content": CSV, "label": "Free scan"})
+    # the API rates "recent" against today's date, so the two recent rows are dated a few days ago, not a fixed day
+    recent = (datetime.now(UTC) - timedelta(days=5)).date().isoformat()
+    csv = CSV.replace('"Nov 30, 2026"', recent).replace("2026-11-29", recent)
+    r = client.post("/api/v1/darkweb/import", headers=H, json={"filename": "report.csv", "content": csv, "label": "Free scan"})
     assert r.status_code == 201, r.text
     assert r.json()["accepted"] == 5 and r.json()["skipped"] == 1
     d = client.get("/api/v1/darkweb/detail").json()
