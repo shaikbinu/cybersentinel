@@ -366,3 +366,55 @@ def test_a_sign_in_flagged_only_for_its_place_is_handled_when_it_passed_mfa(db):
     verdict.refresh(db, force=True)
     db.refresh(inc)
     assert inc.verdict == "check" and not inc.handled_auto
+
+
+def test_incidents_with_one_root_cause_are_one_issue_and_leave_it_when_they_show_more(db, client, login_as):
+    """Sign-ins from abroad with a password alone, in a tenant that enforces no MFA, are one issue on the queue with
+    the incidents under it. Nothing is closed; an incident that shows more than the cause explains lists alone."""
+    from cybersentinel.models import Alert
+    incs = []
+    for n, u in enumerate(("a", "b", "c")):                 # an alert belongs to one incident: one sign-in each
+        row = _wazuh("Microsoft 365", "Microsoft 365 sign-in succeeded from a country new for that account (IN, "
+                     "before: AE)", groups=("m365", "signin", "authentication_success", "basis_newcountry"))
+        row.update(source="m365", src_ip=f"203.0.113.{9 + n}", raw={"user": f"{u}@corp.example", "country": "IN",
+                   "facts": {"mfa_satisfied": False, "mfa_source": "sign-in log"}})
+        lan.store_alerts(db, [row])
+        db.commit()
+        inc = _incident(db, f"Suspicious sign-in to {u}@corp.example: succeeded from a country new for that account "
+                            "(IN, before: AE)", "ID-02", rule="m365_account", subject=f"{u}@corp.example", link=False)
+        a = db.query(Alert).filter(Alert.src_ip == f"203.0.113.{9 + n}").one()
+        db.add(IncidentAlert(incident_id=inc.id, alert_id=a.id))
+        inc.alert_count = 1
+        db.commit()
+        incs.append(inc)
+    verdict.refresh(db, force=True)
+    for i in incs:
+        db.refresh(i)
+    assert {i.cause for i in incs} == {None}                # the tenant's MFA posture is not known: no cause named
+    db.add(ConnectorStatus(name="m365", last_success=datetime.now(UTC), detail={"posture": {
+        "security_defaults": False, "conditional_access": {"enabled": 0, "mfa_all_users": False}}}))
+    db.commit()
+    verdict.refresh(db, force=True)
+    for i in incs:
+        db.refresh(i)
+    assert {i.cause for i in incs} == {"m365_mfa_not_enforced"}
+    assert all(i.verdict == "check" and not i.handled_auto and i.status == "new" for i in incs)   # still open
+    login_as(["soc_lead"])
+    got = client.get("/api/v1/incidents/issues").json()["issues"]
+    assert len(got) == 1 and got[0]["key"] == "m365_mfa_not_enforced" and got[0]["incidents"] == 3
+    assert got[0]["subjects"] == ["a@corp.example", "b@corp.example", "c@corp.example"] and got[0]["fix"]
+    assert client.get("/api/v1/incidents?state=open&queue=needs_action").json() == []
+    under = client.get("/api/v1/incidents?state=open&cause=m365_mfa_not_enforced").json()
+    assert {i["id"] for i in under} == {i.id for i in incs}
+    assert len(client.get("/api/v1/incidents?state=open").json()) == 3          # "All open" still lists each one
+    q = client.get("/api/v1/incidents/queue").json()
+    assert (q["needs_action"], q["issues"], q["grouped"], q["incidents_open"]) == (1, 1, 3, 3)
+    # one of them reaches the Fast path lane: it lists alone, and two incidents are too few to be an issue
+    incs[0].lane = "fast"
+    db.commit()
+    verdict.refresh(db, force=True)
+    for i in incs:
+        db.refresh(i)
+    assert {i.cause for i in incs} == {None}
+    assert len(client.get("/api/v1/incidents?state=open&queue=needs_action").json()) == 3
+    assert client.get("/api/v1/incidents/issues").json()["issues"] == []

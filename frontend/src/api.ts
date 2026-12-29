@@ -164,6 +164,12 @@ export interface Incident {
   score?: number | null; score_factors?: ScoreFactor[]; lane?: Lane | null; lane_reason?: string | null; score_at?: string | null;
   drop_audit?: "agreed" | "disagreed" | null; drop_audit_by?: string | null; drop_audit_at?: string | null; drop_audit_note?: string | null;
   review?: ReviewAnswer | null; review_lane?: Lane | null; review_agrees?: boolean | null; review_at?: string | null; review_note?: string | null;
+  cause?: string | null;
+}
+// A root cause (backend causes.py): one weakness that explains several open incidents
+export interface Issue {
+  key: string; title: string; severity: "critical" | "high" | "medium" | "low"; what: string; fix: string[]; incidents: number; risk: number;
+  lane: Lane | null; subjects: string[]; first_seen: string; last_seen: string;
 }
 // The Claude review (backend review.py): a second reading of the evidence pack, next to the score engine. Advisory.
 export interface ReviewAnswer {

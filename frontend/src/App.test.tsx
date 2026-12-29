@@ -526,6 +526,28 @@ describe("console", () => {
     expect(puts).toEqual([{ enabled: true, critical: 10, high: 60, medium: 0, low: 0 }]);
   });
 
+  it("shows one issue for incidents that share a root cause, with the incidents under it", async () => {
+    const t = new Date(now).toISOString();
+    const base = { severity: "high", status: "new", rule: "m365_account", summary: "x", agent_name: "Microsoft 365", src_ip: null,
+      mitre_ids: [], alert_count: 1, first_seen: t, last_seen: t, assignee: null, resolution: null, created_by: "system",
+      created_at: t, updated_at: t, closed_at: null, cause: "m365_mfa_not_enforced" };
+    routes = {
+      "GET /api/v1/auth/me": () => ({ status: 200, body: ME }),
+      "GET /api/v1/incidents": () => ({ status: 200, body: calls[calls.length - 1].url.includes("cause=m365_mfa_not_enforced") ? [{ ...base, id: 31, title: "Suspicious sign-in to a@corp.example" }] : [] }),
+      "GET /api/v1/incidents/queue": () => ({ status: 200, body: { needs_action: 1, handled: 0, proposals: 0, attention: 1 } }),
+      "GET /api/v1/incidents/rules": () => ({ status: 200, body: { min_level: 12, correlation: {} } }),
+      "GET /api/v1/incidents/issues": () => ({ status: 200, body: { issues: [{ key: "m365_mfa_not_enforced", title: "Microsoft 365 does not ask for MFA", severity: "high",
+        what: "No policy requires MFA.", fix: ["Require MFA for all users."], incidents: 3, risk: 55, lane: "queue", subjects: [], first_seen: t, last_seen: t }] } }),
+    };
+    window.history.pushState({}, "", "/incidents");
+    render(<App />);
+    expect(await screen.findByText("Issue: Microsoft 365 does not ask for MFA")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show the 3 incidents and what to fix" }));
+    expect(await screen.findByText("Require MFA for all users.")).toBeInTheDocument();
+    expect(await screen.findByText(/#31 Suspicious sign-in to a@corp.example/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "← Back to the queue" }));
+    expect(await screen.findByText("Issue: Microsoft 365 does not ask for MFA")).toBeInTheDocument();
+  });
   it("shows FortiGate and Clear NDR activity on the Network Security page", async () => {
     const t = new Date(now).toISOString();
     routes = {

@@ -311,6 +311,7 @@ class IncidentOut(BaseModel):
     review_agrees: bool | None = None            # with the score engine's lane
     review_at: datetime | None = None
     review_note: str | None = None               # why there is no review
+    cause: str | None = None                     # root cause it is grouped under (causes.py)
 
 
 class DropAuditIn(In):

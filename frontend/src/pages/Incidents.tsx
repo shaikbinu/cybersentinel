@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Lane, type LaneSummary, type ReviewState, type Verdict } from "../api";
+import { api, type AlertDetail, type Decision, type AiProposal, type AiRequestRow, type AiStatus, type EscalationPolicy, type Incident, type IncidentDetail, type IncidentStatus, type Issue, type Lane, type LaneSummary, type ReviewState, type Verdict } from "../api";
 import { can, useAuth } from "../auth";
 import { ago, fmtDateTime } from "../time";
 import { IndicatorLookups } from "./IndicatorLookups";
@@ -707,10 +707,16 @@ export function Incidents() {
   const [rules, setRules] = useState<Rules | null>(null);
   const [lanes, setLanes] = useState<LaneSummary | null>(null);
   const [error, setError] = useState("");
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [cause, setCause] = useState<string | null>(null);
+  const issue = issues.find((x) => x.key === cause) ?? null;
 
   const load = useCallback(async () => {
     try {
-      if (state === "drop_check") {
+      api<{ issues: Issue[] }>("/incidents/issues").then((r) => setIssues(r.issues ?? [])).catch(() => undefined);
+      if (cause) {
+        setRows(await api<Incident[]>(`/incidents?state=open&limit=500&cause=${encodeURIComponent(cause)}`));
+      } else if (state === "drop_check") {
         const l = await api<LaneSummary>("/incidents/lanes");
         setLanes(l);
         setRows(l.drop_audit.sample);
@@ -723,7 +729,7 @@ export function Incidents() {
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [state]);
+  }, [state, cause]);
   useEffect(() => void load(), [load]);
   useEffect(() => { api<Rules>("/incidents/rules").then(setRules).catch(() => undefined); }, []);
   useEffect(() => { if (selected) window.scrollTo({ top: 0 }); }, [selected]);
@@ -747,7 +753,7 @@ export function Incidents() {
         {([["attention", `Needs attention now${counts?.attention != null ? ` (${counts.attention})` : ""}`], ["needs_action", `All needing action${counts ? ` (${counts.needs_action})` : ""}`], ["patch", `To patch${counts?.patch != null ? ` (${counts.patch})` : ""}`], ["handled", `Handled automatically${counts ? ` (${counts.handled})` : ""}`],
           ["proposals", `AI proposals${counts?.proposals != null ? ` (${counts.proposals})` : ""}`], ["drop_check", `Drop check${lanes ? ` (${lanes.drop_audit.sample.length})` : ""}`],
           ["open", "All open"], ["closed", "Closed"], ["all", "All"]] as const).map(([k, label]) => (
-          <button key={k} role="tab" aria-selected={state === k} onClick={() => setState(k)}>{label}</button>
+          <button key={k} role="tab" aria-selected={!cause && state === k} onClick={() => { setCause(null); setState(k); }}>{label}</button>
         ))}
       </div>
       {lanes && (
@@ -757,7 +763,36 @@ export function Incidents() {
           {lanes.review && lanes.review.reviewed > 0 ? `. Claude review, last ${lanes.review.days} days: ${lanes.review.reviewed} reviewed, ${lanes.review.agreed} agreed with the score engine, ${lanes.review.disagreed} disagreed` : ""}
         </p>
       )}
-      {state === "drop_check" && lanes && (
+      {cause && (
+        <section className="card" aria-label="Issue">
+          <p><button className="linklike" onClick={() => setCause(null)}>← Back to the queue</button></p>
+          {issue ? (
+            <>
+              <h2><span className={`sev sev-${issue.severity}`}>{issue.severity}</span> {issue.title}</h2>
+              <p>{issue.what}</p>
+              <p className="small"><strong>What to fix</strong></p>
+              <ol className="small">{issue.fix.map((f) => <li key={f}>{f}</li>)}</ol>
+              <p className="muted small">The {issue.incidents} open incidents this explains are listed below. Each stays open and is judged again every few minutes; one that shows more than this cause explains goes back to the queue on its own.</p>
+            </>
+          ) : <p className="muted">No open incidents are grouped under this cause any more.</p>}
+        </section>
+      )}
+      {!cause && (state === "attention" || state === "needs_action") && issues.length > 0 && (
+        <section aria-label="Issues">
+          {issues.map((x) => (
+            <div className="card" key={x.key}>
+              <p><span className={`sev sev-${x.severity}`}>{x.severity}</span> <strong>Issue: {x.title}</strong></p>
+              <p className="small">{x.what}</p>
+              <p className="small">
+                Explains {x.incidents} open incidents (highest risk {x.risk}, last seen {ago(x.last_seen)}).{" "}
+                <button className="linklike" onClick={() => setCause(x.key)}>Show the {x.incidents} incidents and what to fix</button>
+              </p>
+            </div>
+          ))}
+          <p className="muted small">An issue is one weakness that explains several incidents. Its incidents are listed under it, not one by one in this queue; none is closed or hidden (see All open).</p>
+        </section>
+      )}
+      {!cause && state === "drop_check" && lanes && (
         <p className="muted small">
           A sample of the incidents the score engine put in the Drop lane in the last {lanes.drop_audit.days} days, for a person to check: {lanes.drop_audit.dropped} dropped,{" "}
           {lanes.drop_audit.agreed} checked and agreed, {lanes.drop_audit.disagreed} disagreed. Open one and say whether dropping it was right; disagreeing puts it back on Needs action for good.
