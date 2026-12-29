@@ -12,6 +12,7 @@ from .. import (
     ai_risk,
     alert_facts,
     audit,
+    causes,
     escalation,
     evidence,
     incidents,
@@ -65,6 +66,8 @@ def _audit(db: Session, request: Request, p: Principal, action: str, iid: int, d
 _ATTENTION = or_(Incident.lane.in_(("fast", "alert")), Incident.lane.is_(None))
 # A vulnerability is planned patching work, not an incident to work through: it has its own tab.
 _NOT_PATCH = or_(Incident.verdict.is_(None), Incident.verdict != "patch")
+# Incidents explained by one root cause are listed under their issue (GET /incidents/issues), not one by one.
+_UNGROUPED = Incident.cause.is_(None)
 
 
 @router.get("", response_model=list[IncidentOut])
@@ -72,13 +75,20 @@ def list_incidents(state: Literal["open", "closed", "all"] = "open",
                    severity: Literal["critical", "high", "medium", "low"] | None = None,
                    queue: Literal["attention", "needs_action", "patch", "handled", "proposals", "all"] = "all",
                    lane: Literal["fast", "alert", "queue", "drop"] | None = None,
+                   cause: str | None = Query(None, max_length=48),
                    limit: int = Query(100, ge=1, le=500),
                    p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
     q = select(Incident)
     if lane:
         q = q.where(Incident.lane == lane)
+    if cause:
+        q = q.where(Incident.cause == cause, Incident.handled_auto.is_(False))
+    elif queue in ("attention", "needs_action"):
+        q = q.where(_UNGROUPED)
     if queue == "proposals":
         q = q.where(Incident.ai_proposal_state == "pending")
+    elif cause:
+        pass
     elif queue == "attention":
         q = q.where(Incident.handled_auto.is_(False), _ATTENTION)
     elif queue == "patch":
@@ -110,11 +120,25 @@ def queue_counts(p: Principal = Depends(require("incidents.read")), db: Session 
     proposals = db.execute(select(func.count()).select_from(Incident).where(
         Incident.status.in_(incidents.OPEN), Incident.ai_proposal_state == "pending")).scalar_one()
     attention = db.execute(select(func.count()).select_from(Incident).where(
-        Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False), _ATTENTION)).scalar_one()
-    return {"needs_action": sum(n for h, v, n in rows if not h and v != "patch"),
+        Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False), _ATTENTION, _UNGROUPED)).scalar_one()
+    grouped = db.execute(select(Incident.cause, func.count()).where(
+        Incident.status.in_(incidents.OPEN), Incident.handled_auto.is_(False), Incident.cause.is_not(None))
+        .group_by(Incident.cause)).all()
+    n_grouped, n_issues = sum(n for _, n in grouped), len(grouped)
+    # an issue counts once, however many incidents it explains; "incidents_open" keeps the plain number
+    return {"needs_action": sum(n for h, v, n in rows if not h and v != "patch") - n_grouped + n_issues,
+            "incidents_open": sum(n for h, v, n in rows if not h and v != "patch"),
+            "issues": n_issues, "grouped": n_grouped,
             "patch": sum(n for h, v, n in rows if not h and v == "patch"),
-            "handled": sum(n for h, _, n in rows if h), "proposals": proposals, "attention": attention,
+            "handled": sum(n for h, _, n in rows if h), "proposals": proposals, "attention": attention + n_issues,
             "verdicts": {f"{'handled' if h else 'open'}:{v or 'none'}": n for h, v, n in rows}}
+
+
+@router.get("/issues")
+def list_issues(p: Principal = Depends(require("incidents.read")), db: Session = Depends(get_db)):
+    """Root causes: one weakness of the customer that explains several open incidents, with what to fix and how
+    many incidents it explains. The incidents themselves stay open: GET /incidents?state=open&cause=<key>."""
+    return {"issues": causes.issues(db, incidents.OPEN), "min_group": causes.MIN_GROUP}
 
 
 @router.get("/lanes")
