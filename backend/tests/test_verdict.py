@@ -418,3 +418,83 @@ def test_incidents_with_one_root_cause_are_one_issue_and_leave_it_when_they_show
     assert {i.cause for i in incs} == {None}
     assert len(client.get("/api/v1/incidents?state=open&queue=needs_action").json()) == 3
     assert client.get("/api/v1/incidents/issues").json()["issues"] == []
+
+
+def test_a_merge_moves_every_alert_and_never_closes_an_incident_a_person_holds(db):
+    """An alert belongs to one incident, so a merge moves the links. Copying them conflicted on every row and the
+    delete that followed lost the evidence; and an incident somebody works on was closed under them."""
+    from cybersentinel.models import Alert
+    rows = []
+    for _ in range(3):
+        r = _wazuh("Microsoft 365", "Microsoft 365 sign-in failed", groups=("m365", "signin", "authentication_failed"))
+        r.update(source="m365", src_ip="198.51.100.7", raw={"user": "kim@corp.example"})
+        rows.append(r)
+    lan.store_alerts(db, rows)
+    db.commit()
+    alerts = db.query(Alert).order_by(Alert.id).all()
+    incs = []
+    for n, key in enumerate(("m365_account:abc", "m365_account:abc:2026-12-01", "m365_account:abc:2026-12-02")):
+        inc = _incident(db, f"Account under attack: kim@corp.example ({n})", "ID-01", rule="m365_account",
+                        subject="kim@corp.example", link=False)
+        inc.dedup_key, inc.alert_count = key, 1
+        db.add(IncidentAlert(incident_id=inc.id, alert_id=alerts[n].id))
+        incs.append(inc)
+    incs[2].assignee = "ana"                                 # a person has the newest one
+    db.commit()
+    assert incidents.consolidate(db, None, datetime.now(UTC)).get("merged") == 2
+    db.commit()
+    for i in incs:
+        db.refresh(i)
+    keep = incs[2]
+    assert keep.status == "new" and keep.assignee == "ana" and keep.alert_count == 3
+    assert db.query(IncidentAlert).filter(IncidentAlert.incident_id == keep.id).count() == 3
+    assert db.query(IncidentAlert).count() == 3              # nothing lost, nothing doubled
+    assert [i.status for i in incs[:2]] == ["resolved", "resolved"]
+    assert incidents.consolidate(db, None, datetime.now(UTC)).get("merged") is None
+
+
+def test_the_verdict_still_sees_the_one_visit_that_got_through_among_many_blocked(db):
+    """Only the newest alerts of a large incident are read. The ones that decide the verdict are added however old."""
+    rows = [web("172.16.11.77", "old.bad", action="passthrough", minutes=50)]
+    rows += [web("172.16.11.77", "x.bad", minutes=m) for m in (1, 2, 3)]
+    assert "allowed" in rows[0]["rule_groups"]
+    lan.store_alerts(db, rows)
+    db.commit()
+    inc = _incident(db, "172.16.11.77 reached a malicious site through ATH-FW-01", "NET-02", rule="web_threat",
+                    subject="172.16.11.77")
+    got = verdict._alerts(db, inc, limit=3)
+    assert len(got) == 4 and any("allowed" in a.rule_groups for a in got)
+    assert len(verdict._alerts(db, inc, limit=500)) == 4
+
+
+def test_alerts_stored_late_and_alerts_just_under_the_level_still_open_incidents(db):
+    """An alert whose own time is older than the look-back window (an outage caught up) is evaluated when it is
+    stored; a tenant change or an unblocked firewall detection at level 10 or 11 opens an incident on its own."""
+    from cybersentinel.models import Alert
+    late = _wazuh("SRV-OLD", "Rootkit detected", level=13, groups=("attack",), minutes=300)
+    lan.store_alerts(db, [late])
+    db.commit()
+    out = incidents.run(db)
+    assert out.get("late_alerts") == 1
+    inc = db.query(Incident).filter(Incident.rule == "high_level", Incident.agent_name == "SRV-OLD").one()
+    assert inc.alert_count == 1
+    assert incidents.run(db).get("late_alerts") is None      # linked now: not read again
+
+    now = datetime.now(UTC)
+
+    def a(source, level, groups, raw=None, **kw):
+        return Alert(source=source, level=level, rule_groups=list(groups), raw=raw or {}, ts=now, rule_id="r",
+                     rule_description="d", mitre_ids=[], **kw)
+
+    consent = a("m365", 10, ("m365", "audit", "app_consent"))
+    rows = [consent, a("m365", 10, ("m365", "signin", "authentication_success")),
+            a("fortigate", 10, ("fortigate", "ips"), {"action": "detected"}),
+            a("fortigate", 10, ("fortigate", "ips", "blocked"), {"action": "dropped"}),
+            a("paloalto", 10, ("paloalto", "web", "malicious_site", "allowed")),
+            a("clear_ndr", 10, ("suricata",)), a("fortigate", 12, ("fortigate", "ips"), {"action": "detected"})]
+    near = incidents._near_threshold(rows, 12)
+    assert near == [rows[0], rows[2]]
+    visit = a("paloalto", 10, ("paloalto", "web", "malicious_site", "allowed"), {"hostname": "evil.example"},
+              src_ip="172.16.11.90", agent_name="PA-01")
+    found = list(incidents._web_threat([visit], now + timedelta(minutes=1)))
+    assert len(found) == 1 and found[0].severity == "high" and "Palo Alto" in found[0].summary

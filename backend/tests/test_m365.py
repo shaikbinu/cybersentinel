@@ -90,7 +90,7 @@ def test_poll_reads_graph_skips_unlicensed_parts_and_flags_a_success_after_failu
 
     monkeypatch.setattr(m365, "http", fake_http)
     m365._token["value"] = None
-    m365._last_posture[0] = None
+    m365._last_posture.clear()
     d = m365.poll(db, {"client_secret": "s3cret"})
     assert d["new_alerts"] == 7 and d["skipped"] and d["skipped"][0].startswith("risk: 403")
     assert all(u.startswith(("https://login.microsoftonline.com/", "https://graph.microsoft.com/")) for _, u, _ in calls)
