@@ -3,7 +3,12 @@
 Nothing new is collected and nothing is stored: each read merges the SentinelOne and Wazuh agents, the Active
 Directory computers of the latest assessment, and the internal addresses that only the firewall or the network
 sensor saw. Each asset carries its open incidents, vulnerabilities, recent alerts and its coverage gaps (no EDR
-agent, no Wazuh agent, not in Active Directory, agent silent). Owner and criticality are not recorded yet.
+agent, not in Active Directory, agent silent). Owner and criticality are not recorded yet.
+
+Two rules keep the register quiet. A missing Wazuh agent is a gap on servers and domain controllers only, because
+workstations are covered by the EDR agent and Wazuh is not rolled out to them. An address no agent reports is listed
+as an unknown device only when it has an open incident or at least MIN_UNKNOWN_ALERTS detections in the week, and
+being unknown is its kind, not a coverage gap.
 """
 
 from collections import Counter
@@ -18,6 +23,8 @@ from .routers.endpoints import AD_ACTIVE, SOURCES, STALE, _is_server, _private, 
 
 WEEK = timedelta(days=7)
 MAX_UNKNOWN = 500
+MIN_UNKNOWN_ALERTS = 10          # below this, and with no open incident, an unknown address is not listed
+WAZUH_KINDS = ("server", "domain controller")
 _HOST = func.lower(func.split_part(Alert.agent_name, ".", 1))
 
 
@@ -31,7 +38,7 @@ def _later(a: datetime | None, b: datetime | None) -> datetime | None:
     return max(filter(None, (a, b)), default=None)
 
 
-def register(db: Session, now: datetime | None = None) -> dict:
+def register(db: Session, now: datetime | None = None, every_unknown: bool = False) -> dict:
     now = now or datetime.now(UTC)
     agents = db.execute(select(Endpoint)).scalars().all()
     comps = db.execute(select(AdComputer)).scalars().all()
@@ -106,6 +113,11 @@ def register(db: Session, now: datetime | None = None) -> dict:
         for a in hit.values():
             a["open_incidents"] += 1
 
+    quiet = [k for k, a in assets.items() if a["kind"] == "unknown device" and not a["open_incidents"]
+             and a["alerts_7d"] < MIN_UNKNOWN_ALERTS]
+    if not every_unknown:
+        for k in quiet:
+            del assets[k]
     for a in assets.values():
         a["gaps"] = _gaps(a, have, bool(comps), now)
         a["ips"] = sorted(a["ips"])
@@ -115,6 +127,7 @@ def register(db: Session, now: datetime | None = None) -> dict:
     return {"generated_at": now, "sources": {**have, "ad": bool(comps)},
             "tiles": {"assets": len(rows), "servers": kinds["server"], "domain_controllers": kinds["domain controller"],
                       "workstations": kinds["workstation"], "unknown": kinds["unknown device"],
+                      "unknown_quiet": len(quiet), "unknown_min_alerts": MIN_UNKNOWN_ALERTS,
                       "with_gaps": sum(1 for a in rows if a["gaps"]),
                       "with_open_incidents": sum(1 for a in rows if a["open_incidents"])},
             "assets": rows[:5000]}
@@ -122,11 +135,11 @@ def register(db: Session, now: datetime | None = None) -> dict:
 
 def _gaps(a: dict, have: dict, ad_read: bool, now: datetime) -> list[str]:
     if a["kind"] == "unknown device":
-        return ["No agent reports this address: not identified (a phone, printer, appliance or an unmanaged computer)"]
+        return []                   # nothing is known about it: that is its kind, shown in its own tab, not a gap
     out = []
     for src, label in SOURCES.items():
         ag = a["agents"].get(src)
-        if ag is None and have[src]:
+        if ag is None and have[src] and (src != "wazuh" or a["kind"] in WAZUH_KINDS):
             out.append(f"No {label} agent")
         elif ag and ag["stale"]:
             out.append(f"{label} agent silent for {(now - ag['last_seen']).days} days")
@@ -143,7 +156,7 @@ def _gaps(a: dict, have: dict, ad_read: bool, now: datetime) -> list[str]:
 def detail(db: Session, name: str, now: datetime | None = None) -> dict | None:
     """Everything known about one computer. `name` is a host name, or an address for a device no agent reports."""
     now = now or datetime.now(UTC)
-    reg = register(db, now)
+    reg = register(db, now, every_unknown=True)
     key = short(name)
     a = next((x for x in reg["assets"] if x["name"] == key or name in x["ips"]), None)
     if a is None:
@@ -186,9 +199,9 @@ def detail(db: Session, name: str, now: datetime | None = None) -> dict | None:
     from . import backup
     if a["kind"] != "unknown device" and backup.receiving(db):
         mine = [m for m in backup.summary(db, now, days=7)["machines"] if short(m["name"]) == host]
+        # Veeam reports virtual machines by their VM name, which often differs from the host name, so an empty
+        # match is shown on the page as "none under this name" and is not counted as a coverage gap.
         backups = {"machines": mine, "protected": bool(mine)}
-        if not mine and a["kind"] in ("server", "domain controller"):
-            a["gaps"] = [*a["gaps"], "No backup of this server was reported in the last 7 days"]
 
     return {"asset": a, "incidents": incidents, "alerts": alerts, "vulnerabilities": vulns, "backup": backups,
             "generated_at": now}

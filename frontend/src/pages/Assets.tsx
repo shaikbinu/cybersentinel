@@ -14,7 +14,7 @@ interface Asset {
 }
 interface Register {
   generated_at: string; sources: Record<string, boolean>;
-  tiles: { assets: number; servers: number; domain_controllers: number; workstations: number; unknown: number; with_gaps: number; with_open_incidents: number };
+  tiles: { assets: number; servers: number; domain_controllers: number; workstations: number; unknown: number; unknown_quiet?: number; unknown_min_alerts?: number; with_gaps: number; with_open_incidents: number };
   assets: Asset[];
 }
 interface Detail {
@@ -94,7 +94,7 @@ function AssetPage({ name, back }: { name: string; back: () => void }) {
           {a.kind === "unknown device" ? <p className="muted">No agent reports this address, so nothing is known about the device itself.</p> : <div className="table-wrap"><Protection a={a} /></div>}
           {d.backup && (
             <p className="small">
-              Backup (Veeam, 7 days): {d.backup.machines.length === 0 ? "no backup of this computer was reported." : d.backup.machines.map((m) => `${m.name}: last run ${m.last_result}${m.last_run ? ` ${ago(m.last_run)}` : ""}${m.last_success ? `, last success ${ago(m.last_success)}` : ", no success in this time"}`).join("; ")}
+              Backup (Veeam, 7 days): {d.backup.machines.length === 0 ? "none reported under this name. Veeam lists virtual machines by their VM name, which can differ from the host name: check the Backup Security page." : d.backup.machines.map((m) => `${m.name}: last run ${m.last_result}${m.last_run ? ` ${ago(m.last_run)}` : ""}${m.last_success ? `, last success ${ago(m.last_success)}` : ", no success in this time"}`).join("; ")}
             </p>
           )}
 
@@ -164,12 +164,14 @@ export function Assets() {
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
   const [show, setShow] = useState("all");
+  const [tab, setTab] = useState<"computers" | "unknown">("computers");
   useEffect(() => { api<Register>("/endpoints/assets").then(setD).catch((e: Error) => setError(e.message)); }, []);
 
   if (selected) return <AssetPage name={selected} back={() => setParams({})} />;
 
   const f = q.trim().toLowerCase();
-  const rows = (d?.assets ?? []).filter((a) => (show === "all" || (show === "gaps" ? a.gaps.length > 0 : show === "incidents" ? a.open_incidents > 0 : a.kind === show))
+  const rows = (d?.assets ?? []).filter((a) => (tab === "unknown" ? a.kind === "unknown device" : a.kind !== "unknown device")
+    && (tab === "unknown" || show === "all" || (show === "gaps" ? a.gaps.length > 0 : show === "incidents" ? a.open_incidents > 0 : a.kind === show))
     && (!f || [a.name, a.os, a.last_user, a.kind, ...a.ips].some((v) => (v ?? "").toLowerCase().includes(f))));
   const t = d?.tiles;
   return (
@@ -183,16 +185,21 @@ export function Assets() {
           <div className="kpis" aria-label="Asset summary">
             <div className="kpi"><span className="kpi-label">Assets</span><span className="kpi-value">{t.assets}</span><span className="kpi-sub">{t.domain_controllers} domain controllers, {t.servers} servers, {t.workstations} workstations</span></div>
             <div className="kpi"><span className="kpi-label">With open incidents</span><span className="kpi-value">{t.with_open_incidents}</span><span className="kpi-sub">listed first</span></div>
-            <div className="kpi"><span className="kpi-label">With coverage gaps</span><span className="kpi-value">{t.with_gaps}</span><span className="kpi-sub">no agent, silent agent, not in AD</span></div>
-            <div className="kpi"><span className="kpi-label">Unknown devices</span><span className="kpi-value">{t.unknown}</span><span className="kpi-sub">seen on the network, no agent</span></div>
+            <div className="kpi"><span className="kpi-label">With coverage gaps</span><span className="kpi-value">{t.with_gaps}</span><span className="kpi-sub">no agent, silent agent, not in AD; Wazuh counted on servers only</span></div>
+            <div className="kpi"><span className="kpi-label">Unknown devices</span><span className="kpi-value">{t.unknown}</span><span className="kpi-sub">no agent; an open incident or {t.unknown_min_alerts ?? 10}+ detections in 7 days</span></div>
           </div>
+          <div className="tabs incident-tabs" role="tablist" aria-label="Asset lists">
+            <button role="tab" aria-selected={tab === "computers"} onClick={() => setTab("computers")}>Computers ({t.assets - t.unknown})</button>
+            <button role="tab" aria-selected={tab === "unknown"} onClick={() => setTab("unknown")}>Unknown devices ({t.unknown})</button>
+          </div>
+          {tab === "unknown" && <p className="muted small">Internal addresses in firewall or network detections this week that no agent reports: a phone, printer, appliance or an unmanaged computer. Listed only with an open incident or at least {t.unknown_min_alerts ?? 10} detections{t.unknown_quiet ? `; ${t.unknown_quiet} quieter addresses are left out` : ""}.</p>}
           <div className="filters">
-            <label>Show <select value={show} onChange={(e) => setShow(e.target.value)}>
+            {tab === "computers" && <label>Show <select value={show} onChange={(e) => setShow(e.target.value)}>
               <option value="all">All</option><option value="incidents">With open incidents</option><option value="gaps">With coverage gaps</option>
-              <option value="domain controller">Domain controllers</option><option value="server">Servers</option><option value="workstation">Workstations</option><option value="unknown device">Unknown devices</option>
-            </select></label>
+              <option value="domain controller">Domain controllers</option><option value="server">Servers</option><option value="workstation">Workstations</option>
+            </select></label>}
             <label>Filter <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="name, address, user, OS" /></label>
-            <span className="muted small">{rows.length} of {d.assets.length}</span>
+            <span className="muted small">{rows.length} of {tab === "unknown" ? t.unknown : t.assets - t.unknown}</span>
           </div>
           {rows.length === 0 ? <p className="muted">Nothing in this view.</p> : (
             <div className="table-wrap">
