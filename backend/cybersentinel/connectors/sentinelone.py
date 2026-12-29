@@ -31,6 +31,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ..db import scope_of
 from ..feeds import clean
 from ..models import ConnectorStatus, Endpoint
 from ..providers import ServiceError, http
@@ -45,8 +46,8 @@ MAX_RAW = 16 * 1024
 BACKFILL = timedelta(days=30)   # first run (and once after upgrade): threats and STAR alerts of the last 30 days
 AGENTS_EVERY = 15 * 60
 COUNTS_EVERY = 60 * 60
-_last_agents: list[float | None] = [None]   # monotonic time of the last agent pass (None: not yet)
-_last_counts: list[float | None] = [None]
+_last_agents: dict = {}     # per customer (scope): monotonic time of the last agent pass
+_last_counts: dict = {}
 STAR_LEVEL = {"critical": 12, "high": 10, "medium": 8, "low": 8, "info": 8}     # high at least
 
 
@@ -343,17 +344,18 @@ def poll(db: Session, creds: dict) -> dict:
                               "star_error": star_error, "cursor": cur.isoformat(), "star_cursor": star_cur.isoformat(),
                               "backfilled": True, "console": base, "reported": pd.get("reported"),
                               "response": acted}
-    if _last_agents[0] is None or time.monotonic() - _last_agents[0] >= AGENTS_EVERY:
+    who = scope_of(db)
+    if who not in _last_agents or time.monotonic() - _last_agents[who] >= AGENTS_EVERY:
         detail["agents"] = pull_agents(db, base, token)
-        _last_agents[0] = time.monotonic()
+        _last_agents[who] = time.monotonic()
     elif pd.get("agents") is not None:
         detail["agents"] = pd["agents"]
-    if _last_counts[0] is None or time.monotonic() - _last_counts[0] >= COUNTS_EVERY:
+    if who not in _last_counts or time.monotonic() - _last_counts[who] >= COUNTS_EVERY:
         try:
             detail["reported"] = reported(base, token)
         except (PermissionError, RuntimeError, ServiceError) as e:
             detail["reported"] = {"error": str(e)[:200], "at": now.isoformat()}
-        _last_counts[0] = time.monotonic()
+        _last_counts[who] = time.monotonic()
     lan.incidents_after(db, new)
     return detail
 

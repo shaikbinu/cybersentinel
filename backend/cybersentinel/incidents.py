@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, func, literal, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -513,6 +513,28 @@ def external_ref(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:8]
 
 
+WEB_FILTERS = ("fortigate", "paloalto")
+FIREWALLS = ("fortigate", "paloalto")
+NEAR_MIN_LEVEL = 10    # below the level that opens an incident on its own, but not something to leave unread
+
+
+def _near_threshold(alerts: list[Alert], min_level: int) -> list[Alert]:
+    """Alerts just under the level that opens an incident by itself which still need a person, because nothing else
+    would ever raise them: a change to a Microsoft 365 tenant (application consent or credentials, Conditional
+    Access, MFA switched off, an inbox rule that hides mail, a Defender or risk detection), and firewall detections
+    that were NOT blocked. Sign-ins and web-filter hits have their own rules."""
+    out = []
+    for a in alerts:
+        if not NEAR_MIN_LEVEL <= a.level < min_level:
+            continue
+        groups = a.rule_groups or []
+        if a.source == "m365" and "signin" not in groups:
+            out.append(a)
+        elif a.source in FIREWALLS and "malicious_site" not in groups and not blocked(a):
+            out.append(a)
+    return out
+
+
 def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
     """An internal host and malicious web sites (FortiGate web filter), within an hour: any visit that was let through
     (high), 3 or more different blocked sites (medium, possible phish click or infection), or 20+ blocked requests to
@@ -520,7 +542,7 @@ def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
     since = now - timedelta(hours=1)
     by_host: dict[str, list[Alert]] = defaultdict(list)
     for a in alerts:
-        if a.source == "fortigate" and "malicious_site" in (a.rule_groups or []) and a.ts >= since and a.src_ip:
+        if a.source in WEB_FILTERS and "malicious_site" in (a.rule_groups or []) and a.ts >= since and a.src_ip:
             by_host[a.src_ip].append(a)
     for host, rows in by_host.items():
         sites = Counter(str((a.raw or {}).get("hostname") or a.rule_description) for a in rows)
@@ -528,7 +550,8 @@ def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
         beacon = [s for s, c in sites.items() if c >= 20]
         if not allowed and len(sites) < 3 and not beacon:
             continue
-        device = rows[0].agent_name or "the FortiGate"
+        label = SOURCE_LABELS.get(rows[0].source, "Firewall")
+        device = rows[0].agent_name or f"the {label}"
         top = ", ".join(f"{s} ({c})" for s, c in sites.most_common(5))
         if allowed:
             title = f"{host} reached a malicious site through {device}"
@@ -542,7 +565,7 @@ def _web_threat(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
         yield Finding(
             rule="web_threat", key=f"web_threat:{host}", severity="high" if allowed else "medium", src_ip=host,
             agent_name=host, title=title,
-            summary=f"FortiGate web filter on {device}: {len(rows)} request(s) from {host} to {len(sites)} site(s) "
+            summary=f"{label} web filter on {device}: {len(rows)} request(s) from {host} to {len(sites)} site(s) "
                     f"in the last hour: {top}. {why} Check this endpoint.", alerts=rows)
 
 
@@ -578,6 +601,8 @@ def findings(alerts: list[Alert], now: datetime, matcher=None) -> list[Finding]:
                             s.incident_min_level))
     # Every SentinelOne threat or detection-rule alert is a genuine EDR detection: it opens an incident (high at least)
     out += list(_high_level(edr, EDR_MIN_LEVEL))
+    if s.incident_min_level > NEAR_MIN_LEVEL:
+        out += list(_high_level(_near_threshold(alerts, s.incident_min_level), NEAR_MIN_LEVEL))
     out += list(_lateral(alerts, now))           # before the attack chain, so these alerts stay together
     for rule in (_password_spray, _attack_chain, _spread, _web_threat, _cloud_spray):
         out += list(rule(alerts, now))
@@ -642,6 +667,25 @@ def _apply(db: Session, f: Finding, now: datetime, matcher=None) -> tuple[Incide
     return inc, created
 
 
+def _touched(inc: Incident) -> bool:
+    """A person has it: picked up, assigned, or moved back to Needs action by hand."""
+    return inc.status != "new" or bool(inc.assignee) or bool(inc.handled_override)
+
+
+def _keeper(incs: list[Incident]) -> tuple[Incident, list[Incident]]:
+    """Which incident of a group survives a merge, and which are merged into it: the one a person works on, else
+    the first. An incident a person has touched is never closed by a merge."""
+    touched = [x for x in incs if _touched(x)]
+    keep = touched[0] if touched else incs[0]
+    return keep, [x for x in incs if x is not keep and not _touched(x)]
+
+
+def _move_links(db: Session, src: Incident, dst: Incident) -> None:
+    """Move every alert of one incident to another. An alert belongs to one incident (unique in the database), so
+    the links are moved, never copied and deleted: copying conflicts on every row and the delete then loses them."""
+    db.execute(update(IncidentAlert).where(IncidentAlert.incident_id == src.id).values(incident_id=dst.id))
+
+
 def consolidate(db: Session, matcher, now: datetime) -> dict:
     """Clean-up of incidents opened under earlier rules, safe to run every pass (does nothing once done):
 
@@ -666,14 +710,12 @@ def consolidate(db: Session, matcher, now: datetime) -> dict:
                 _refresh_bad(db, incs[0], matcher)
                 incs[0].updated_at = now
             continue
-        keep, others = incs[0], incs[1:]
+        keep, others = _keeper(incs)
+        if not others and keep.dedup_key == key:        # the rest are in a person's hands: nothing to merge
+            continue
         keep.dedup_key = key
         for o in others:
-            db.execute(insert(IncidentAlert).from_select(
-                ["incident_id", "alert_id"],
-                select(literal(keep.id), IncidentAlert.alert_id).where(IncidentAlert.incident_id == o.id))
-                .on_conflict_do_nothing())
-            db.execute(delete(IncidentAlert).where(IncidentAlert.incident_id == o.id))
+            _move_links(db, o, keep)
             keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
             o.status, o.closed_at, o.updated_at, o.alert_count = "resolved", now, now, 0
             o.resolution = f"Merged into #{keep.id}: known-bad addresses now make one incident per asset"
@@ -727,8 +769,7 @@ def _merge_web_repeats(db: Session, now: datetime) -> int:
         newest = max([keep, *others], key=lambda x: (SEVERITY_RANK[x.severity], x.last_seen))
         keep.title, keep.summary, keep.severity = newest.title, newest.summary, newest.severity
         for o in others:
-            # an alert belongs to one incident (unique in the database), so the links are moved, not copied
-            db.execute(update(IncidentAlert).where(IncidentAlert.incident_id == o.id).values(incident_id=keep.id))
+            _move_links(db, o, keep)
             keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
             o.status, o.closed_at, o.updated_at, o.alert_count = "resolved", now, now, 0
             o.resolution = f"Merged into #{keep.id}: one incident per computer for visits to bad sites"
@@ -758,16 +799,12 @@ def _merge_m365_days(db: Session, now: datetime) -> int:
         groups[":".join(inc.dedup_key.split(":")[:2])].append(inc)
     n = 0
     for key, incs in groups.items():
-        keep, others = incs[0], incs[1:]
+        keep, others = _keeper(incs)
         if not others and keep.dedup_key == key:
             continue
         keep.dedup_key = key
         for o in others:
-            db.execute(insert(IncidentAlert).from_select(
-                ["incident_id", "alert_id"],
-                select(literal(keep.id), IncidentAlert.alert_id).where(IncidentAlert.incident_id == o.id))
-                .on_conflict_do_nothing())
-            db.execute(delete(IncidentAlert).where(IncidentAlert.incident_id == o.id))
+            _move_links(db, o, keep)
             keep.first_seen, keep.last_seen = min(keep.first_seen, o.first_seen), max(keep.last_seen, o.last_seen)
             if SEVERITY_RANK[o.severity] > SEVERITY_RANK[keep.severity]:
                 keep.severity = o.severity
@@ -854,6 +891,32 @@ def _is_ip(v: str) -> bool:
         return False
 
 
+LATE_DAYS = 30         # how far back an alert that was stored late is still evaluated
+LATE_BUCKETS = 48      # hours of late alerts evaluated per pass, oldest first
+
+
+def _late_findings(db: Session, now: datetime, since: datetime, matcher) -> tuple[list[Finding], int]:
+    """Alerts stored in the last look-back window whose own time is older than it: an outage that was caught up, a
+    backfill, a log that arrived late. The normal pass reads by event time and would never see them. Each hour of
+    them is evaluated as of its own time, with the alerts around it, so the rules that count within a window work."""
+    hours = max(1, get_settings().incident_lookback_hours)
+    linked = select(IncidentAlert.alert_id)
+    late = list(db.execute(select(Alert).where(and_(
+        Alert.ingested_at >= since, Alert.ts < since, Alert.ts >= now - timedelta(days=LATE_DAYS), noise.visible(),
+        Alert.id.not_in(linked))).order_by(Alert.ts).limit(20000)).scalars())
+    if not late:
+        return [], 0
+    buckets = sorted({a.ts.replace(minute=0, second=0, microsecond=0) for a in late})[:LATE_BUCKETS]
+    out: list[Finding] = []
+    for start in buckets:
+        asof = start + timedelta(hours=1)
+        around = list(db.execute(select(Alert).where(and_(
+            Alert.ts >= asof - timedelta(hours=hours), Alert.ts < asof, noise.visible())).order_by(Alert.ts))
+            .scalars())
+        out += findings(around, asof, matcher)
+    return out, len(late)
+
+
 def run(db: Session, now: datetime | None = None) -> dict:
     """Evaluate the recent alert window and open or extend incidents. Commits."""
     now = now or datetime.now(UTC)
@@ -874,7 +937,10 @@ def run(db: Session, now: datetime | None = None) -> dict:
         alerts += [a for a in released if a.id not in seen]
         alerts.sort(key=lambda a: a.ts)
     # Per-account Microsoft 365 first, so its alerts stay together (an alert joins one incident)
-    for f in [*m365_accounts(db, now), *findings(alerts, now, matcher)]:
+    late, n_late = _late_findings(db, now, since, matcher)
+    if n_late:
+        cleaned["late_alerts"] = n_late
+    for f in [*m365_accounts(db, now), *findings(alerts, now, matcher), *late]:
         inc, created = _apply(db, f, now, matcher)
         if inc is not None:
             opened += created

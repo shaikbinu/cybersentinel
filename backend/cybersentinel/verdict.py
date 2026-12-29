@@ -21,6 +21,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from . import audit
+from .db import scope_of
 from .models import Alert, ConnectorStatus, Incident, IncidentAlert, IncidentNote
 
 log = logging.getLogger("cybersentinel.verdict")
@@ -35,7 +36,7 @@ HANDLED = ("expected", "false_positive")
 BEACON_KEEP = 500    # blocked requests to one site, per computer, from which a person looks at it
 SOFT_BASIS = {"basis_newcountry", "basis_travel"}     # a sign-in flagged for its place alone
 EVERY = 300          # seconds between full passes when nothing new arrived
-_last = 0.0
+_last: dict = {}        # per customer: one customer's pass never postpones another's
 
 
 @dataclass
@@ -166,9 +167,18 @@ class Context:
 
 
 def _alerts(db: Session, inc: Incident, limit: int = 500) -> list[Alert]:
-    return list(db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
-                           .where(IncidentAlert.incident_id == inc.id).order_by(Alert.ts.desc()).limit(limit))
-                .scalars())
+    """The newest alerts of an incident, and, when it has more than fit, the ones a verdict must never miss however
+    old: a request that was let through, a successful sign-in, a critical alert. Without them one allowed visit
+    followed by hundreds of blocked ones would read as "every request was blocked"."""
+    base = select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id).where(
+        IncidentAlert.incident_id == inc.id)
+    rows = list(db.execute(base.order_by(Alert.ts.desc()).limit(limit)).scalars())
+    if len(rows) == limit:
+        rows += list(db.execute(base.where(
+            Alert.id.not_in([a.id for a in rows]),
+            or_(Alert.rule_groups.any("allowed"), Alert.rule_groups.any("authentication_success"), Alert.level >= 12))
+            .order_by(Alert.level.desc(), Alert.ts.desc()).limit(200)).scalars())
+    return rows
 
 
 def _hosts(inc: Incident, alerts: list[Alert], ctx: Context) -> tuple[set[str], set[str], list[dict]]:
@@ -424,10 +434,10 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
     """Judge every open incident. Throttled to once every 5 minutes unless new alerts arrived. Commits."""
     from . import ai_risk, causes
     from .incidents import OPEN
-    global _last
-    if not force and time.monotonic() - _last < EVERY:
+    who = scope_of(db)
+    if not force and time.monotonic() - _last.get(who, -EVERY) < EVERY:
         return {}
-    _last = time.monotonic()
+    _last[who] = time.monotonic()
     now = now or datetime.now(UTC)
     ctx = Context(db, now)
     unenforced = causes.mfa_unenforced(db)

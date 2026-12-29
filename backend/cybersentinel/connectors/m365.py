@@ -39,6 +39,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ..db import scope_of
 from ..feeds import clean
 from ..models import Alert, ConnectorStatus, M365SigninSeen
 from ..providers import ServiceError, http
@@ -60,8 +61,8 @@ _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 _token: dict[str, Any] = {"value": None, "until": 0.0, "key": None}    # Graph
 _tokens: dict[str, dict[str, Any]] = {}                                 # other scopes (Office 365 Management API)
-_last_posture: list[float | None] = [None]
-_last_activity: list[float | None] = [None]
+_last_posture: dict = {}      # per customer (scope): one customer's pass never uses up another's turn
+_last_activity: dict = {}
 ACTIVITY_EVERY = 5 * 60
 
 # Failed sign-ins worth keeping (Entra sign-in error codes); the rest (MFA prompts, "keep me signed in", expired
@@ -860,18 +861,19 @@ def poll(db: Session, creds: dict) -> dict:
                               + "; ".join(skipped)[:300])
     activity = pd.get("activity") or {}
     retry_at = _ts(activity.get("retry_at")) if activity.get("state") == "retrying" else None
-    if (_last_activity[0] is None or time.monotonic() - _last_activity[0] >= ACTIVITY_EVERY) and \
+    who = scope_of(db)
+    if (who not in _last_activity or time.monotonic() - _last_activity[who] >= ACTIVITY_EVERY) and \
             (retry_at is None or datetime.now(UTC) >= retry_at):
-        _last_activity[0] = time.monotonic()
+        _last_activity[who] = time.monotonic()
         activity, added = _activity(db, creds, s, token, cursors, pd)
         new += added
     detail: dict[str, Any] = {"new_alerts": new, "items_read": read, "cursors": cursors, "skipped": skipped,
                               "last_poll": datetime.now(UTC).isoformat(), "tenant": s.get("tenant_id"),
                               "activity": activity}
-    if _last_posture[0] is None or time.monotonic() - _last_posture[0] >= POSTURE_EVERY:
+    if who not in _last_posture or time.monotonic() - _last_posture[who] >= POSTURE_EVERY:
         try:
             detail["posture"] = posture(token)
-            _last_posture[0] = time.monotonic()
+            _last_posture[who] = time.monotonic()
             new += lan.store_alerts(db, posture_changes(pd.get("posture") or {}, detail["posture"]))
             db.commit()
         except ServiceError as e:
