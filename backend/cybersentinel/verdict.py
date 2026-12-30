@@ -13,7 +13,7 @@ import ipaddress
 import logging
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -279,6 +279,50 @@ def _vpn_shared(ctx: Context, addr: str, user: str, logins: list[Alert]) -> int:
     return len(known) if all(fortigate.colleagues(fails, known, user, a.ts) for a in logins) else 0
 
 
+def _names(found: Counter) -> str:
+    """The failed names a person should look at, most tried first. They are text an outsider chose: clipped."""
+    top = ["".join(ch for ch in n if ch.isprintable())[:32] or "(empty name)" for n, _ in found.most_common(5)]
+    return ", ".join(top) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+
+
+def _vpn_open(ctx: Context, addr: str, user: str, logins: list[Alert]) -> str:
+    """Why these logins of one user from one address stay open: which condition of the mistyping rule failed, for
+    how many of them, and the failed names it is about. A verdict that only says "check" leaves the analyst to find
+    out what the rule already knows."""
+    from .connectors import fortigate
+    if not addr or not logins:
+        return ""
+    if any("known-bad" in (a.rule_description or "") for a in logins):
+        return f"{addr} is on a known-bad list"
+    first, last = min(a.ts for a in logins), max(a.ts for a in logins)
+    fails = fortigate.vpn_fails(ctx.db, addr, first - timedelta(hours=24), last)
+    span = fortigate.SHARED_SPAN + (ctx.now - first)
+    known = fortigate.vpn_users(ctx.db, addr, ctx.now + timedelta(minutes=1), span)
+    count: Counter = Counter()
+    found: dict[str, Counter] = defaultdict(Counter)
+    for a in logins:
+        why, names = fortigate.mistyping(fails, known, user, a.ts)
+        if why:
+            count[why] += 1
+            for n, c in names.items():
+                found[why][n] = max(found[why][n], c)
+    parts = []
+    if count["stranger"]:
+        parts.append(f"{count['stranger']} followed a failed login with a name that never got in from this address "
+                     f"({_names(found['stranger'])})")
+    if count["many"]:
+        parts.append(f"{count['many']} followed more than {fortigate.TYPO_MAX} failed logins with one name "
+                     f"({_names(found['many'])})")
+    if count["crowd"]:
+        parts.append(f"{count['crowd']} followed failed logins with more names than people mistyping make "
+                     f"({len(found['crowd'])} names, {len(known)} users log in from this address)")
+    if count["none"]:
+        parts.append(f"{count['none']} have no failed login stored in the 24 hours before them")
+    if not parts:
+        return ""
+    return f"of {len(logins)} login(s) by {user or 'an unknown user'} from {addr}, " + "; ".join(parts)
+
+
 def _mfa_known_missing(alerts: list[Alert]) -> bool:
     """A successful sign-in whose record says no MFA was asked for. A record that is silent about MFA (the v1.0
     sign-in log, read before the MFA result was collected) does not count: silence is not "no MFA"."""
@@ -445,8 +489,13 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
         if len(open_pairs) > 1:
             evidence = evidence + [{"source": "FortiGate", "weight": "against", "text": "Logins not explained: "
                                     + "; ".join(f"{u or 'unknown user'} from {a}" for a, u in open_pairs[:6])}]
+        details = [d for d in (_vpn_open(ctx, addr, user, [a for a in ok if _vpn_pair(a) == (addr, user)])
+                               for addr, user in open_pairs[:3]) if d]
+        evidence = evidence + [{"source": "FortiGate", "weight": "against", "text": "Not explained: " + d}
+                               for d in details]
         return Verdict("check", 60, f"A VPN login succeeded from {remote} after failed logins from the same "
-                       f"address, and this user has not been seen from there before. User(s): {user_txt}.",
+                       f"address, and this user has not been seen from there before. User(s): {user_txt}."
+                       + (f" Why it stays open: {details[0]}." if details else ""),
                        f"Call {user_txt} to confirm the login; if it was not them, disable the account, reset the "
                        "password and end the VPN session on the FortiGate.", evidence)
 

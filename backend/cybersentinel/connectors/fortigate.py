@@ -153,15 +153,31 @@ def colleagues(fails: list[tuple[datetime, str]], known: set[str], user: str, at
     address mistyping: every failed name also gets in from that address (or is the one logging in), no name failed
     more than TYPO_MAX times, and no more than half of the address's users failed. 0 in every other case: a name
     that never got in from there (admin, root, a stranger), or more failures or names than people mistyping make."""
+    why, names = mistyping(fails, known, user, at)
+    return 0 if why or not known else sum(names.values())
+
+
+def mistyping(fails: list[tuple[datetime, str]], known: set[str], user: str,
+              at: datetime) -> tuple[str, dict[str, int]]:
+    """Why the failed logins in the 24 hours before a login at `at` do not read as the people at that address
+    mistyping, with the failed names it is about and their counts: "stranger" (names that never got in from there),
+    "many" (names that failed more than TYPO_MAX times), "crowd" (more names than people mistyping make), "none" (no
+    failed login). An empty reason when they do read as mistyping; the names are then all that failed."""
     names: dict[str, int] = {}
     for ts, u in fails:
         if at - timedelta(hours=24) <= ts <= at:
             names[u.lower()] = names.get(u.lower(), 0) + 1
-    if not known or not names or len(names) > max(SHARED_USERS, len(known) // 2):
-        return 0
-    if any((n not in known and n != user.lower()) or c > TYPO_MAX for n, c in names.items()):
-        return 0
-    return sum(names.values())
+    if not names:
+        return "none", names
+    strangers = {n: c for n, c in names.items() if n not in known and n != user.lower()}
+    if strangers:
+        return "stranger", strangers
+    many = {n: c for n, c in names.items() if c > TYPO_MAX}
+    if many:
+        return "many", many
+    if len(names) > max(SHARED_USERS, len(known) // 2):
+        return "crowd", names
+    return "", names
 
 
 def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
