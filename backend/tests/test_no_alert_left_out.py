@@ -376,3 +376,31 @@ def test_an_older_vpn_incident_is_settled_by_a_shared_address_only_while_its_own
     lan.store_alerts(db, [vpn(office, user="root", minutes=3)])
     db.commit()
     assert verdict.judge(inc, verdict._alerts(db, inc), ctx).verdict == "check"
+
+def test_an_incident_that_holds_every_users_logins_is_filed_again_per_user(db):
+    """An incident from before there was one per user kept every user's VPN logins under the gateway's name: one
+    login nobody could explain kept all of them open, and no rule about a user at an address could settle the rest."""
+    lan.store_alerts(db, [_vpn_ok("Ann.1", "203.0.113.80", minutes=3 * DAY), _vpn_ok("Ann.1", "203.0.113.80", minutes=2 * DAY),
+                          _vpn_ok("Ben.2", "203.0.113.81", minutes=2 * DAY)])
+    db.commit()
+    old = _incident(db, "VPN logins after failures on ATH-FW-01", "NET-03", rule="high_level", subject="ATH-FW-01")
+    assert old.alert_count == 3
+    out = incidents.run(db)
+    assert out["refiled_per_user"] == 2
+    db.refresh(old)
+    assert old.status == "false_positive" and old.alert_count == 0 and "one incident per user" in old.resolution
+    incs = db.query(Incident).filter(Incident.status == "new", Incident.rule == "high_level").all()
+    assert sorted((i.subject, i.alert_count) for i in incs) == [("Ann.1", 2), ("Ben.2", 1)]
+    assert all(":user:" in i.dedup_key and i.verdict for i in incs)                    # and each has its own verdict
+    assert db.query(IncidentAlert).count() == 3                                        # no alert lost on the way
+    assert "refiled_per_user" not in incidents.run(db)                                 # done once
+
+    lan.store_alerts(db, [_vpn_ok("Cy.3", "203.0.113.82", minutes=2 * DAY)])
+    db.commit()
+    mine = _incident(db, "VPN logins a person works on", "NET-03", rule="high_level", subject="ATH-FW-01", link=False)
+    db.add(IncidentAlert(incident_id=mine.id, alert_id=db.query(Alert).filter(Alert.src_ip == "203.0.113.82").one().id))
+    mine.alert_count, mine.assignee = 1, "analyst"
+    db.commit()
+    assert "refiled_per_user" not in incidents.run(db)                                 # in a person's hands: left alone
+    db.refresh(mine)
+    assert mine.status == "new" and mine.alert_count == 1
