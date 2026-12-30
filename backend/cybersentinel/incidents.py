@@ -940,6 +940,36 @@ def _split_sensor_incidents(db: Session, now: datetime) -> list[Alert]:
     return released
 
 
+def _split_shared_incidents(db: Session, now: datetime) -> list[Finding]:
+    """Incidents opened before there was one per user hold every user's alerts of one rule under the name of the
+    service they share (a VPN gateway, a Microsoft 365 tenant). One login nobody can explain keeps all of them open,
+    and the rules that judge a user at an address cannot settle the rest. Close such an incident with a note and
+    file its alerts again, one incident per user. One a person has picked up is left as it is."""
+    out: list[Finding] = []
+    for inc in db.execute(select(Incident).where(Incident.status.in_(OPEN), Incident.rule == "high_level",
+                                                 Incident.dedup_key.not_like("%:user:%"))).scalars():
+        if _touched(inc):
+            continue
+        first = db.execute(select(Alert).join(IncidentAlert, IncidentAlert.alert_id == Alert.id)
+                           .where(IncidentAlert.incident_id == inc.id).limit(1)).scalars().first()
+        if first is None or not _actor(first):
+            continue
+        rows = _linked(db, inc.id)
+        who = {_actor(a) for a in rows}
+        if None in who:                     # some alerts name no user: they would have no incident to go to
+            continue
+        db.execute(IncidentAlert.__table__.delete().where(IncidentAlert.incident_id == inc.id))
+        inc.status, inc.closed_at, inc.updated_at, inc.alert_count = "false_positive", now, now, 0
+        inc.resolution = (f"Held the alerts of {len(who)} user(s) under the name of the service they share; its "
+                          f"{len(rows)} alert(s) were filed again as one incident per user, each judged on its own.")
+        db.add(IncidentNote(incident_id=inc.id, author="system", kind="system", ts=now, text=inc.resolution))
+        audit.record(db, "incident.split", actor="system", object_type="incident", object_id=str(inc.id),
+                     details={"alerts": len(rows), "users": len(who)})
+        out += list(_high_level(rows, 0))
+    db.flush()
+    return out
+
+
 def _is_ip(v: str) -> bool:
     try:
         ipaddress.ip_address(v)
@@ -997,7 +1027,10 @@ def run(db: Session, now: datetime | None = None) -> dict:
     late, n_late = _late_findings(db, now, since, matcher)
     if n_late:
         cleaned["late_alerts"] = n_late
-    for f in [*m365_accounts(db, now), *findings(alerts, now, matcher), *late]:
+    refiled = _split_shared_incidents(db, now)
+    if refiled:
+        cleaned["refiled_per_user"] = len(refiled)
+    for f in [*m365_accounts(db, now), *refiled, *findings(alerts, now, matcher), *late]:
         inc, created = _apply(db, f, now, matcher)
         if inc is not None:
             opened += created
