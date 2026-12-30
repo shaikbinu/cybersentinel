@@ -266,23 +266,17 @@ def _vpn_typos(ctx: Context, addr: str, user: str, logins: list[Alert]) -> int:
 
 
 def _vpn_shared(ctx: Context, addr: str, user: str, logins: list[Alert]) -> int:
-    """The number of users of a shared address, when every one of these logins followed only failed logins by the
-    users of that address mistyping (connectors.fortigate.colleagues) and the address is on no known-bad list;
-    else 0."""
+    """The number of users of an address, when every one of these logins followed only failed logins by names that
+    get in from that address themselves (connectors.fortigate.colleagues) and the address is on no known-bad list;
+    else 0. A name that got in after the login counts too: the colleague who mistyped and succeeded a minute later."""
     from .connectors import fortigate
     if not addr or not logins or any("known-bad" in (a.rule_description or "") for a in logins):
         return 0
     first, last = min(a.ts for a in logins), max(a.ts for a in logins)
     fails = fortigate.vpn_fails(ctx.db, addr, first - timedelta(hours=24), last)
-    seen = fortigate.vpn_logins(ctx.db, addr, last, fortigate.SHARED_SPAN + (last - first))
-    sizes = []
-    for a in logins:
-        recent = [(ts, u) for ts, u in seen if ts >= a.ts - fortigate.SHARED_SPAN]
-        known = fortigate.shared_users(recent, a.ts)
-        if not fortigate.colleagues(fails, known, user, a.ts):
-            return 0
-        sizes.append(len(known))
-    return min(sizes)
+    span = fortigate.SHARED_SPAN + (ctx.now - first)
+    known = fortigate.vpn_users(ctx.db, addr, ctx.now + timedelta(minutes=1), span)
+    return len(known) if all(fortigate.colleagues(fails, known, user, a.ts) for a in logins) else 0
 
 
 def _mfa_known_missing(alerts: list[Alert]) -> bool:
@@ -427,8 +421,8 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                 explained.append(f"{user} mistyped the password before logging in from {addr} ({typos} failed "
                                  "login(s), all with that user's own name)")
             elif (size := _vpn_shared(ctx, addr, user, [a for a in ok if _vpn_pair(a) == (addr, user)])):
-                explained.append(f"{addr} is a shared address ({size} users log in from it regularly) and every "
-                                 "failed login there carried the name of one of them")
+                explained.append(f"{addr} is a shared address ({size} users log in from it) and every failed login "
+                                 "there carried the name of one of them")
             else:
                 open_pairs.append((addr, user))
         remote = (open_pairs or pairs)[0][0]
