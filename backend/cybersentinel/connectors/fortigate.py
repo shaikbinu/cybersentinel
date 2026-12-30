@@ -24,7 +24,7 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..feeds import clean
@@ -93,9 +93,32 @@ VPN_OK = "fgt-vpn-login-ok"
 VPN_SUCCESS = {"tunnel-up", "ssl-login-success"}     # SSL VPN "tunnel up" event: the user signed in
 
 
+TYPO_MAX = 4           # failed logins by a user before their own success that still read as a mistyped password
+TYPO_LEVEL = 5         # kept as a record on Alerts; below every level that opens an incident
+
+
+def vpn_fails(db: Session, ip: str, start: datetime, end: datetime) -> list[tuple[datetime, str]]:
+    """(time, user name) of the failed SSL VPN logins from one address in a time span, newest first."""
+    rows = db.execute(select(Alert.ts, Alert.raw).where(
+        Alert.source == NAME, Alert.rule_id == "fgt-vpn-login-fail", Alert.src_ip == ip,
+        Alert.ts >= start, Alert.ts <= end).order_by(Alert.ts.desc()).limit(2000)).all()
+    return [(ts, str((raw or {}).get("user") or "")) for ts, raw in rows]
+
+
+def own_typos(fails: list[tuple[datetime, str]], user: str, at: datetime) -> int:
+    """The number of failed logins in the 24 hours before this user's login at `at`, when every one of them carries
+    the same user name and there are at most TYPO_MAX: the user mistyping. 0 in every other case (no failure, another
+    name tried from the address, more failures than a person makes)."""
+    names = [u for ts, u in fails if at - timedelta(hours=24) <= ts <= at]
+    if not user or not names or len(names) > TYPO_MAX or any(u.lower() != user.lower() for u in names):
+        return 0
+    return len(names)
+
+
 def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
-    """Successful SSL VPN logins are routine; keep one as an alert (level 12, opens an incident) only when its address
-    failed to sign in within the previous 24 hours or is on a known-bad list. Failures must be stored first."""
+    """Successful SSL VPN logins are routine; keep one as an alert only when its address failed to sign in within the
+    previous 24 hours or is on a known-bad list. It is level 12 (opens an incident), except when the only failures
+    are a few by the same user: a mistyped password, kept at TYPO_LEVEL as a record. Failures must be stored first."""
     from ..intel import Matcher
     out, m = [], None
     for r in rows:
@@ -103,15 +126,18 @@ def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
             out.append(r)
             continue
         ip = r["src_ip"]
-        fails = db.execute(select(func.count()).select_from(Alert).where(
-            Alert.source == NAME, Alert.rule_id == "fgt-vpn-login-fail", Alert.src_ip == ip,
-            Alert.ts <= r["ts"], Alert.ts >= r["ts"] - timedelta(hours=24))).scalar_one() if ip else 0
+        tried = vpn_fails(db, ip, r["ts"] - timedelta(hours=24), r["ts"]) if ip else []
+        fails = len(tried)
         m = m or Matcher.load(db)
         listed = m.match(ip) if ip else None
         if not fails and not listed:
             continue
+        typos = 0 if listed else own_typos(tried, str((r.get("raw") or {}).get("user") or ""), r["ts"])
         why = (f"after {fails} failed login(s) from the same address in 24 hours" if fails else "") + \
               (" and " if fails and listed else "") + ("from an address on a known-bad list" if listed else "")
+        if typos:
+            r["level"], r["severity"] = TYPO_LEVEL, "medium"
+            why = f"after {typos} failed login(s) by the same user (mistyped password)"
         r["rule_description"] = clean(f"SSL VPN login succeeded from {ip} {why}", 300)
         out.append(r)
     return out
