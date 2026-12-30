@@ -348,7 +348,17 @@ def test_a_busy_shared_address_is_known_although_every_login_there_follows_a_fai
     incidents.run(db)
     inc = db.query(Incident).filter(Incident.rule == "high_level").one()
     assert inc.subject == "Cy.3"
-    assert verdict.judge(inc, verdict._alerts(db, inc), verdict.Context(db, datetime.now(UTC))).verdict == "check"
+    v = verdict.judge(inc, verdict._alerts(db, inc), verdict.Context(db, datetime.now(UTC)))
+    assert v.verdict == "check"                                                        # and the verdict says why
+    assert "Why it stays open: of 1 login(s) by Cy.3 from 203.0.113.70, 1 followed a failed login with a name that never got in from this address (zed.9)" in v.reason
+    assert any(e["text"].startswith("Not explained: of 1 login(s)") for e in v.evidence)
+    at = datetime.now(UTC)
+    tried = [(at - timedelta(minutes=5), n) for n in ("Ben.2",) * 5 + ("Ann.1", "Cy.3", "Di.4")]
+    assert fortigate.mistyping(tried, {"ben.2", "ann.1", "cy.3", "di.4"}, "Ann.1", at) == ("many", {"ben.2": 5})
+    assert fortigate.mistyping(tried[4:], {"ben.2", "ann.1", "cy.3", "di.4"}, "Ann.1", at)[0] == "crowd"
+    assert fortigate.mistyping(tried[4:], {"ben.2", "ann.1"}, "Ann.1", at) == ("stranger", {"cy.3": 1, "di.4": 1})
+    assert fortigate.mistyping([], {"ben.2"}, "Ann.1", at) == ("none", {})
+    assert fortigate.mistyping(tried[4:6], {"ben.2", "ann.1"}, "Ann.1", at) == ("", {"ben.2": 1, "ann.1": 1})
     assert fortigate.vpn_users(db, office, datetime.now(UTC)) == {"ben.2", "ann.1", "cy.3"}    # also the open login
     assert {u for _, u in fortigate.vpn_logins(db, office, datetime.now(UTC))} == {"Ben.2", "Ann.1"}   # "seen before" still leaves it out
     zed = login("Zed.9", minutes=2)[0]                                                 # Zed gets in after all
