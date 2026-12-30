@@ -241,9 +241,33 @@ def judge(inc: Incident, alerts: list[Alert], ctx: Context) -> Verdict:
                        "same computer (see evidence).", "Check this computer now with SentinelOne (Deep Visibility, "
                        "threats) and isolate it if the activity is not explained. " + v.action, v.evidence)
     if against and v.verdict == "expected":
-        return Verdict("check", 60, v.reason + " Not handled automatically: the same computer shows other "
-                       "activity worth a look (see evidence).", v.action, v.evidence)
+        # Name what was found: the sentence that nothing else points to an infection is not true here.
+        found = "; ".join(str(e["text"]) for e in against[:2])
+        return Verdict("check", 60, v.reason.replace(NOTHING_ELSE, "") + " Not handled automatically, because the "
+                       f"same computer shows other activity worth a look: {found}.", v.action, v.evidence)
     return v
+
+
+NOTHING_ELSE = (" and nothing else points to an infection on this computer (no SentinelOne or Wazuh alert, no "
+                "suspicious network detections)")
+
+
+def _vpn_pair(a: Alert) -> tuple[str, str]:
+    """(outside address, user name) of a VPN login alert."""
+    raw = a.raw or {}
+    return str(raw.get("remip") or a.src_ip or ""), str(raw.get("user") or "")
+
+
+def _vpn_typos(ctx: Context, addr: str, user: str, logins: list[Alert]) -> int:
+    """Failed logins before this user's logins from this address, when every login is explained by the user mistyping
+    (connectors.fortigate.own_typos) and the address is on no known-bad list; else 0."""
+    from .connectors import fortigate
+    if not user or not addr or not logins or any("known-bad" in (a.rule_description or "") for a in logins):
+        return 0
+    fails = fortigate.vpn_fails(ctx.db, addr, min(a.ts for a in logins) - timedelta(hours=24),
+                                max(a.ts for a in logins))
+    counts = [fortigate.own_typos(fails, user, a.ts) for a in logins]
+    return max(counts) if all(counts) else 0
 
 
 def _mfa_known_missing(alerts: list[Alert]) -> bool:
@@ -375,8 +399,7 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
     if any(a.rule_id == "fgt-vpn-login-ok" for a in alerts):
         ok = [a for a in alerts if a.rule_id == "fgt-vpn-login-ok"]
         # Every login is judged, each address with its own user: one explained login must not explain another.
-        pairs = sorted({(str((a.raw or {}).get("remip") or a.src_ip or ""), str((a.raw or {}).get("user") or ""))
-                        for a in ok})
+        pairs = sorted({_vpn_pair(a) for a in ok})
         before = min(a.ts for a in ok) - timedelta(hours=24)
         explained, open_pairs = [], []
         for addr, user in pairs:
@@ -385,6 +408,9 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                 explained.append(f"{addr} is in the trusted site range {site_range}")
             elif user and ctx.vpn_history({user}, addr, before=before):
                 explained.append(f"{user} logged in successfully from {addr} before (more than a day earlier)")
+            elif (typos := _vpn_typos(ctx, addr, user, [a for a in ok if _vpn_pair(a) == (addr, user)])):
+                explained.append(f"{user} mistyped the password before logging in from {addr} ({typos} failed "
+                                 "login(s), all with that user's own name)")
             else:
                 open_pairs.append((addr, user))
         remote = (open_pairs or pairs)[0][0]
@@ -402,7 +428,7 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
             why = "; ".join(explained[:3])
             evidence = evidence + [{"source": "FortiGate", "weight": "for", "text": why}]
             return Verdict("expected", 80, f"The VPN login matches a known pattern: {why}. The failed attempts from "
-                           f"that address are most likely other people there mistyping. User(s): {user_txt}.",
+                           f"that address are most likely people there mistyping. User(s): {user_txt}.",
                            "Nothing to do; it comes back if the user or address changes.", evidence)
         if len(open_pairs) > 1:
             evidence = evidence + [{"source": "FortiGate", "weight": "against", "text": "Logins not explained: "
@@ -411,6 +437,14 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
                        f"address, and this user has not been seen from there before. User(s): {user_txt}.",
                        f"Call {user_txt} to confirm the login; if it was not them, disable the account, reset the "
                        "password and end the VPN session on the FortiGate.", evidence)
+
+    if alerts and all("mailbox" in (a.rule_groups or []) for a in alerts):
+        return Verdict("check", 65, "A rule or setting on this mailbox hides mail, forwards it or gives someone else "
+                       "access. Attackers do this right after taking over an account, so that the owner does not see "
+                       "the replies; users also do it themselves (newsletters, a shared mailbox).",
+                       "Ask the mailbox owner whether they made the change named in the alert. If not: remove it, "
+                       "revoke the account's sessions, reset the password and check its sign-ins and MFA methods.",
+                       evidence)
 
     if rule == "m365_account" or (inc.code or "").startswith("ID-"):
         t = title.lower()

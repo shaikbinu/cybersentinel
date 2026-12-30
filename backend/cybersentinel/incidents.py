@@ -80,19 +80,29 @@ def _severity(level: int) -> str:
 EDR_MIN_LEVEL = 8      # SentinelOne alerts are level 8+ (high) by construction
 
 
+def _actor(a: Alert) -> str | None:
+    """The user an alert is about when its "host" is a service everybody shares: a VPN gateway, or a Microsoft 365
+    tenant (sign-ins have their own rule per account). Without it every user's alerts of one rule went into a single
+    incident under the service's name, where one person's answer settled everybody's question."""
+    if a.rule_id == "fgt-vpn-login-ok" or (a.source == "m365" and "signin" not in (a.rule_groups or [])):
+        return str((a.raw or {}).get("user") or "").strip()[:120] or None
+    return None
+
+
 def _high_level(alerts: list[Alert], min_level: int) -> Iterable[Finding]:
     groups: dict[tuple, list[Alert]] = defaultdict(list)
     for a in alerts:
         if a.level >= min_level:
-            groups[(a.rule_id, a.agent_name)].append(a)
-    for (rule_id, agent), rows in groups.items():
+            groups[(a.rule_id, a.agent_name, _actor(a))].append(a)
+    for (rule_id, agent, who), rows in groups.items():
         top = max(rows, key=lambda a: a.level)
         yield Finding(
-            rule="high_level", key=f"high_level:{rule_id}:{agent}", severity=_severity(top.level),
-            title=f"{top.rule_description} on {agent or 'unknown host'}",
+            rule="high_level", key=f"high_level:{rule_id}:{agent}" + (f":user:{who}" if who else ""),
+            severity=_severity(top.level), title=f"{top.rule_description} on {agent or 'unknown host'}",
             summary=f"{SOURCE_LABELS.get(top.source, top.source)} rule {rule_id} at level {top.level} "
-                    f"(opens an incident on its own at level {min_level}+).",
-            alerts=rows, agent_name=agent, src_ip=top.src_ip)
+                    f"(opens an incident on its own at level {min_level}+)."
+                    + (" One incident per user." if who else ""),
+            alerts=rows, agent_name=agent, src_ip=top.src_ip, subject=who)
 
 
 SYSMON_GROUP = "cybersentinel_sysmon"   # Cyber Sentinel ruleset on the Wazuh server (deploy/sysmon/wazuh)
