@@ -200,6 +200,8 @@ def normalise_exchange(e: dict, own: set[str]) -> dict | None:
     p = _params(e)
     user = clean(e.get("UserId"), 256).lower()
     mailbox = clean(p.get("Identity") or e.get("ObjectId") or user, 200)
+    if "/" in mailbox or "\\" in mailbox:
+        mailbox = user or mailbox       # an Exchange object path (server/organisation/name\rule): name the account
     if op in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules"):
         fwd = [t for k in ("ForwardTo", "ForwardAsAttachmentTo", "RedirectTo") for t in _targets(p.get(k, ""))]
         actions = " ".join(p.values()).lower()

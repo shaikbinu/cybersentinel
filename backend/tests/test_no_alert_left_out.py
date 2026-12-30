@@ -5,7 +5,7 @@ holds one of them shut."""
 from datetime import UTC, datetime, timedelta
 
 from cybersentinel import incidents, intel, platform_health, verdict
-from cybersentinel.connectors import clear_ndr, lan, m365
+from cybersentinel.connectors import clear_ndr, fortigate, lan, m365
 from cybersentinel.models import (
     Alert,
     ConnectorStatus,
@@ -17,6 +17,7 @@ from cybersentinel.models import (
 )
 
 from .test_m365 import EXT, ok, signin
+from .test_network_incidents import vpn
 from .test_verdict import _incident, _vpn_ok, _wazuh, ndr
 
 H = {"X-CS-Request": "1"}
@@ -217,3 +218,59 @@ def test_a_time_slice_too_busy_to_page_through_is_read_in_halves(monkeypatch):
     docs, cut = clear_ndr.read_slice(None, "t", 0, 16000)
     assert not cut and sorted(d["_id"] for d in docs) == ["0-4000", "12000-16000", "4000-8000", "8000-12000"]
     assert len(calls) == 7
+
+
+def test_a_mistyped_vpn_password_is_a_record_and_each_user_has_their_own_incident(db):
+    """Every VPN login after any failure from its address was a critical alert, and all of them, for every user, went
+    into one incident under the firewall's name."""
+    lan.store_alerts(db, [vpn("203.0.113.7", user="Dana.1", minutes=m) for m in (9, 8)])           # Dana mistypes twice
+    lan.store_alerts(db, [vpn("203.0.113.8", user=u, minutes=7) for u in ("Dana.1", "admin")])      # another name is tried
+    lan.store_alerts(db, [vpn("203.0.113.9", user="Dana.1", minutes=30 - m) for m in range(6)])     # more than a person mistypes
+    db.commit()
+    typo, other, many = (fortigate.keep_successes(db, [vpn(ip, action="tunnel-up", user="Dana.1", minutes=1)])[0]
+                         for ip in ("203.0.113.7", "203.0.113.8", "203.0.113.9"))
+    assert typo["level"] == fortigate.TYPO_LEVEL and "by the same user" in typo["rule_description"]
+    assert other["level"] == 12 and many["level"] == 12
+    lan.store_alerts(db, [typo, other, many])
+    lan.store_alerts(db, fortigate.keep_successes(db, [vpn("203.0.113.8", action="tunnel-up", user="Eli.2", minutes=0)]))
+    db.commit()
+    incidents.run(db)
+    incs = db.query(Incident).filter(Incident.rule == "high_level").all()
+    assert sorted((i.subject, i.alert_count) for i in incs) == [("Dana.1", 2), ("Eli.2", 1)]        # the typo opened nothing
+    assert db.query(Alert).filter(Alert.rule_id == fortigate.VPN_OK).count() == 4                    # and is still stored
+    verdict.refresh(db, force=True)
+    assert {i.verdict for i in db.query(Incident).filter(Incident.rule == "high_level")} == {"check"}
+
+
+def test_an_older_vpn_incident_is_settled_by_a_typo_only_while_no_other_name_was_tried(db):
+    lan.store_alerts(db, [vpn("203.0.113.20", user="Fay.3", minutes=5), _vpn_ok("Fay.3", "203.0.113.20", minutes=1)])
+    db.commit()
+    inc = _incident(db, "VPN logins after failures on ATH-FW-01", "NET-03", rule="high_level", subject="ATH-FW-01")
+    ctx = verdict.Context(db, datetime.now(UTC))
+    v = verdict.judge(inc, verdict._alerts(db, inc), ctx)
+    assert v.verdict == "expected" and "mistyped" in v.reason
+    lan.store_alerts(db, [vpn("203.0.113.20", user="root", minutes=3)])
+    db.commit()
+    assert verdict.judge(inc, verdict._alerts(db, inc), ctx).verdict == "check"
+
+
+def test_mailbox_changes_make_one_incident_per_account_with_a_verdict_about_the_mailbox(db):
+    """Inbox rules of every user went into one incident named after the tenant, titled with an Exchange object path
+    and judged as "unusual sign-in activity"."""
+    from cybersentinel.connectors import m365_activity as act
+
+    def hide(user, n):
+        e = {"Id": f"id-{n}", "CreationTime": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S"), "Operation": "New-InboxRule",
+             "UserId": user, "ClientIP": "203.0.113.9", "ObjectId": f"SRV01.PROD.EXAMPLE/Hosted Organizations/corp.example/User {n}\\CV",
+             "Parameters": [{"Name": "Name", "Value": "CV"}, {"Name": "DeleteMessage", "Value": "True"}]}
+        return act.normalise_exchange(e, {"corp.example"})
+
+    rows = [hide("ann@corp.example", 1), hide("bob@corp.example", 2)]
+    assert "SRV01" not in rows[0]["rule_description"] and "ann@corp.example" in rows[0]["rule_description"]
+    lan.store_alerts(db, rows)
+    db.commit()
+    incidents.run(db)
+    verdict.refresh(db, force=True)
+    incs = db.query(Incident).filter(Incident.code == "ID-05").all()
+    assert sorted(i.subject for i in incs) == ["ann@corp.example", "bob@corp.example"]
+    assert all(i.verdict == "check" and "mailbox" in i.verdict_reason and not i.handled_auto for i in incs)
