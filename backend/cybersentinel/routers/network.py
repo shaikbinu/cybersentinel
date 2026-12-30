@@ -24,7 +24,8 @@ def _blocked() -> ColumnElement[bool]:
 def summary(hours: int = Query(24, ge=1, le=168), p: Principal = Depends(require("incidents.read")),
             db: Session = Depends(get_db)):
     since = datetime.now(UTC) - timedelta(hours=hours)
-    base = (Alert.source.in_(tuple(SOURCES)), Alert.ts >= since, noise.visible())
+    # Routine VPN logins are history records, not detections: they stay out of the counts, sources and lists here
+    base = (Alert.source.in_(tuple(SOURCES)), Alert.ts >= since, noise.visible(), Alert.rule_id != "fgt-vpn-login")
     blocked = _blocked()
 
     devices = []
