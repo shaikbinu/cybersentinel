@@ -50,7 +50,7 @@ def build(db: Session, now: datetime) -> dict:
     country_col = func.coalesce(Alert.raw["srccountry"].astext, Alert.raw["country"].astext)
     rows = db.execute(
         select(Alert.source, Alert.rule_groups, Alert.src_ip, country_col, func.count())
-        .where(Alert.ts >= since, Alert.src_ip.is_not(None),
+        .where(Alert.ts >= since, Alert.src_ip.is_not(None), Alert.rule_id != "fgt-vpn-login",   # routine VPN login
                Alert.source.in_(("fortigate", "m365", "clear_ndr", "wazuh", "sentinelone")))
         .group_by(Alert.source, Alert.rule_groups, Alert.src_ip, country_col)
         .limit(MAX_GROUPS)).all()

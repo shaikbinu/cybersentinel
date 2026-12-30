@@ -111,16 +111,11 @@ class Context:
         """Users among these who had a successful VPN login from this address before the given time."""
         if not users or not remote:
             return []
-        from .incidents import OPEN
-        # A login that sits in an open incident nobody has settled is a question, not history: without this an
-        # attacker's first login made the address "known" for the same incident a day later.
-        unsettled = (select(IncidentAlert.alert_id).join(Incident, Incident.id == IncidentAlert.incident_id)
-                     .where(Incident.status.in_(OPEN), Incident.handled_auto.is_(False)))
-        rows = self.db.execute(select(Alert.raw).where(
-            Alert.source == "fortigate", Alert.rule_id == "fgt-vpn-login-ok", Alert.ts < before,
-            Alert.ts >= before - timedelta(days=90), Alert.src_ip == remote,
-            Alert.id.not_in(unsettled)).limit(500)).scalars()
-        return sorted({str((r or {}).get("user")) for r in rows} & users)
+        from .connectors import fortigate
+        # A login that sits in an open incident nobody has settled is a question, not history (vpn_logins leaves it
+        # out): without this an attacker's first login made the address "known" for the same incident a day later.
+        seen = {u for _, u in fortigate.vpn_logins(self.db, remote, before, timedelta(days=90))}
+        return sorted(seen & users)
 
     def site_of(self, ip: str | None) -> str | None:
         try:
@@ -270,6 +265,26 @@ def _vpn_typos(ctx: Context, addr: str, user: str, logins: list[Alert]) -> int:
     return max(counts) if all(counts) else 0
 
 
+def _vpn_shared(ctx: Context, addr: str, user: str, logins: list[Alert]) -> int:
+    """The number of users of a shared address, when every one of these logins followed only failed logins by the
+    users of that address mistyping (connectors.fortigate.colleagues) and the address is on no known-bad list;
+    else 0."""
+    from .connectors import fortigate
+    if not addr or not logins or any("known-bad" in (a.rule_description or "") for a in logins):
+        return 0
+    first, last = min(a.ts for a in logins), max(a.ts for a in logins)
+    fails = fortigate.vpn_fails(ctx.db, addr, first - timedelta(hours=24), last)
+    seen = fortigate.vpn_logins(ctx.db, addr, last, fortigate.SHARED_SPAN + (last - first))
+    sizes = []
+    for a in logins:
+        recent = [(ts, u) for ts, u in seen if ts >= a.ts - fortigate.SHARED_SPAN]
+        known = fortigate.shared_users(recent, a.ts)
+        if not fortigate.colleagues(fails, known, user, a.ts):
+            return 0
+        sizes.append(len(known))
+    return min(sizes)
+
+
 def _mfa_known_missing(alerts: list[Alert]) -> bool:
     """A successful sign-in whose record says no MFA was asked for. A record that is silent about MFA (the v1.0
     sign-in log, read before the MFA result was collected) does not count: silence is not "no MFA"."""
@@ -411,6 +426,9 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
             elif (typos := _vpn_typos(ctx, addr, user, [a for a in ok if _vpn_pair(a) == (addr, user)])):
                 explained.append(f"{user} mistyped the password before logging in from {addr} ({typos} failed "
                                  "login(s), all with that user's own name)")
+            elif (size := _vpn_shared(ctx, addr, user, [a for a in ok if _vpn_pair(a) == (addr, user)])):
+                explained.append(f"{addr} is a shared address ({size} users log in from it regularly) and every "
+                                 "failed login there carried the name of one of them")
             else:
                 open_pairs.append((addr, user))
         remote = (open_pairs or pairs)[0][0]

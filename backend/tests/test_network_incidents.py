@@ -132,7 +132,8 @@ def test_vpn_brute_force_from_listed_addresses_is_medium_until_a_login_succeeds(
     # The same address signs in: kept as a level 12 alert (failures before it), and the incident turns high
     ok = fortigate.keep_successes(db, [vpn("45.88.186.7", action="tunnel-up", minutes=0)])
     assert len(ok) == 1 and "after 3 failed login(s)" in ok[0]["rule_description"]
-    assert fortigate.keep_successes(db, [vpn("198.51.100.9", action="tunnel-up")]) == []      # routine login: not kept
+    routine = fortigate.keep_successes(db, [vpn("198.51.100.9", action="tunnel-up")])        # routine login: a record only
+    assert [(r["rule_id"], r["level"], r["severity"]) for r in routine] == [(fortigate.VPN_SEEN, 3, "low")]
     lan.store_alerts(db, ok)
     db.commit()
     incidents.run(db)

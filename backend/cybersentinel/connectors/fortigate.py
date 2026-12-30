@@ -8,7 +8,8 @@ disk, memory or the FortiAnalyzer the FortiGate sends to) and keeps the security
 - antivirus detections
 - visits to malicious, phishing or spam sites (web filter), blocked or let through
 - failed SSL VPN, administrator and firewall-authentication logins (they feed the brute-force rules)
-- a successful SSL VPN login, only from an address that failed to sign in within 24 hours or is on a known-bad list
+- every successful SSL VPN login: a level 3 record when routine (the history of who logs in from where), an alert
+  when its address failed to sign in within 24 hours or is on a known-bad list
 
 Everything else (traffic logs, allowed web visits, routine events) stays on the FortiGate. Device status (model,
 firmware, serial) is shown on the Integrations page. Nothing is ever changed on the FortiGate.
@@ -115,12 +116,59 @@ def own_typos(fails: list[tuple[datetime, str]], user: str, at: datetime) -> int
     return len(names)
 
 
+VPN_SEEN = "fgt-vpn-login"     # a routine login: a level 3 record, the history of who logs in from where
+SEEN_LEVEL = 3
+SHARED_USERS = 3       # an address this many users logged in from ...
+SHARED_DAYS = 3        # ... on this many different days is a shared one (an office, a branch, a partner)
+SHARED_SPAN = timedelta(days=30)
+
+
+def vpn_logins(db: Session, ip: str, before: datetime, span: timedelta = SHARED_SPAN) -> list[tuple[datetime, str]]:
+    """(time, user name) of the successful SSL VPN logins from one address in the time before `before`, newest first.
+    A login that sits in an open incident nobody has settled is a question, not history: it is left out."""
+    from ..incidents import OPEN
+    from ..models import Incident, IncidentAlert
+    unsettled = (select(IncidentAlert.alert_id).join(Incident, Incident.id == IncidentAlert.incident_id)
+                 .where(Incident.status.in_(OPEN), Incident.handled_auto.is_(False)))
+    rows = db.execute(select(Alert.ts, Alert.raw).where(
+        Alert.source == NAME, Alert.rule_id.in_((VPN_OK, VPN_SEEN)), Alert.src_ip == ip, Alert.ts < before,
+        Alert.ts >= before - span, Alert.id.not_in(unsettled)).order_by(Alert.ts.desc()).limit(5000)).all()
+    return [(ts, str((raw or {}).get("user") or "")) for ts, raw in rows]
+
+
+def shared_users(logins: list[tuple[datetime, str]], at: datetime) -> set[str]:
+    """The users (lower case) of a shared address: at least SHARED_USERS of them logged in from it on at least
+    SHARED_DAYS different days, all more than 24 hours before `at`. An empty set for any other address."""
+    seen = [(ts, u.lower()) for ts, u in logins if u and ts < at - timedelta(hours=24)]
+    users = {u for _, u in seen}
+    return users if len(users) >= SHARED_USERS and len({ts.date() for ts, _ in seen}) >= SHARED_DAYS else set()
+
+
+def colleagues(fails: list[tuple[datetime, str]], known: set[str], user: str, at: datetime) -> int:
+    """The number of failed logins in the 24 hours before a login at `at` from a shared address, when they read as
+    the people there mistyping: every failed name is a user of that address (or the one logging in), no name failed
+    more than TYPO_MAX times, and no more than half of the address's users failed. 0 in every other case: a name
+    nobody there uses (admin, root, a stranger), or more failures or names than people mistyping make."""
+    names: dict[str, int] = {}
+    for ts, u in fails:
+        if at - timedelta(hours=24) <= ts <= at:
+            names[u.lower()] = names.get(u.lower(), 0) + 1
+    if not known or not names or len(names) > max(SHARED_USERS, len(known) // 2):
+        return 0
+    if any((n not in known and n != user.lower()) or c > TYPO_MAX for n, c in names.items()):
+        return 0
+    return sum(names.values())
+
+
 def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
-    """Successful SSL VPN logins are routine; keep one as an alert only when its address failed to sign in within the
-    previous 24 hours or is on a known-bad list. It is level 12 (opens an incident), except when the only failures
-    are a few by the same user: a mistyped password, kept at TYPO_LEVEL as a record. Failures must be stored first."""
+    """Every successful SSL VPN login is kept. A routine one (no failed login from its address in the previous 24
+    hours, address on no known-bad list) is a level 3 record under its own rule: the history that tells a known
+    user and a shared address. One after failures or from a listed address is level 12 (opens an incident), except
+    when the failures are a few by the same user (a mistyped password) or by the users of a shared address: kept at
+    TYPO_LEVEL as a record. Failures must be stored first."""
     from ..intel import Matcher
     out, m = [], None
+    history: dict[str, list[tuple[datetime, str]]] = {}
     for r in rows:
         if r["rule_id"] != VPN_OK:
             out.append(r)
@@ -131,13 +179,28 @@ def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
         m = m or Matcher.load(db)
         listed = m.match(ip) if ip else None
         if not fails and not listed:
+            if not ip:                # no address: nothing to learn from it
+                continue
+            r.update(rule_id=VPN_SEEN, level=SEEN_LEVEL, severity="low", rule_description="SSL VPN login",
+                     rule_groups=["fortigate", "vpn", "login_record"])
+            out.append(r)
             continue
-        typos = 0 if listed else own_typos(tried, str((r.get("raw") or {}).get("user") or ""), r["ts"])
+        user = str((r.get("raw") or {}).get("user") or "")
+        typos = 0 if listed else own_typos(tried, user, r["ts"])
         why = (f"after {fails} failed login(s) from the same address in 24 hours" if fails else "") + \
               (" and " if fails and listed else "") + ("from an address on a known-bad list" if listed else "")
         if typos:
             r["level"], r["severity"] = TYPO_LEVEL, "medium"
             why = f"after {typos} failed login(s) by the same user (mistyped password)"
+        elif fails and not listed:
+            if ip not in history:
+                history[ip] = vpn_logins(db, ip, r["ts"])
+            known = shared_users(history[ip], r["ts"])
+            mates = colleagues(tried, known, user, r["ts"])
+            if mates:
+                r["level"], r["severity"] = TYPO_LEVEL, "medium"
+                why = (f"after {mates} failed login(s) by users of this shared address ({len(known)} users log in "
+                       "from it; mistyped passwords)")
         r["rule_description"] = clean(f"SSL VPN login succeeded from {ip} {why}", 300)
         out.append(r)
     return out
@@ -177,7 +240,7 @@ def classify(kind: str, e: dict, min_ips: str = "high") -> tuple[int, str, str, 
         if action == "ssl-login-fail":
             return 5, "fgt-vpn-login-fail", "SSL VPN login failed", ["fortigate", "vpn", "authentication_failed"]
         if action in VPN_SUCCESS:
-            # Kept only from an address with recent failed logins or on a known-bad list (see keep_successes)
+            # Level 12 only from an address with recent failed logins or on a known-bad list (see keep_successes)
             return 12, VPN_OK, "SSL VPN login succeeded", ["fortigate", "vpn", "authentication_success"]
         return None
     if kind == "event/system":

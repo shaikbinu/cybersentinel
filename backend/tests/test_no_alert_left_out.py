@@ -274,3 +274,70 @@ def test_mailbox_changes_make_one_incident_per_account_with_a_verdict_about_the_
     incs = db.query(Incident).filter(Incident.code == "ID-05").all()
     assert sorted(i.subject for i in incs) == ["ann@corp.example", "bob@corp.example"]
     assert all(i.verdict == "check" and "mailbox" in i.verdict_reason and not i.handled_auto for i in incs)
+
+DAY = 24 * 60
+
+
+def _routine(db, address, users, days=(2, 3, 4)):
+    """Routine logins (no failure before them) of these users from one address on these days back."""
+    rows = fortigate.keep_successes(db, [vpn(address, action="tunnel-up", user=u, minutes=d * DAY + 5) for d in days for u in users])
+    assert {r["rule_id"] for r in rows} == {fortigate.VPN_SEEN} and {r["level"] for r in rows} == {fortigate.SEEN_LEVEL}
+    lan.store_alerts(db, rows)
+    db.commit()
+    return rows
+
+
+def test_a_shared_vpn_address_is_learned_from_routine_logins_and_explains_only_its_own_users(db):
+    """A routine VPN login was never stored, so nothing knew who logs in from where: at an office address one person's
+    mistyped password made every colleague's login a critical alert."""
+    office, home = "203.0.113.40", "203.0.113.41"
+    assert len(_routine(db, office, ("Ann.1", "Ben.2", "Cy.3", "Di.4"))) == 12
+    _routine(db, home, ("Ann.1",))
+    incidents.run(db)
+    assert db.query(Incident).count() == 0                                             # records open nothing
+
+    def login(address, user):
+        return fortigate.keep_successes(db, [vpn(address, action="tunnel-up", user=user, minutes=1)])[0]
+
+    lan.store_alerts(db, [vpn(office, user="Ben.2", minutes=9), vpn(home, user="Ben.2", minutes=9)])   # Ben mistypes
+    db.commit()
+    ann = login(office, "Ann.1")
+    assert ann["level"] == fortigate.TYPO_LEVEL and "shared address (4 users" in ann["rule_description"]
+    assert login(office, "Eve.5")["level"] == fortigate.TYPO_LEVEL                     # a new colleague at the office
+    assert login(home, "Ann.1")["level"] == 12                                         # one user: not a shared address
+    lan.store_alerts(db, [vpn(office, user="admin", minutes=8)])                       # a name nobody there uses
+    db.commit()
+    assert login(office, "Ann.1")["level"] == 12 and login(office, "Eve.5")["level"] == 12
+
+    now = datetime.now(UTC)
+    known = {"ann.1", "ben.2", "cy.3", "di.4"}
+
+    def failed(*names):
+        return [(now - timedelta(minutes=5), n) for n in names]
+
+    assert fortigate.colleagues(failed("Ben.2", "Cy.3"), known, "Eve.5", now) == 2
+    assert fortigate.colleagues(failed(*["Ben.2"] * 5), known, "Ann.1", now) == 0      # more than a person mistypes
+    assert fortigate.colleagues(failed("Ann.1", "Ben.2", "Cy.3", "Di.4"), known, "Ann.1", now) == 0   # too many names: guessing
+    assert fortigate.colleagues(failed("Ben.2"), set(), "Ann.1", now) == 0
+    assert fortigate.shared_users([(now - timedelta(days=2), u) for u in ("a", "b", "c")], now) == set()   # one day only
+    assert fortigate.shared_users([(now - timedelta(hours=h), u) for h, u in ((30, "a"), (60, "b"), (90, "c"))], now) == {"a", "b", "c"}
+    assert fortigate.shared_users([(now - timedelta(hours=h), u) for h, u in ((2, "a"), (60, "b"), (90, "c"))], now) == set()   # too recent
+
+
+def test_an_older_vpn_incident_is_settled_by_a_shared_address_only_while_its_own_users_failed(db):
+    office = "203.0.113.60"
+    _routine(db, office, ("Ann.1", "Ben.2", "Cy.3"))
+    lan.store_alerts(db, [vpn(office, user="Ben.2", minutes=5), _vpn_ok("Gus.7", office, minutes=1)])
+    db.commit()
+    inc = _incident(db, "VPN login after failures", "NET-03", rule="high_level", subject="Gus.7", link=False)
+    ok_alert = db.query(Alert).filter(Alert.rule_id == fortigate.VPN_OK).one()
+    db.add(IncidentAlert(incident_id=inc.id, alert_id=ok_alert.id))
+    inc.alert_count = 1
+    db.commit()
+    ctx = verdict.Context(db, datetime.now(UTC))
+    assert ctx.vpn_history({"Ann.1", "Gus.7"}, office, datetime.now(UTC) - timedelta(hours=24)) == ["Ann.1"]   # routine logins are history
+    v = verdict.judge(inc, verdict._alerts(db, inc), ctx)
+    assert v.verdict == "expected" and "shared address (3 users" in v.reason
+    lan.store_alerts(db, [vpn(office, user="root", minutes=3)])
+    db.commit()
+    assert verdict.judge(inc, verdict._alerts(db, inc), ctx).verdict == "check"
