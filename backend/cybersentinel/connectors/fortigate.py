@@ -118,37 +118,41 @@ def own_typos(fails: list[tuple[datetime, str]], user: str, at: datetime) -> int
 
 VPN_SEEN = "fgt-vpn-login"     # a routine login: a level 3 record, the history of who logs in from where
 SEEN_LEVEL = 3
-SHARED_USERS = 3       # an address this many users logged in from ...
-SHARED_DAYS = 3        # ... on this many different days is a shared one (an office, a branch, a partner)
+SHARED_USERS = 3       # failed names an address may have in a day whatever its size (else: half its users)
 SHARED_SPAN = timedelta(days=30)
 
 
-def vpn_logins(db: Session, ip: str, before: datetime, span: timedelta = SHARED_SPAN) -> list[tuple[datetime, str]]:
+def vpn_logins(db: Session, ip: str, before: datetime, span: timedelta = SHARED_SPAN,
+               settled: bool = True) -> list[tuple[datetime, str]]:
     """(time, user name) of the successful SSL VPN logins from one address in the time before `before`, newest first.
-    A login that sits in an open incident nobody has settled is a question, not history: it is left out."""
+    With `settled`, a login that sits in an open incident nobody has settled is left out: it is a question, not
+    proof that the user belongs to the address."""
     from ..incidents import OPEN
     from ..models import Incident, IncidentAlert
-    unsettled = (select(IncidentAlert.alert_id).join(Incident, Incident.id == IncidentAlert.incident_id)
-                 .where(Incident.status.in_(OPEN), Incident.handled_auto.is_(False)))
-    rows = db.execute(select(Alert.ts, Alert.raw).where(
+    q = select(Alert.ts, Alert.raw).where(
         Alert.source == NAME, Alert.rule_id.in_((VPN_OK, VPN_SEEN)), Alert.src_ip == ip, Alert.ts < before,
-        Alert.ts >= before - span, Alert.id.not_in(unsettled)).order_by(Alert.ts.desc()).limit(5000)).all()
+        Alert.ts >= before - span)
+    if settled:
+        q = q.where(Alert.id.not_in(
+            select(IncidentAlert.alert_id).join(Incident, Incident.id == IncidentAlert.incident_id)
+            .where(Incident.status.in_(OPEN), Incident.handled_auto.is_(False))))
+    rows = db.execute(q.order_by(Alert.ts.desc()).limit(5000)).all()
     return [(ts, str((raw or {}).get("user") or "")) for ts, raw in rows]
 
 
-def shared_users(logins: list[tuple[datetime, str]], at: datetime) -> set[str]:
-    """The users (lower case) of a shared address: at least SHARED_USERS of them logged in from it on at least
-    SHARED_DAYS different days, all more than 24 hours before `at`. An empty set for any other address."""
-    seen = [(ts, u.lower()) for ts, u in logins if u and ts < at - timedelta(hours=24)]
-    users = {u for _, u in seen}
-    return users if len(users) >= SHARED_USERS and len({ts.date() for ts, _ in seen}) >= SHARED_DAYS else set()
+def vpn_users(db: Session, ip: str, before: datetime, span: timedelta = SHARED_SPAN) -> set[str]:
+    """The names (lower case) that got in from one address in the time before `before`: its users. Every successful
+    login counts, also one in an open incident. At a busy shared address somebody mistypes every day, so every login
+    there follows a failure and sits in an incident: left out, the address would never be known. What this set
+    answers is narrow: "did this failed name ever get in from here?"."""
+    return {u.lower() for _, u in vpn_logins(db, ip, before, span, settled=False) if u}
 
 
 def colleagues(fails: list[tuple[datetime, str]], known: set[str], user: str, at: datetime) -> int:
-    """The number of failed logins in the 24 hours before a login at `at` from a shared address, when they read as
-    the people there mistyping: every failed name is a user of that address (or the one logging in), no name failed
+    """The number of failed logins in the 24 hours before a login at `at`, when they read as the people at that
+    address mistyping: every failed name also gets in from that address (or is the one logging in), no name failed
     more than TYPO_MAX times, and no more than half of the address's users failed. 0 in every other case: a name
-    nobody there uses (admin, root, a stranger), or more failures or names than people mistyping make."""
+    that never got in from there (admin, root, a stranger), or more failures or names than people mistyping make."""
     names: dict[str, int] = {}
     for ts, u in fails:
         if at - timedelta(hours=24) <= ts <= at:
@@ -164,11 +168,13 @@ def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
     """Every successful SSL VPN login is kept. A routine one (no failed login from its address in the previous 24
     hours, address on no known-bad list) is a level 3 record under its own rule: the history that tells a known
     user and a shared address. One after failures or from a listed address is level 12 (opens an incident), except
-    when the failures are a few by the same user (a mistyped password) or by the users of a shared address: kept at
-    TYPO_LEVEL as a record. Failures must be stored first."""
+    when the failures are a few by the same user (a mistyped password) or by names that all get in from that address
+    themselves (the people there mistyping): kept at TYPO_LEVEL as a record. Failures must be stored first."""
     from ..intel import Matcher
     out, m = [], None
-    history: dict[str, list[tuple[datetime, str]]] = {}
+    history: dict[str, set[str]] = {}
+    batch = [(r["ts"], r["src_ip"], str((r.get("raw") or {}).get("user") or "").lower())
+             for r in rows if r["rule_id"] == VPN_OK and r["src_ip"]]
     for r in rows:
         if r["rule_id"] != VPN_OK:
             out.append(r)
@@ -194,8 +200,9 @@ def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
             why = f"after {typos} failed login(s) by the same user (mistyped password)"
         elif fails and not listed:
             if ip not in history:
-                history[ip] = vpn_logins(db, ip, r["ts"])
-            known = shared_users(history[ip], r["ts"])
+                history[ip] = vpn_users(db, ip, r["ts"])
+            # Logins read in the same pass count too: the one who mistyped often gets in seconds later.
+            known = history[ip] | {u for ts, a, u in batch if a == ip and u and ts <= r["ts"]}
             mates = colleagues(tried, known, user, r["ts"])
             if mates:
                 r["level"], r["severity"] = TYPO_LEVEL, "medium"
