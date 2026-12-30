@@ -319,9 +319,44 @@ def test_a_shared_vpn_address_is_learned_from_routine_logins_and_explains_only_i
     assert fortigate.colleagues(failed(*["Ben.2"] * 5), known, "Ann.1", now) == 0      # more than a person mistypes
     assert fortigate.colleagues(failed("Ann.1", "Ben.2", "Cy.3", "Di.4"), known, "Ann.1", now) == 0   # too many names: guessing
     assert fortigate.colleagues(failed("Ben.2"), set(), "Ann.1", now) == 0
-    assert fortigate.shared_users([(now - timedelta(days=2), u) for u in ("a", "b", "c")], now) == set()   # one day only
-    assert fortigate.shared_users([(now - timedelta(hours=h), u) for h, u in ((30, "a"), (60, "b"), (90, "c"))], now) == {"a", "b", "c"}
-    assert fortigate.shared_users([(now - timedelta(hours=h), u) for h, u in ((2, "a"), (60, "b"), (90, "c"))], now) == set()   # too recent
+
+
+def test_a_busy_shared_address_is_known_although_every_login_there_follows_a_failure(db):
+    """Where somebody mistypes every day, every login followed a failure, became a critical alert in an open incident
+    and so never counted as history: the address could not be learned, however long it was watched."""
+    office = "203.0.113.70"
+
+    def login(*users, minutes=1):
+        return fortigate.keep_successes(db, [vpn(office, action="tunnel-up", user=u, minutes=minutes) for u in users])
+
+    lan.store_alerts(db, [vpn(office, user="Ben.2", minutes=m) for m in (9, 8)])       # Ben mistypes twice
+    db.commit()
+    assert login("Ann.1", minutes=7)[0]["level"] == 12                                 # Ben has not got in yet
+    ben, ann = login("Ben.2", "Ann.1", minutes=6)                                      # read in one pass
+    assert ben["level"] == fortigate.TYPO_LEVEL and "by the same user" in ben["rule_description"]
+    assert ann["level"] == fortigate.TYPO_LEVEL and "shared address (2 users" in ann["rule_description"]
+    lan.store_alerts(db, [ben, ann])
+    db.commit()
+    assert login("Cy.3", minutes=5)[0]["level"] == fortigate.TYPO_LEVEL                # Ben is a user of the address
+
+    lan.store_alerts(db, [vpn(office, user="Zed.9", minutes=4)])                       # a name that never got in
+    db.commit()
+    cy = login("Cy.3", minutes=3)[0]
+    assert cy["level"] == 12
+    lan.store_alerts(db, [cy])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).filter(Incident.rule == "high_level").one()
+    assert inc.subject == "Cy.3"
+    assert verdict.judge(inc, verdict._alerts(db, inc), verdict.Context(db, datetime.now(UTC))).verdict == "check"
+    assert fortigate.vpn_users(db, office, datetime.now(UTC)) == {"ben.2", "ann.1", "cy.3"}    # also the open login
+    assert {u for _, u in fortigate.vpn_logins(db, office, datetime.now(UTC))} == {"Ben.2", "Ann.1"}   # "seen before" still leaves it out
+    zed = login("Zed.9", minutes=2)[0]                                                 # Zed gets in after all
+    assert zed["level"] == fortigate.TYPO_LEVEL
+    lan.store_alerts(db, [zed])
+    db.commit()
+    v = verdict.judge(inc, verdict._alerts(db, inc), verdict.Context(db, datetime.now(UTC)))
+    assert v.verdict == "expected" and "shared address (4 users" in v.reason
 
 
 def test_an_older_vpn_incident_is_settled_by_a_shared_address_only_while_its_own_users_failed(db):
@@ -337,7 +372,7 @@ def test_an_older_vpn_incident_is_settled_by_a_shared_address_only_while_its_own
     ctx = verdict.Context(db, datetime.now(UTC))
     assert ctx.vpn_history({"Ann.1", "Gus.7"}, office, datetime.now(UTC) - timedelta(hours=24)) == ["Ann.1"]   # routine logins are history
     v = verdict.judge(inc, verdict._alerts(db, inc), ctx)
-    assert v.verdict == "expected" and "shared address (3 users" in v.reason
+    assert v.verdict == "expected" and "shared address (4 users" in v.reason
     lan.store_alerts(db, [vpn(office, user="root", minutes=3)])
     db.commit()
     assert verdict.judge(inc, verdict._alerts(db, inc), ctx).verdict == "check"
