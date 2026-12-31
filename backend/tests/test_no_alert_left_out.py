@@ -316,7 +316,8 @@ def test_a_shared_vpn_address_is_learned_from_routine_logins_and_explains_only_i
         return [(now - timedelta(minutes=5), n) for n in names]
 
     assert fortigate.colleagues(failed("Ben.2", "Cy.3"), known, "Eve.5", now) == 2
-    assert fortigate.colleagues(failed(*["Ben.2"] * 5), known, "Ann.1", now) == 0      # more than a person mistypes
+    assert fortigate.colleagues(failed(*["Ann.1"] * 5), known, "Ann.1", now) == 0      # more than a person mistypes
+    assert fortigate.colleagues(failed(*["Ben.2"] * 5), known, "Ann.1", now) == 5      # Ben's failures are Ben's matter
     assert fortigate.colleagues(failed("Ann.1", "Ben.2", "Cy.3", "Di.4"), known, "Ann.1", now) == 0   # too many names: guessing
     assert fortigate.colleagues(failed("Ben.2"), set(), "Ann.1", now) == 0
 
@@ -354,7 +355,8 @@ def test_a_busy_shared_address_is_known_although_every_login_there_follows_a_fai
     assert any(e["text"].startswith("Not explained: of 1 login(s)") for e in v.evidence)
     at = datetime.now(UTC)
     tried = [(at - timedelta(minutes=5), n) for n in ("Ben.2",) * 5 + ("Ann.1", "Cy.3", "Di.4")]
-    assert fortigate.mistyping(tried, {"ben.2", "ann.1", "cy.3", "di.4"}, "Ann.1", at) == ("many", {"ben.2": 5})
+    assert fortigate.mistyping(tried, {"ben.2", "ann.1", "cy.3", "di.4"}, "Ben.2", at) == ("many", {"ben.2": 5})
+    assert fortigate.mistyping(tried, {"ben.2", "ann.1", "cy.3", "di.4"}, "Ann.1", at)[0] == "crowd"   # not "many": Ben's count is Ben's
     assert fortigate.mistyping(tried[4:], {"ben.2", "ann.1", "cy.3", "di.4"}, "Ann.1", at)[0] == "crowd"
     assert fortigate.mistyping(tried[4:], {"ben.2", "ann.1"}, "Ann.1", at) == ("stranger", {"cy.3": 1, "di.4": 1})
     assert fortigate.mistyping([], {"ben.2"}, "Ann.1", at) == ("none", {})
@@ -386,6 +388,66 @@ def test_an_older_vpn_incident_is_settled_by_a_shared_address_only_while_its_own
     lan.store_alerts(db, [vpn(office, user="root", minutes=3)])
     db.commit()
     assert verdict.judge(inc, verdict._alerts(db, inc), ctx).verdict == "check"
+
+def test_a_failed_name_is_compared_without_spaces_and_in_its_email_form(db):
+    """The firewall logs a failed name as typed. A name pasted with a space, or the e-mail address in place of the
+    login name, read as a stranger's name and kept the user's own login open as a critical alert."""
+    at = datetime.now(UTC)
+
+    def failed(*names):
+        return [(at - timedelta(minutes=5), n) for n in names]
+
+    assert fortigate.own_typos(failed(" Ann.1", "ann.1 ", "Ann.1@corp.example"), "Ann.1", at) == 3
+    assert fortigate.own_typos(failed(*[" Ann.1"] * 5), "Ann.1", at) == 0               # the limit counts every form
+    assert fortigate.own_typos(failed("Ann.1@corp.example", "Ben.2"), "Ann.1", at) == 0
+    known = {"ann.1", "ben.2"}
+    assert fortigate.mistyping(failed(" Ben.2", "ben.2@corp.example"), known, "Ann.1", at) == ("", {"ben.2": 2})
+    assert fortigate.mistyping(failed("Ann.1 ", "ann.1@corp.example", *["Ann.1"] * 3), known, "Ann.1", at) == ("many", {"ann.1": 5})
+    assert fortigate.mistyping(failed("zed.9@corp.example", " root"), known, "Ann.1", at) == ("stranger", {"zed.9@corp.example": 1, "root": 1})
+    assert fortigate.same_name("Ann.1@corp.example", {"ann.1@corp.example", "ann.1"}) == "ann.1@corp.example"   # a login name of its own
+
+    office = "203.0.113.90"
+    _routine(db, office, ("Ann.1", "Ben.2"))
+    lan.store_alerts(db, [vpn(office, user=" Ann.1", minutes=9), vpn(office, user="Ben.2 ", minutes=8)])
+    db.commit()
+    ann = fortigate.keep_successes(db, [vpn(office, action="tunnel-up", user="Ann.1", minutes=1)])[0]
+    assert ann["level"] == fortigate.TYPO_LEVEL and "shared address (2 users" in ann["rule_description"]
+
+
+def test_a_colleagues_repeated_failures_are_raised_once_under_the_colleague(db):
+    """One user's device kept trying an old password from the office address: every colleague who logged in that day
+    got a critical alert for it, and nothing named the user whose logins failed."""
+    office = "203.0.113.91"
+    _routine(db, office, ("Ann.1", "Ben.2", "Cy.3"))
+    lan.store_alerts(db, [vpn(office, user="Ben.2", minutes=m) for m in range(30, 24, -1)])     # Ben fails six times
+    db.commit()
+    cy = fortigate.keep_successes(db, [vpn(office, action="tunnel-up", user="Cy.3", minutes=10)])[0]
+    assert cy["level"] == fortigate.TYPO_LEVEL                                         # Ben's failures do not
+    lan.store_alerts(db, [cy])
+    db.commit()
+    incidents.run(db)
+    inc = db.query(Incident).one()
+    assert (inc.rule, inc.code, inc.subject, inc.src_ip, inc.alert_count, inc.severity) == ("vpn_repeat", "NET-03", "Ben.2", office, 6, "medium")
+    verdict.refresh(db, force=True)
+    db.refresh(inc)
+    assert inc.verdict == "check" and not inc.handled_auto and "Ben.2" in inc.verdict_reason
+    incidents.run(db)
+    assert db.query(Incident).count() == 1                                             # raised once
+
+    inc.status = "resolved"                                                            # answered: four more open nothing
+    lan.store_alerts(db, [vpn(office, user="Ben.2", minutes=m) for m in (9, 8, 7, 6)])
+    db.commit()
+    incidents.run(db)
+    assert db.query(Incident).count() == 1
+    lan.store_alerts(db, [vpn(office, user="Ben.2", minutes=5)])                        # the fifth does
+    db.commit()
+    incidents.run(db)
+    assert db.query(Incident).filter(Incident.status == "new", Incident.rule == "vpn_repeat").one().alert_count == 5
+
+    lan.store_alerts(db, [_vpn_ok("Ben.2", office, minutes=4)] + [vpn(office, user="Ben.2", minutes=m) for m in (3, 2)])
+    db.commit()
+    assert [f for f in incidents._vpn_repeats(db, datetime.now(UTC))] == []             # Ben got in: counted from there
+
 
 def test_an_incident_that_holds_every_users_logins_is_filed_again_per_user(db):
     """An incident from before there was one per user kept every user's VPN logins under the gateway's name: one
