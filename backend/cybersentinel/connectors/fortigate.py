@@ -106,12 +106,28 @@ def vpn_fails(db: Session, ip: str, start: datetime, end: datetime) -> list[tupl
     return [(ts, str((raw or {}).get("user") or "")) for ts, raw in rows]
 
 
+def name_of(value: object) -> str:
+    """A login name as it is compared: lower case, without the spaces around it. The firewall logs a failed name as
+    it was typed, and a name pasted with a space before it is still that person's name."""
+    return str(value or "").strip().lower()
+
+
+def same_name(name: str, known: set[str]) -> str:
+    """The name in `known` a failed name stands for: itself, or the part before "@" when somebody typed their e-mail
+    address in place of their login name. The cleaned name itself when it stands for none of them. Both forms count
+    as one name, so they share the limit of TYPO_MAX tries."""
+    n = name_of(name)
+    local = n.split("@")[0]
+    return local if n not in known and "@" in n and local in known else n
+
+
 def own_typos(fails: list[tuple[datetime, str]], user: str, at: datetime) -> int:
     """The number of failed logins in the 24 hours before this user's login at `at`, when every one of them carries
     the same user name and there are at most TYPO_MAX: the user mistyping. 0 in every other case (no failure, another
     name tried from the address, more failures than a person makes)."""
+    me = name_of(user)
     names = [u for ts, u in fails if at - timedelta(hours=24) <= ts <= at]
-    if not user or not names or len(names) > TYPO_MAX or any(u.lower() != user.lower() for u in names):
+    if not me or not names or len(names) > TYPO_MAX or any(same_name(u, {me}) != me for u in names):
         return 0
     return len(names)
 
@@ -145,14 +161,16 @@ def vpn_users(db: Session, ip: str, before: datetime, span: timedelta = SHARED_S
     login counts, also one in an open incident. At a busy shared address somebody mistypes every day, so every login
     there follows a failure and sits in an incident: left out, the address would never be known. What this set
     answers is narrow: "did this failed name ever get in from here?"."""
-    return {u.lower() for _, u in vpn_logins(db, ip, before, span, settled=False) if u}
+    return {name_of(u) for _, u in vpn_logins(db, ip, before, span, settled=False) if name_of(u)}
 
 
 def colleagues(fails: list[tuple[datetime, str]], known: set[str], user: str, at: datetime) -> int:
     """The number of failed logins in the 24 hours before a login at `at`, when they read as the people at that
-    address mistyping: every failed name also gets in from that address (or is the one logging in), no name failed
-    more than TYPO_MAX times, and no more than half of the address's users failed. 0 in every other case: a name
-    that never got in from there (admin, root, a stranger), or more failures or names than people mistyping make."""
+    address mistyping: every failed name also gets in from that address (or is the one logging in), the one logging
+    in did not fail more than TYPO_MAX times, and no more than half of the address's users failed. 0 in every other
+    case: a name that never got in from there (admin, root, a stranger), or more failures or names than people
+    mistyping make. A colleague who fails again and again says nothing about this login: that is a matter of the
+    colleague's own account and has its own incident (incidents._vpn_repeats)."""
     why, names = mistyping(fails, known, user, at)
     return 0 if why or not known else sum(names.values())
 
@@ -161,18 +179,21 @@ def mistyping(fails: list[tuple[datetime, str]], known: set[str], user: str,
               at: datetime) -> tuple[str, dict[str, int]]:
     """Why the failed logins in the 24 hours before a login at `at` do not read as the people at that address
     mistyping, with the failed names it is about and their counts: "stranger" (names that never got in from there),
-    "many" (names that failed more than TYPO_MAX times), "crowd" (more names than people mistyping make), "none" (no
-    failed login). An empty reason when they do read as mistyping; the names are then all that failed."""
+    "many" (the one logging in failed more than TYPO_MAX times), "crowd" (more names than people mistyping make),
+    "none" (no failed login). An empty reason when they do read as mistyping; the names are then all that failed.
+    Names are compared cleaned (name_of, same_name): a space or the e-mail form does not make a stranger."""
+    me = name_of(user)
     names: dict[str, int] = {}
     for ts, u in fails:
         if at - timedelta(hours=24) <= ts <= at:
-            names[u.lower()] = names.get(u.lower(), 0) + 1
+            n = same_name(u, known | {me})
+            names[n] = names.get(n, 0) + 1
     if not names:
         return "none", names
-    strangers = {n: c for n, c in names.items() if n not in known and n != user.lower()}
+    strangers = {n: c for n, c in names.items() if n not in known and n != me}
     if strangers:
         return "stranger", strangers
-    many = {n: c for n, c in names.items() if c > TYPO_MAX}
+    many = {n: c for n, c in names.items() if c > TYPO_MAX and n == me}
     if many:
         return "many", many
     if len(names) > max(SHARED_USERS, len(known) // 2):
@@ -189,7 +210,7 @@ def keep_successes(db: Session, rows: list[dict]) -> list[dict]:
     from ..intel import Matcher
     out, m = [], None
     history: dict[str, set[str]] = {}
-    batch = [(r["ts"], r["src_ip"], str((r.get("raw") or {}).get("user") or "").lower())
+    batch = [(r["ts"], r["src_ip"], name_of((r.get("raw") or {}).get("user")))
              for r in rows if r["rule_id"] == VPN_OK and r["src_ip"]]
     for r in rows:
         if r["rule_id"] != VPN_OK:
