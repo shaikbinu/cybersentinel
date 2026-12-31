@@ -311,8 +311,8 @@ def _vpn_open(ctx: Context, addr: str, user: str, logins: list[Alert]) -> str:
         parts.append(f"{count['stranger']} followed a failed login with a name that never got in from this address "
                      f"({_names(found['stranger'])})")
     if count["many"]:
-        parts.append(f"{count['many']} followed more than {fortigate.TYPO_MAX} failed logins with one name "
-                     f"({_names(found['many'])})")
+        parts.append(f"{count['many']} followed more than {fortigate.TYPO_MAX} failed logins with this user's own "
+                     f"name ({max(found['many'].values())} at most)")
     if count["crowd"]:
         parts.append(f"{count['crowd']} followed failed logins with more names than people mistyping make "
                      f"({len(found['crowd'])} names, {len(known)} users log in from this address)")
@@ -448,6 +448,15 @@ def _rule_verdict(inc: Incident, alerts: list[Alert], ctx: Context, against: lis
         return Verdict("check", 65, "Sysmon recorded program activity that attackers use (the alerts name the program "
                        "and its command line). Admin tools and scripts can do the same, so a person must confirm; it "
                        "is never handled automatically.", default_action, evidence)
+
+    if rule == "vpn_repeat":
+        who = inc.subject or "this user"
+        return Verdict("check", 60, f"The VPN name of {who} keeps failing from {inc.src_ip}, an address this user "
+                       f"got in from before, and has not got in since ({len(alerts)} failed logins). Most often a "
+                       "device that still tries an old password; it can also be a locked account or somebody at that "
+                       "address guessing. It is never handled automatically.",
+                       f"Ask {who} whether a device still has an old VPN password saved. If they did not try to log "
+                       "in, reset the password and look at who else uses that address.", evidence)
 
     if any(a.rule_id == "fgt-vpn-login-ok" for a in alerts):
         ok = [a for a in alerts if a.rule_id == "fgt-vpn-login-ok"]

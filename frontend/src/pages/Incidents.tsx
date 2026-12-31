@@ -16,7 +16,7 @@ const STATUS: Record<IncidentStatus, string> = {
   new: "New", acknowledged: "Acknowledged", investigating: "Investigating", resolved: "Resolved", false_positive: "False positive",
 };
 const RULE: Record<string, string> = {
-  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", attack_chain: "Attack chain", spread: "Spread across hosts", lateral_movement: "Lateral movement (Clear NDR)",
+  high_level: "Level 12+ alert", known_bad_ip: "Known-bad address", web_threat: "Malicious web sites", cloud_spray: "Microsoft 365 sign-in attack", m365_account: "Microsoft 365 account", password_spray: "Password spraying", vpn_repeat: "Repeated failed VPN logins", attack_chain: "Attack chain", spread: "Spread across hosts", lateral_movement: "Lateral movement (Clear NDR)",
 };
 const CLOSED: IncidentStatus[] = ["resolved", "false_positive"];
 const DECISION: Record<Decision, string> = { true_positive: "True positive", benign: "Benign", false_positive: "False positive" };

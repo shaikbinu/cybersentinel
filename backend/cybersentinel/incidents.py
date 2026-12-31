@@ -53,7 +53,7 @@ class Finding:
 
 RULE_CODES = {"known_bad_ip": "NET-01", "web_threat": "NET-02", "lateral_movement": "NET-17",
               "password_spray": "EP-02", "attack_chain": "EP-03", "sysmon": "EP-13",
-              "spread": "EP-04", "cloud_spray": "ID-04"}
+              "spread": "EP-04", "cloud_spray": "ID-04", "vpn_repeat": "NET-03"}
 HIGH_LEVEL_CODES = {"wazuh": "EP-01", "sentinelone": "EP-05", "fortigate": "NET-03", "clear_ndr": "NET-04",
                     "m365": "ID-05", "paloalto": "NET-03"}
 
@@ -438,6 +438,49 @@ def _cloud_spray(alerts: list[Alert], now: datetime) -> Iterable[Finding]:
                                   "and check for a successful sign-in.", alerts=rs)
 
 
+def _vpn_repeats(db: Session, now: datetime) -> Iterable[Finding]:
+    """A user who gets in from an address and has failed there more than TYPO_MAX times in 24 hours since they last
+    got in: a saved password that is no longer right, a locked account, or somebody at that address guessing it. One
+    incident per user and address (medium). The colleagues who log in from the same address in the meantime are not
+    held up by these failures (connectors.fortigate.mistyping), so this is where the failures are raised. A name that
+    never got in from the address is not this rule's: a VPN portal is tried with such names all day. Failures that
+    sit in a closed incident are answered: it takes more than TYPO_MAX new ones to open the next."""
+    from .connectors import fortigate as fg
+    fail = and_(Alert.source == fg.NAME, Alert.rule_id == "fgt-vpn-login-fail", Alert.src_ip.is_not(None),
+                Alert.ts >= now - timedelta(hours=24), noise.visible())
+    busy = select(Alert.src_ip).where(fail).group_by(Alert.src_ip).having(func.count() > fg.TYPO_MAX)
+    ips = db.execute(select(Alert.src_ip).where(
+        Alert.source == fg.NAME, Alert.rule_id.in_((fg.VPN_OK, fg.VPN_SEEN)), Alert.ts >= now - fg.SHARED_SPAN,
+        Alert.src_ip.in_(busy)).distinct()).scalars().all()
+    for ip in sorted(ips):
+        last_in: dict[str, tuple[datetime, str]] = {}
+        for ts, u in fg.vpn_logins(db, ip, now + timedelta(minutes=1), settled=False):     # newest first
+            if fg.name_of(u):
+                last_in.setdefault(fg.name_of(u), (ts, u.strip()))
+        known = set(last_in)
+        rows = db.execute(select(Alert).where(fail, Alert.src_ip == ip).order_by(Alert.ts)).scalars().all()
+        answered = set(db.execute(
+            select(IncidentAlert.alert_id).join(Incident, Incident.id == IncidentAlert.incident_id)
+            .where(Incident.status.in_(CLOSED), IncidentAlert.alert_id.in_([a.id for a in rows]))).scalars())
+        by_name: dict[str, list[Alert]] = defaultdict(list)
+        for a in rows:
+            n = fg.same_name(str((a.raw or {}).get("user") or ""), known)
+            if n in known and a.ts > last_in[n][0] and a.id not in answered:
+                by_name[n].append(a)
+        for n, rs in by_name.items():
+            if len(rs) <= fg.TYPO_MAX:
+                continue
+            who = last_in[n][1][:120]
+            yield Finding(
+                rule="vpn_repeat", key=f"vpn_repeat:{ip}:{n[:120]}", severity="medium", src_ip=ip, code="NET-03",
+                agent_name=rs[-1].agent_name, subject=who, alerts=rs,
+                title=f"Repeated failed VPN logins for {who} from {ip}",
+                summary=f"Correlation: {len(rs)} failed SSL VPN logins with the name of {who} from {ip} in 24 hours, "
+                        f"where this user got in before, and no successful login since. More than {fg.TYPO_MAX} is "
+                        "more than a person mistyping: a saved password that is no longer right, a locked account, "
+                        "or somebody at that address guessing this password.")
+
+
 def m365_accounts(db: Session, now: datetime) -> Iterable[Finding]:
     """One incident per Microsoft 365 account per day when, within 24 hours, the account is under attempt (failures
     from 3+ outside addresses or 2+ countries, a smart lockout or an Entra block of a malicious address), when an
@@ -601,6 +644,8 @@ CORRELATION_RULES = {
                "backups, switching off security tools, adding an administrator, or starting programs at sign-in. "
                "One incident per computer"),
     "password_spray": "Sign-in failures from one address on 3+ hosts within 30 minutes",
+    "vpn_repeat": ("FortiGate SSL VPN: a user failing 5+ times in 24 hours from an address where that user gets in, "
+                   "with no successful login since. One incident per user and address"),
     "attack_chain": "3+ different ATT&CK tactics on one host within an hour",
     "spread": "The same level 10+ rule on 3+ hosts within 30 minutes",
 }
@@ -1030,7 +1075,7 @@ def run(db: Session, now: datetime | None = None) -> dict:
     refiled = _split_shared_incidents(db, now)
     if refiled:
         cleaned["refiled_per_user"] = len(refiled)
-    for f in [*m365_accounts(db, now), *refiled, *findings(alerts, now, matcher), *late]:
+    for f in [*m365_accounts(db, now), *refiled, *findings(alerts, now, matcher), *late, *_vpn_repeats(db, now)]:
         inc, created = _apply(db, f, now, matcher)
         if inc is not None:
             opened += created
